@@ -1593,6 +1593,27 @@ internal class ShelfCatalogMotion(
     }
 
     /**
+     * 看不见的书在 [mode] 陈列里的斜倚角度：与 [extrapolateRect] 同一套网格规则——书脊立排未满一层的末本向左靠，其余立直。
+     * 按引擎分架或没有网格参照时返回 0。
+     */
+    internal fun extrapolateLean(
+        mode: ShelfCatalogLayoutMode,
+        index: Int,
+        games: List<ScanGame> = filteredGamesSnapshot,
+    ): Float {
+        if (mode != ShelfCatalogLayoutMode.SPINES || index < 0 || index >= games.size) return 0f
+        val grid = gridMetrics[mode] ?: return 0f
+        if (grid.grouped || grid.columns <= 0) return 0f
+        val rowStart = index / grid.columns * grid.columns
+        return shelfCatalogEndBookLeanDegrees(
+            colIndex = index - rowStart,
+            tierCount = (games.size - rowStart).coerceAtMost(grid.columns),
+            maxColumns = grid.columns,
+            isCurrent = games[index].uri == currentFocusUri,
+        )
+    }
+
+    /**
      * 切换「书脊 | 封面」陈列：每一本书不是淡入淡出，而是从它在旧陈列里的位置与大小，一路变形到它在新陈列里的位置与大小
      * （书脊的面渐渐换成封面的面，反之亦然）；离视口正中近的书先动、远的晚一点跟上，一条弹簧管全程。
      *
@@ -1643,9 +1664,14 @@ internal class ShelfCatalogMotion(
         }
         // 旧陈列里每本书的起点：测得的位置，没组合出来的按网格外推；只留与视口有交叠的
         val sources = HashMap<String, Rect>()
+        val sourceLeans = HashMap<String, Float>()
         for ((i, game) in games.withIndex()) {
-            val rect = from[game.uri]?.rect ?: extrapolateRect(from, fromMode, i, indexByUri, games) ?: continue
-            if (viewport.width <= 0f || rect.overlaps(viewport)) sources[game.uri] = rect
+            val measured = from[game.uri]
+            val rect = measured?.rect ?: extrapolateRect(from, fromMode, i, indexByUri, games) ?: continue
+            if (viewport.width <= 0f || rect.overlaps(viewport)) {
+                sources[game.uri] = rect
+                sourceLeans[game.uri] = measured?.leanDegrees ?: extrapolateLean(fromMode, i, games)
+            }
         }
         if (sources.isEmpty()) {
             changeLayout(target)
@@ -1665,6 +1691,7 @@ internal class ShelfCatalogMotion(
                 toMode = target,
                 isCurrent = uri == currentFocusUri,
                 delay = (rank * MORPH_STAGGER).coerceAtMost(MORPH_MAX_DELAY),
+                fromLean = sourceLeans[uri] ?: 0f,
             )
         }
         // 同一帧里：新陈列上场、旧书从原位换成变形卡片（卡片此刻与旧书完全重合），真正的书槽藏起来
@@ -1692,21 +1719,33 @@ internal class ShelfCatalogMotion(
                 val to = snapshotVisibleSlots(mode = target, includePartial = true, viewport = targetViewport)
                 for (flight in flights) {
                     val index = indexByUri[flight.game.uri] ?: -1
-                    val dst = to[flight.game.uri]?.rect ?: extrapolateRect(to, target, index, indexByUri, games)
-                    if (dst != null) flight.toRect = dst else flight.vanish = true
+                    val measured = to[flight.game.uri]
+                    val dst = measured?.rect ?: extrapolateRect(to, target, index, indexByUri, games)
+                    if (dst != null) {
+                        // 倾角先于终点写入：图层块读到终点时，倾角已是落位时真书的样子
+                        flight.toLean = measured?.leanDegrees ?: extrapolateLean(target, index, games)
+                        flight.toRect = dst
+                    } else {
+                        flight.vanish = true
+                    }
                 }
                 // 旧陈列里看不见、新陈列里看得见的书：从旧陈列外推的位置飞进来；外推不出来的就在自己的落点上浮现
                 val arrivals = ArrayList<ShelfCatalogMorphFlight>()
                 val arrivalRects = HashMap<String, Rect>()
+                val arrivalLeans = HashMap<String, Float>()
                 for ((i, game) in games.withIndex()) {
                     if (game.uri in sources) continue
-                    val dst = to[game.uri]?.rect ?: extrapolateRect(to, target, i, indexByUri, games) ?: continue
+                    val measured = to[game.uri]
+                    val dst = measured?.rect ?: extrapolateRect(to, target, i, indexByUri, games) ?: continue
                     if (targetViewport.width > 0f && !dst.overlaps(targetViewport)) continue
                     arrivalRects[game.uri] = dst
+                    arrivalLeans[game.uri] = measured?.leanDegrees ?: extrapolateLean(target, i, games)
                 }
                 arrivalRects.entries.sortedBy { (_, rect) -> distanceToCenter(rect) }.forEachIndexed { rank, (uri, dst) ->
                     val game = byUri[uri] ?: return@forEachIndexed
-                    val src = extrapolateRect(from, fromMode, indexByUri[uri] ?: -1, indexByUri, games)
+                    val srcIndex = indexByUri[uri] ?: -1
+                    val src = extrapolateRect(from, fromMode, srcIndex, indexByUri, games)
+                    val landingLean = arrivalLeans[uri] ?: 0f
                     arrivals += ShelfCatalogMorphFlight(
                         generation = generation,
                         game = game,
@@ -1717,7 +1756,11 @@ internal class ShelfCatalogMotion(
                         isCurrent = uri == currentFocusUri,
                         delay = (rank * MORPH_STAGGER).coerceAtMost(MORPH_MAX_DELAY),
                         appear = src == null,
-                    ).also { it.toRect = dst }
+                        fromLean = if (src == null) landingLean else extrapolateLean(fromMode, srcIndex, games),
+                    ).also {
+                        it.toLean = landingLean
+                        it.toRect = dst
+                    }
                 }
                 if (arrivals.isNotEmpty()) {
                     hiddenSlotUris = hiddenSlotUris + arrivals.map { it.game.uri }
@@ -1805,6 +1848,8 @@ internal class ShelfCatalogMotion(
             width = from.width + (to.width - from.width) * k,
             height = from.height + (to.height - from.height) * k,
             t = t,
+            // 斜倚与位置同一条进度：末本一路飞一路倒向邻书，落位时就是真书的角度，不会先立直再一下歪过去
+            lean = flight.fromLean + ((if (hasTarget) flight.toLean else flight.fromLean) - flight.fromLean) * k,
         ).also {
             flight.cachedProgress = progress
             flight.cachedOriginX = origin.x
@@ -2992,7 +3037,11 @@ internal class ShelfCatalogMorphFlight(
     val delay: Float,
     /** 旧陈列里没有它的位置（也外推不出来）：不从旧面变过来，在自己的落点上浮现。 */
     val appear: Boolean = false,
+    /** 旧陈列里的斜倚角度（书脊立排未满一层的末本向左靠，见 [shelfCatalogEndBookLeanDegrees]）。 */
+    val fromLean: Float = 0f,
 ) {
+    /** 新陈列里的斜倚角度；与 [toRect] 一起写入（先写它）。 */
+    var toLean: Float = 0f
     var toRect by mutableStateOf<Rect?>(null)
     var vanish by mutableStateOf(false)
     /** 同帧新旧双面共用 `morphPoseOf` 计算结果。 */
@@ -3047,6 +3096,8 @@ internal class ShelfCatalogMorphPose(
     val width: Float,
     val height: Float,
     val t: Float,
+    /** 此刻的斜倚角度：绕卡片左下角转，与书柜里真书的 [shelfCatalogPeekBookTransform] 同一个支点。 */
+    val lean: Float = 0f,
 )
 
 /**
@@ -3061,11 +3112,13 @@ internal fun Modifier.morphCard(
 ): Modifier = this.graphicsLayer {
     val pose = motion.morphPoseOf(flight)
     val size = natural()
-    transformOrigin = TransformOrigin(0f, 0f)
+    // 支点放在左下角：缩放后左下角落在 (left, top + height)，斜倚也绕这一点转（与真书一致）
+    transformOrigin = TransformOrigin(0f, 1f)
     translationX = pose.left
-    translationY = pose.top
+    translationY = pose.top + pose.height - size.height
     scaleX = if (size.width > 0f) pose.width / size.width else 1f
     scaleY = if (size.height > 0f) pose.height / size.height else 1f
+    rotationZ = if (abs(pose.lean) >= 0.05f) pose.lean else 0f
     val mix = ((pose.t - MORPH_MIX_START) / MORPH_MIX_SPAN).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
     alpha = when {
         flight.vanish -> if (incoming) 0f else (1f - ((pose.t) / MORPH_VANISH_SPAN).coerceIn(0f, 1f))

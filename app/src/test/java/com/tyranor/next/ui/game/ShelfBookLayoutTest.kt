@@ -406,7 +406,7 @@ class ShelfBookLayoutTest {
                     prev = cur
                 }
             }
-            val mid = if (order == 0) 0.36f else if (order == 3) 0.56f else 0.72f
+            val mid = (112f + order * 4f) / BOOK_TAB_SWAP_MILLIS
             assertTrue(
                 "earlier char should lead later char at order=$order mid=$mid",
                 shelfBookTabCharPhase(mid, order, 0, count) > shelfBookTabCharPhase(mid, order, count - 1, count),
@@ -437,7 +437,7 @@ class ShelfBookLayoutTest {
     fun exitingTabNeverFlashesBackAtEndOfTransition() {
         assertEquals(1f, shelfBookTabExitingContainerAlpha(0f, enhanced = true, isTransitioning = true), 0.0001f)
         assertEquals(1f, shelfBookTabExitingContainerAlpha(0f, enhanced = false, isTransitioning = true), 0.0001f)
-        for (p in listOf(0.40f, 0.999f, 1.0f)) {
+        for (p in listOf(174f / BOOK_TAB_SWAP_MILLIS, 0.999f, 1.0f)) {
             assertEquals(0f, shelfBookTabExitingContainerAlpha(p, enhanced = true, isTransitioning = true), 0.0001f)
         }
         for (p in listOf(0f, 0.5f, 0.999f, 1.0f)) {

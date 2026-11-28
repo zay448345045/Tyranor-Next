@@ -17,6 +17,8 @@ IMPORT_ALIAS = re.compile(r"(?m)^[ \t]*import[ \t]+([\w.]+)[ \t]+as[ \t]+(\w+)[ 
 BOOK_ONLY_FILES = (
     "ui/game/ShelfBook.kt",
     "ui/game/ShelfBookMotion.kt",
+    "ui/game/ShelfBookReader.kt",
+    "ui/game/ShelfBookReaderPages.kt",
     "ui/game/GameQuickActionsDialog.kt",
     "ui/game/PlayStatusDialog.kt",
     "ui/game/ArtemisPatchChoiceDialog.kt",

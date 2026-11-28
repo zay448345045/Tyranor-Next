@@ -177,17 +177,27 @@ fun NoRippleButton(
         return
     }
     val container = when {
-        tonal -> fillColor.copy(alpha = 0.14f)
+        tonal && enabled -> fillColor.copy(alpha = 0.14f)
+        tonal -> fillColor.copy(alpha = 0.07f)
         enabled -> fillColor
         else -> fillColor.copy(alpha = 0.38f)
     }
-    val contentColor = if (tonal) fillColor else Color.White
+    val targetContentColor = when {
+        tonal && enabled -> fillColor
+        tonal -> fillColor.copy(alpha = 0.38f)
+        else -> Color.White
+    }
     val enhanced = MotionMode.enhanced
     // 可用 ↔ 不可用、实底 ↔ 浅底：「增强」档底色弹簧淡变（在绘制阶段读取，不逐帧重组），「普通」档直接切换
     val animatedContainer = if (enhanced) {
         animateColorAsState(container, MotionTokens.fadeIn(), label = "noRippleButtonContainer")
     } else {
         null
+    }
+    val contentColor = if (enhanced) {
+        animateColorAsState(targetContentColor, MotionTokens.fadeIn(), label = "noRippleButtonContent").value
+    } else {
+        targetContentColor
     }
     Row(
         modifier = modifier

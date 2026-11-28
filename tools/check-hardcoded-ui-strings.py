@@ -70,6 +70,8 @@ JAVA_TOKEN = re.compile(
 # （可能夹带真实界面文案）就会失败，需要人来确认是匹配键还是文案。
 LITERAL_ALLOWLIST = {
     ROOT / "engine" / "src" / "main" / "java" / "com" / "core" / "engine" / "EngineUiText.kt": 6,
+    # 导入 txt 攻略的编码识别与排版：常用字表、分隔线 / 选项 / 注释记号与「第 N 章」，是**读别人写的文本用的匹配键**
+    ROOT / "app" / "src" / "main" / "java" / "com" / "tyranor" / "next" / "core" / "game" / "guide" / "LocalGuideText.kt": 12,
 }
 
 ENGINE_RES = ROOT / "engine" / "src" / "main" / "res"

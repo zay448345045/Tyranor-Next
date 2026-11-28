@@ -263,4 +263,69 @@ class ShelfMorphAndMipTest {
         assertEquals(0.25f, sliderFractionFromPosition(outsideThumbCenter, width, outsideInset, reverse = false), 1e-5f)
     }
 
+    @Test
+    fun extrapolatedSpineLeanMatchesTheEndBookOfAnUnfilledTier() = runTest {
+        val games = (0 until 6).map(::game)
+        val motion = ShelfCatalogMotion(
+            scope = this,
+            enhanced = true,
+            stage = ShelfCatalogStage(),
+            initialAnchorUri = games[1].uri,
+        )
+        motion.reportGrid(
+            ShelfCatalogLayoutMode.SPINES,
+            ShelfCatalogGridMetrics(columns = 4, pitchX = 40f, pitchY = 200f, grouped = false),
+        )
+        // 第一层满了，谁都不斜；第二层只有两本，末本（第 6 本）向左靠
+        assertEquals(0f, motion.extrapolateLean(ShelfCatalogLayoutMode.SPINES, 3, games), 0f)
+        assertEquals(0f, motion.extrapolateLean(ShelfCatalogLayoutMode.SPINES, 4, games), 0f)
+        assertEquals(
+            shelfCatalogEndBookLeanDegrees(colIndex = 1, tierCount = 2, maxColumns = 4, isCurrent = false),
+            motion.extrapolateLean(ShelfCatalogLayoutMode.SPINES, 5, games),
+            0f,
+        )
+        assertTrue(motion.extrapolateLean(ShelfCatalogLayoutMode.SPINES, 5, games) < 0f)
+        // 封面陈列不斜
+        assertEquals(0f, motion.extrapolateLean(ShelfCatalogLayoutMode.COVERS, 5, games), 0f)
+        // 选中的那一本立直
+        val focused = ShelfCatalogMotion(this, true, ShelfCatalogStage(), games[5].uri)
+        focused.reportGrid(
+            ShelfCatalogLayoutMode.SPINES,
+            ShelfCatalogGridMetrics(columns = 4, pitchX = 40f, pitchY = 200f, grouped = false),
+        )
+        assertEquals(0f, focused.extrapolateLean(ShelfCatalogLayoutMode.SPINES, 5, games), 0f)
+    }
+
+    @Test
+    fun morphCardLeansAlongWithItsFlight() = runTest {
+        val games = (0 until 2).map(::game)
+        val motion = ShelfCatalogMotion(
+            scope = this,
+            enhanced = true,
+            stage = ShelfCatalogStage(),
+            initialAnchorUri = games[0].uri,
+            initialLayoutMode = ShelfCatalogLayoutMode.COVERS,
+        )
+        val flight = ShelfCatalogMorphFlight(
+            generation = 0,
+            game = games[1],
+            spineIndex = 1,
+            fromRect = Rect(0f, 0f, 90f, 120f),
+            fromMode = ShelfCatalogLayoutMode.COVERS,
+            toMode = ShelfCatalogLayoutMode.SPINES,
+            isCurrent = false,
+            delay = 0f,
+            fromLean = 0f,
+        )
+        // 终点还没摆好：停在起点的样子
+        assertEquals(0f, motion.morphPoseOf(flight).lean, 0f)
+        flight.toLean = -6.5f
+        flight.toRect = Rect(200f, 0f, 220f, 160f)
+        motion.morphProgress.snapTo(0.5f)
+        assertEquals(-3.25f, motion.morphPoseOf(flight).lean, 1e-4f)
+        motion.morphProgress.snapTo(1f)
+        // 落位时就是真书的角度（不会先立直再一下歪过去）
+        assertEquals(-6.5f, motion.morphPoseOf(flight).lean, 1e-4f)
+        assertEquals(160f, motion.morphPoseOf(flight).height, 1e-3f)
+    }
 }

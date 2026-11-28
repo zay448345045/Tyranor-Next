@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.room.withTransaction
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.process.AppProcess
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -93,6 +94,26 @@ object GamePlaytimeRepository {
         }
     }
 
+    fun observeHistory(context: Context, gameUri: String): Flow<PlaytimeHistory> = flow {
+        if (gameUri.isBlank() || !AppProcess.isMain(context)) {
+            emit(PlaytimeHistory())
+            return@flow
+        }
+        val database = withContext(Dispatchers.IO) { GamePlaytimeDatabase.get(context) }
+        emitAll(database.records().observeGameWithDays(gameUri).map { rows ->
+            val snapshots = rows.map { row ->
+                row.record.toSnapshot().copy(
+                    days = row.days.map { day -> PlaytimeDay(day.epochDay, day.durationMillis) },
+                )
+            }
+            PlaytimeRecordLogic.historyFor(gameUri, snapshots, ZoneId.systemDefault())
+        })
+    }.catch { failure ->
+        if (failure is CancellationException || failure !is Exception) throw failure
+        Log.w(TAG, "Could not observe playtime history; reporting empty history", failure)
+        emit(PlaytimeHistory())
+    }
+
     suspend fun refresh(context: Context) {
         try {
             if (!AppProcess.isMain(context)) return
@@ -113,6 +134,16 @@ object GamePlaytimeRepository {
                                     startedAtMillis = snapshot.startedAtMillis,
                                 ),
                             )
+                            for (day in snapshot.days) {
+                                database.days().merge(
+                                    PlaytimeDayEntity(
+                                        recordId = snapshot.recordId,
+                                        gameUri = snapshot.gameUri,
+                                        epochDay = day.epochDay,
+                                        durationMillis = day.millis,
+                                    ),
+                                )
+                            }
                         }
                     }
                     checkpoints.filter(PlaytimeRecordSnapshot::closed)

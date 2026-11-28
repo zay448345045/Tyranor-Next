@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.runtime.RuntimeModuleBindings
+import com.tyranor.next.core.game.guide.cleanupRemovedBooks
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.save.SystemNnnCleanupQueue
 import com.tyranor.next.core.game.save.sync.SaveSyncError
@@ -170,6 +171,13 @@ object GameLibraryFacade {
 
     /** Use [registerGames] when adding URI references. Existing entries can be edited or removed here. */
     fun updateGames(context: Context, transform: (List<ScanGame>) -> List<ScanGame>): List<ScanGame> =
+        updateGames(context, afterCommit = null, transform)
+
+    private fun updateGames(
+        context: Context,
+        afterCommit: (suspend (Context, List<ScanGame>) -> Unit)?,
+        transform: (List<ScanGame>) -> List<ScanGame>,
+    ): List<ScanGame> =
         synchronized(cacheLock) {
             val current = loadGamesLocked(context)
             val updated = transform(current).toList()
@@ -178,7 +186,10 @@ object GameLibraryFacade {
                 recordBindingRevisionsLocked(current, updated)
                 if (!skipPersistForTest) {
                     // 差量落库：仅 upsert 变更行、删除消失行，封面单字段变化不再触发整库序列化。
-                    GameLibraryRepository.post(context) { GameLibraryRepository.applyDiff(it, current, updated) }
+                    GameLibraryRepository.post(context) {
+                        GameLibraryRepository.applyDiff(it, current, updated)
+                        afterCommit?.invoke(it, current)
+                    }
                 }
             }
             updated
@@ -354,7 +365,9 @@ object GameLibraryFacade {
     /** 从持久游戏库中移除指定游戏（在游戏页或首页删除游戏时调用，保证库与最近列表一致）。 */
     internal fun removeGame(context: Context, uri: String): Boolean = gameWrites.update {
         var queued = false
-        updateGames(context) { games ->
+        updateGames(context, afterCommit = { app, previous ->
+            cleanupCommittedBookRemoval(app, previous.filter { it.uri == uri })
+        }) { games ->
             val targets = games.filter { it.uri == uri }
             val remaining = games.filterNot { it.uri == uri }
             queued = enqueueSystemNnnRemoval(context, targets, retireCopy = true, remaining = remaining)
@@ -362,6 +375,14 @@ object GameLibraryFacade {
         }
         forgetBindingRevisions(listOf(uri))
         queued
+    }
+
+    private suspend fun cleanupCommittedBookRemoval(context: Context, removed: List<ScanGame>) {
+        if (removed.isEmpty()) return
+        cleanupRemovedBooks(context, removed) {
+            // The write queue already holds its mutex here. Include pending in-memory additions as references.
+            GameLibraryRepository.loadGames(context) + gamesCache.orEmpty()
+        }
     }
 
     internal fun enqueueSystemNnnRemoval(
@@ -551,7 +572,10 @@ object GameLibraryFacade {
             gamesCache = remaining
             recentGamesCache = recentGamesCache?.filterNot { it.uri in removedUris }
             quickLaunchCache = quickLaunchCache?.filterNot { it.uri in removedUris }
-            GameLibraryRepository.post(context) { GameLibraryRepository.removeRootAndGames(it, root, removedUris) }
+            GameLibraryRepository.post(context) {
+                GameLibraryRepository.removeRootAndGames(it, root, removedUris)
+                cleanupCommittedBookRemoval(it, removed)
+            }
             _quickLaunchRevision.value++
             _rootsRevision.value++
             _libraryRevision.value++

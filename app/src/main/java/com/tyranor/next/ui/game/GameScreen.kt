@@ -3003,7 +3003,7 @@ private fun rememberCandidateCoverPreview(candidate: CoverSearchCandidate): andr
             return@produceState
         }
         value = withContext(Dispatchers.IO) {
-            val uri = CoverImageCache.download(
+            val uri = CoverImageCache.awaitDownload(
                 context = context,
                 imageUrl = cacheKey,
                 prefix = "preview_${stableKey("${candidate.source}:$cacheKey")}",
@@ -3075,6 +3075,11 @@ private const val CoverResampleAttempts = 3
  * 之后只保留最终位图。
  */
 private fun scaleCoverToAspect(decoded: Bitmap, tier: CoverDecodeTier, targetAspect: Float): Bitmap {
+    if (tier == CoverDecodeTier.SCREENSHOT) {
+        val (width, height) = screenshotDecodeSize(decoded.width, decoded.height)
+        if (width == decoded.width && height == decoded.height) return decoded
+        return Bitmap.createScaledBitmap(decoded, width, height, true).also { decoded.recycle() }
+    }
     val crop = coverCropRect(decoded.width, decoded.height, targetAspect) ?: return decoded
     val cropped = if (crop.width == decoded.width && crop.height == decoded.height) {
         decoded
@@ -3125,7 +3130,7 @@ private fun coverCacheBytes(): Int {
  * 限制并发解码，避免游戏页首次组合时多个大图同时抢占 CPU/内存；相同 URI 共用一个任务。
  * 第二批等待者在获得许可后会再次检查缓存，进一步避免排队期间的重复解码。
  */
-private object CoverThumbnailLoader {
+internal object CoverThumbnailLoader {
     private val coordinator = BoundedKeyedLoader<String>(parallelism = 4)
 
     suspend fun load(
