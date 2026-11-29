@@ -50,6 +50,8 @@ internal class RpgMakerLocalHttpServer(
     private val earlyHook: ByteArray? = null,
     private val v12Compat: Boolean = true,
     private val fuzzyNames: Boolean = false,
+    /** MZ 会话：素材按 `<原文件名>_` 请求（加密名），需要专属的 MIME/缓存/明文回退。 */
+    private val mzSession: Boolean = false,
     /** 期望的固定端口（0 = 随机）；被占用时回退随机并由 [usedFallbackPort] 标记。 */
     preferredPort: Int = com.core.web.WebShellServerSocket.RANDOM_PORT,
     /**
@@ -119,10 +121,11 @@ internal class RpgMakerLocalHttpServer(
         earlyHook: ByteArray? = null,
         v12Compat: Boolean = true,
         fuzzyNames: Boolean = false,
+        mzSession: Boolean = false,
         preferredPort: Int = com.core.web.WebShellServerSocket.RANDOM_PORT,
         earlyHtml: String = "",
         dirIndex: RpgMakerDirIndex = RpgMakerDirIndex(),
-    ) : this(root, null, tyranoHook, injectBeforeBody, scriptAppends, injectedHtml, internalResources, earlyHook, v12Compat, fuzzyNames, preferredPort, earlyHtml, dirIndex)
+    ) : this(root, null, tyranoHook, injectBeforeBody, scriptAppends, injectedHtml, internalResources, earlyHook, v12Compat, fuzzyNames, mzSession, preferredPort, earlyHtml, dirIndex)
 
     fun start() { thread.start() }
     val port: Int get() = serverSocket.localPort
@@ -486,9 +489,16 @@ internal class RpgMakerLocalHttpServer(
     }
 
     private fun isImmutableAsset(path: String): Boolean {
-        val dot = path.lastIndexOf('.')
-        if (dot < 0 || dot == path.length - 1) return false
-        return when (path.substring(dot)) {
+        // MZ 加密素材：在原文件名后追加**一个** `_`（`img/a.png_`、`audio/bgm/x.ogg_`），
+        // 与 .rpgmvp/.rpgmvo/.rpgmvm 同档的只读素材。只剥一层再按基础扩展名判：
+        // `a.png__` 不是合法加密名，递归剥会把两个 `_` 都吃掉、误放行成 `.png`。
+        //
+        // 必须按 mzSession 门控：MV / Tyrano-2.3.4 不认识这个约定，那里 `x.png_` 只是
+        // 普通文件，剥 `_` 会改变它的缓存策略（CHANGELOG 的「MV 三条链路零变化」）。
+        val base = if (mzSession && path.endsWith("_")) path.dropLast(1) else path
+        val dot = base.lastIndexOf('.')
+        if (dot < 0 || dot == base.length - 1) return false
+        return when (base.substring(dot)) {
             ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp",
             ".ogg", ".m4a", ".mp3", ".wav", ".aac", ".flac",
             ".mp4", ".m4v", ".webm",
@@ -562,6 +572,15 @@ internal class RpgMakerLocalHttpServer(
         var target = canonicalIfValid(uri)
         if (target != null) return ResolvedFile(target, null)
         val lower = uri.lowercase(Locale.ROOT)
+        // MZ 混合加密工程：游戏只加密了部分目录，后加的补丁素材是明文，而 MZ 仍按 `_`
+        // 请求。只在 MZ 会话、且直接命中失败后回退去掉尾随 `_` 的明文同名文件。
+        // 不加正向回退（`.png → .png_`）：MZ 的 `_` 追加在完整 URL 后，请求路径与磁盘
+        // 文件名逐字符相同，正向回退只会制造噪声。
+        if (mzSession && lower.endsWith("_")) {
+            val alt = uri.dropLast(1)
+            target = canonicalIfValid(alt)
+            if (target != null) { Log.i(TAG, "resource fallback mz-encrypted->plain $uri -> $alt"); return ResolvedFile(target, null) }
+        }
         if (lower.endsWith(".m4a")) {
             val alt = replaceSuffix(uri, ".m4a", ".ogg")
             target = canonicalIfValid(alt)
@@ -597,18 +616,52 @@ internal class RpgMakerLocalHttpServer(
         }
         if (asar != null) {
             val normalizedUri = uri.replace(DOT_SEGMENT, "/").replace(DOUBLE_SLASH, "/")
+            // MZ 混合加密工程的补丁素材在包里是**明文**（不带尾随 `_`），而 MZ 仍按 `_`
+            // 请求；上面的磁盘回退对 asar 会话无效（包内条目不在磁盘上），所以这里必须
+            // 再回退一次。只在直接命中失败后做，带 `_` 的条目仍然优先。
+            val asarCandidates = if (mzSession && normalizedUri.endsWith("_")) {
+                val plain = normalizedUri.dropLast(1)
+                listOf(asarRootPrefix + plain, plain, asarRootPrefix + plain.lowercase(Locale.ROOT), plain.lowercase(Locale.ROOT))
+            } else {
+                emptyList()
+            }
             // 大条目优先流式：媒体需要 Range/seek，整段 ByteArray 有 OOM 风险（PR review 意见）
-            for (p in listOf(asarRootPrefix + normalizedUri, normalizedUri,
-                    asarRootPrefix + normalizedUri.lowercase(Locale.ROOT), normalizedUri.lowercase(Locale.ROOT))) {
+            //
+            // **分轮而非合并成一条列表**：先把直接命中（加密）候选的流式与整读都走完，
+            // 只有全部未命中才看明文候选。合并迭代时，若加密条目小而明文条目大，会先关掉
+            // 加密条目的流、随后返回明文——响应内容取决于两个条目的大小，而不是加密条目
+            // 是否存在。
+            val directCandidates = listOf(
+                asarRootPrefix + normalizedUri,
+                normalizedUri,
+                asarRootPrefix + normalizedUri.lowercase(Locale.ROOT),
+                normalizedUri.lowercase(Locale.ROOT),
+            )
+            for (p in directCandidates) {
                 val streamed = asar.openStream(p) ?: continue
                 if (streamed.second >= ASAR_STREAM_THRESHOLD) {
                     return ResolvedFile(null, null, streamed.first, streamed.second)
                 }
                 runCatching { streamed.first.close() }
             }
-            val data = asar.read(asarRootPrefix + normalizedUri) ?: asar.read(normalizedUri)
-                ?: asar.read(asarRootPrefix + normalizedUri.lowercase(Locale.ROOT)) ?: asar.read(normalizedUri.lowercase(Locale.ROOT))
-            if (data != null) return ResolvedFile(null, data)
+            for (p in directCandidates) {
+                val bytes = asar.read(p) ?: continue
+                return ResolvedFile(null, bytes)
+            }
+            // 直接命中全部未命中，才回退明文（MZ 混合加密工程里的补丁素材）
+            for (p in asarCandidates) {
+                val streamed = asar.openStream(p) ?: continue
+                if (streamed.second >= ASAR_STREAM_THRESHOLD) {
+                    Log.i(TAG, "resource fallback mz-encrypted->plain(asar) $uri -> $p")
+                    return ResolvedFile(null, null, streamed.first, streamed.second)
+                }
+                runCatching { streamed.first.close() }
+            }
+            for (p in asarCandidates) {
+                val fallback = asar.read(p) ?: continue
+                Log.i(TAG, "resource fallback mz-encrypted->plain(asar) $uri -> $p")
+                return ResolvedFile(null, fallback)
+            }
             if (uri.equals("index.html", true) || uri.equals("index.htm", true)) {
                 var indexBytes = asar.read("index.html")
                 if (indexBytes == null) indexBytes = asar.read("www/index.html")
@@ -923,6 +976,14 @@ internal class RpgMakerLocalHttpServer(
 
     private fun mime(name: String?): String {
         val n = name?.lowercase(Locale.ROOT) ?: ""
+        // MZ 加密素材：`a.png_` 的实际内容仍是 PNG，按去掉**一层**尾随 `_` 的基础名判；
+        // 与 isImmutableAsset 同样不递归（`a.png__` 不是合法加密名），也同样按 mzSession
+        // 门控——非 MZ 会话里 `x.png_` 就是普通文件，应为 octet-stream。
+        if (mzSession && n.endsWith("_")) return mimeBase(n.dropLast(1))
+        return mimeBase(n)
+    }
+
+    private fun mimeBase(n: String): String {
         if (n.endsWith(".html") || n.endsWith(".htm")) return "text/html; charset=utf-8"
         if (n.endsWith(".js")) return "application/javascript; charset=utf-8"
         if (n.endsWith(".css")) return "text/css; charset=utf-8"

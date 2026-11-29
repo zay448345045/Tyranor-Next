@@ -151,6 +151,7 @@ import com.tyranor.next.ui.common.notice.AppNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -517,8 +518,10 @@ internal class ShelfBookReader(
 
     /** 移除导入的攻略（只删本机副本）。 */
     fun removeLocalGuide() {
-        scope.launch {
-            if (LocalGuideStore.remove(context, game.uri)) {
+        val uri = game.uri
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val removed = withContext(NonCancellable) { LocalGuideStore.remove(context, uri) }
+            if (removed) {
                 notice(R.string.game_book_local_removed, AppNotice.Kind.Info)
             } else {
                 notice(R.string.game_book_local_remove_failed, AppNotice.Kind.Failure)
@@ -2591,6 +2594,9 @@ internal fun ShelfBookNotesTab(
                 ReaderWaiting(stringResource(R.string.common_loading))
             } else {
                 NotesFailure(failure, enabled) { GameNotesStore.retry(context, game.uri) }
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                    ReaderLink(stringResource(R.string.game_book_share), enabled = enabled, onClick = onOpenShare)
+                }
             }
         }
         return

@@ -658,6 +658,7 @@ private fun <T : Any> CatalogDetail(
     cached: () -> T?,
     fetchedAt: (T) -> Long,
     fetch: () -> GuideResult<T>,
+    isPartial: (T) -> Boolean = { false },
     content: @Composable (T) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -666,7 +667,10 @@ private fun <T : Any> CatalogDetail(
     suspend fun load(previous: T?) {
         val result = withContext(Dispatchers.IO) { loadGuideEntry(previous != null, cached, fetch) }
         state = when (result) {
-            is GuideResult.Success -> ReaderLoad.Ready(result.value)
+            is GuideResult.Success -> {
+                if (previous != null && isPartial(result.value)) reader.showRefreshFailure()
+                ReaderLoad.Ready(if (previous != null && !isPartial(previous) && isPartial(result.value)) previous else result.value)
+            }
             is GuideResult.Failure -> if (previous == null) {
                 ReaderLoad.Failed(result.error)
             } else {
@@ -713,6 +717,7 @@ private fun CharacterPage(reader: ShelfBookReader, detail: ReaderDetail.Characte
         cached = { WorkGuideService.cachedCharacter(context, detail.id) },
         fetchedAt = { it.fetchedAt },
         fetch = { WorkGuideService.fetchCharacter(context, detail.id) },
+        isPartial = { it.appearanceError != null },
     ) { CharacterContent(it, reader) }
 }
 

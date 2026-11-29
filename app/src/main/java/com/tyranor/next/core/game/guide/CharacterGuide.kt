@@ -34,6 +34,7 @@ data class CharacterGuide(
     val intros: List<GuideText>,
     val appearances: List<GuideAppearance>,
     val fetchedAt: Long,
+    val appearanceError: GuideErrorCode? = null,
 ) {
     fun intro(preferred: List<String>): GuideText? = pickIntro(intros, preferred)
 }

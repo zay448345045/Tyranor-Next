@@ -25,8 +25,10 @@
         <exclude domain="file" path="engine_plugins/" />
         <exclude domain="file" path="engine_runtime/" />
         <exclude domain="file" path="book_guide_images/" />
+        <exclude domain="file" path="game_notes/" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="file" path="game_notes/" />
         <exclude domain="sharedpref" path="webdav_sync_secure.xml" />
         <exclude domain="sharedpref" path="hikarinagi_auth.xml" />
         <exclude domain="sharedpref" path="hikarinagi_auth_secure.xml" />

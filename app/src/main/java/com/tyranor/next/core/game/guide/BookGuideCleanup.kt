@@ -55,31 +55,32 @@ internal fun removeUnusedCatalogEntries(
     retained: List<ScanGame>,
     checkActive: () -> Unit = {},
 ) {
-    cleanupCatalog(filesDir, cacheDir, checkActive) { entries ->
-        val index = CatalogReferences(entries, checkActive)
-        val kept = index.reachableFrom(retained)
-        // Unresolved bindings or damaged retained responses may point to candidate entries.
-        val deleted = if (retained.any(index::hasUnknownBinding) || index.mayHaveUnknownLinks(kept)) {
-            emptySet()
-        } else {
-            val candidates = index.reachableFrom(removed)
-            candidates.toList().asReversed().filterTo(LinkedHashSet()) { it in entries && it !in kept && it !in index.corruptEntries }
-        }
-        GuideDiskCache.Removal(deleted, index.imagesFrom(deleted))
-    }
+    cleanupCatalog(filesDir, cacheDir, removed, retained, checkActive)
 }
 
 /** Refreshing a damaged response can make previously deferred images eligible for removal. */
-internal fun retryCatalogImageCleanup(filesDir: File, cacheDir: File) = cleanupCatalog(filesDir, cacheDir, {})
+internal fun retryCatalogImageCleanup(filesDir: File, cacheDir: File, retained: List<ScanGame>) =
+    cleanupCatalog(filesDir, cacheDir, emptyList(), retained, {})
 
 private fun cleanupCatalog(
     filesDir: File,
     cacheDir: File,
+    removed: List<ScanGame>,
+    retained: List<ScanGame>,
     checkActive: () -> Unit,
-    select: ((Map<String, String?>) -> GuideDiskCache.Removal)? = null,
 ) {
     GuideDiskCache(filesDir, cacheDir).cleanup(
-        select = select,
+        select = { entries, pending ->
+            val index = CatalogReferences(entries, checkActive)
+            val kept = index.reachableFrom(retained)
+            val candidates = index.reachableFrom(removed).toList().asReversed() + pending
+            val uncertain = retained.any(index::hasUnknownBinding) || index.mayHaveUnknownLinks(kept)
+            val (deferred, deleted) = candidates.distinct().filter { it in entries && it !in kept }.partition {
+                uncertain || it in index.corruptEntries || (kept.isNotEmpty() && it in index.incompleteCharacters)
+            }
+            val deletedKeys = deleted.toSet()
+            GuideDiskCache.Removal(deletedKeys, index.imagesFrom(deletedKeys), deferred.toSet())
+        },
         checkActive = checkActive,
     ) { pending, remaining ->
         val index = CatalogReferences(remaining, checkActive)
@@ -95,7 +96,7 @@ private class CatalogReferences(entries: Map<String, String?>, checkActive: () -
     private val links = mutableMapOf<String, MutableSet<String>>()
     private val images = mutableMapOf<String, Set<String>>()
     private val aliases = mutableMapOf<String, String>()
-    private val incompleteCharacters = mutableSetOf<String>()
+    val incompleteCharacters = mutableSetOf<String>()
     val corruptEntries = mutableSetOf<String>()
 
     init {

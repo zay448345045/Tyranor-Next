@@ -3,6 +3,7 @@ package com.tyranor.next.core.game.guide
 import android.content.Context
 import android.util.Log
 import com.tyranor.next.core.cover.NextMoeCoverService
+import com.tyranor.next.core.game.storage.GameLibraryFacade
 import com.tyranor.next.core.net.HttpJsonResult
 import com.tyranor.next.core.net.optNonBlankString
 import com.tyranor.next.core.net.urlEncode
@@ -101,17 +102,16 @@ object WorkGuideService {
             // 旧版本可能只缓存了主体，离线时继续展示主体，下次打开仍可回源补全。
             val (cached, at) = readCache(context, "character_$id") ?: return GuideResult.Failure(error)
             val profile = if (cached.optJSONObject("appearances") == null) CharacterGuideParser.parse(cached, at) else null
-            return if (profile != null) GuideResult.Success(profile) else GuideResult.Failure(error)
+            return if (profile != null) GuideResult.Success(profile.copy(appearanceError = error)) else GuideResult.Failure(error)
         }
         val body = main.json ?: return GuideResult.Failure(GuideErrorCode.NETWORK)
         val appearances = request(context, "$API/characters/$path/appearances?nsfw=true&limit=30")
         val appearanceError = errorOf(appearances)
         val combined = JSONObject().put("character", body)
         if (appearanceError != null) {
-            if (cachedCharacter(context, id) != null) return GuideResult.Failure(appearanceError)
             val profile = CharacterGuideParser.parse(combined, System.currentTimeMillis())
                 ?: return GuideResult.Failure(GuideErrorCode.NOT_FOUND)
-            return GuideResult.Success(profile)
+            return GuideResult.Success(profile.copy(appearanceError = appearanceError))
         }
         combined.put("appearances", appearances.json)
         return commit(context, "character_$id", combined, CharacterGuideParser::parse)
@@ -184,18 +184,12 @@ object WorkGuideService {
 
     private fun writeCache(context: Context, key: String, body: JSONObject, fetchedAt: Long) {
         val data = JSONObject().put("fetched_at", fetchedAt).put("body", body).toString()
-        if (!diskCache(context).write(key, data)) {
+        val disk = diskCache(context)
+        if (!disk.write(key, data)) {
             Log.w(TAG, "cache write failed: $key")
             return
         }
-        try {
-            val app = context.applicationContext
-            retryCatalogImageCleanup(app.filesDir, app.cacheDir)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            Log.w(TAG, "Could not retry guide image cleanup", failure)
-        }
+        if (disk.hasPendingCleanup()) GameLibraryFacade.retryBookCatalogCleanup(context.applicationContext)
     }
 
     /** 目录 id 都是十进制字符串；其它形状一律拒绝（同时挡住路径穿越）。 */

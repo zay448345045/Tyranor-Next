@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -69,6 +70,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -1976,6 +1978,7 @@ internal fun ShelfBookTabSwitchStack(
     content: @Composable (ShelfBookTabLayer) -> Unit,
 ) {
     val size = if (compact) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+    val windowWidth = LocalWindowInfo.current.containerSize.width
     Box(size) {
         motion.layers.forEach { layer ->
             key(layer.tab) {
@@ -1986,7 +1989,7 @@ internal fun ShelfBookTabSwitchStack(
                 val interaction = if (layer.tab == motion.selected) {
                     Modifier
                 } else {
-                    Modifier.shelfBookBlockTouches { true }.clearAndSetSemantics { }
+                    Modifier.shelfBookTabDrawOnly(windowWidth).clearAndSetSemantics { }
                 }
                 Box(
                     size.graphicsLayer {
@@ -2003,6 +2006,18 @@ internal fun ShelfBookTabSwitchStack(
         }
     }
 }
+
+/** 把退场内容的命中区域移出窗口，在原坐标绘制，保留散墨层的叠放顺序。 */
+private fun Modifier.shelfBookTabDrawOnly(windowWidth: Int): Modifier =
+    drawWithContent {
+        val offset = windowWidth + size.width
+        translate(left = -offset) { this@drawWithContent.drawContent() }
+    }.layout { measurable, constraints ->
+        val page = measurable.measure(constraints)
+        layout(page.width, page.height) {
+            page.place(x = windowWidth + page.width, y = 0)
+        }
+    }
 
 /** 让笔锋越过末点一段，末端墨色也随波前连续补足。 */
 internal fun DrawScope.drawShelfBookTabLeader(

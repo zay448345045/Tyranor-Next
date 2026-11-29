@@ -95,6 +95,18 @@ class RpgMakerActivity : Activity() {
     private var startupNavigationGeneration = 0L
     private var startupVisualRequestId = 0L
 
+    /** MZ 的启动看门狗（见 [armStartupWatchdog]）；每次导航/揭开都要取消，避免跨页误触发。 */
+    private var startupWatchdog: Runnable? = null
+
+    /**
+     * 投递/取消看门狗**必须用同一个 Handler 实例**。
+     *
+     * Android 按「Handler 实例 + Runnable」匹配待移除的消息：`removeCallbacks` 只对同一
+     * Handler 投递的任务生效。此前分别 `Handler(Looper.getMainLooper())` 新建实例，
+     * 取消永远不生效，旧任务到期后还会先把 [startupWatchdog] 清空、再检查代次。
+     */
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+
     /** v1/v2 兼容会话（NW.js polyfill、加密资源回退等）；版本缺失的兜底会话按 v0 资源策略。 */
     @Volatile
     private var v12Session = false
@@ -298,20 +310,27 @@ class RpgMakerActivity : Activity() {
             // 不再向页面注入 __touch_pad.js；旧布局迁移由 app 侧
             // InputRemapRepository.migrateLegacyIfNeeded 在启动前完成。
             // v1/v2 用带 PC 存档兜底的 MV hook（__rpg_v12.js，本模块资产）；
-            // 版本缺失的兜底会话用 v0 的 __rpg__.js（engine 模块资产，与 v0 宿主一致）
+            // 版本缺失的兜底会话用 v0 的 __rpg__.js（engine 模块资产，与 v0 宿主一致）。
+            // MZ v2（TynMZ-0.2）用 mz/ 下扩写过的 hook；v0 的 __rmmz__.js 仍被
+            // TyranoActivity 使用，两边互不覆盖（见 R5）。
+            val mzV2Session = webGameType == WebGameType.RPG_MZ && isRpgMzV2
             val hookAsset = when {
+                mzV2Session -> MZ_V2_HOOK_ASSET
                 webGameType == WebGameType.RPG_MZ -> RPG_MZ_HOOK_ASSET
                 v12Session -> RPG_MV_V12_HOOK_ASSET
                 else -> RPG_MV_HOOK_ASSET
             }
             val lateHook = loadAssetOrNull(hookAsset) ?: ByteArray(0)
-            val scriptAppends = if (webGameType == WebGameType.RPG_MZ) {
-                mapOf(
+            val scriptAppends = when {
+                mzV2Session -> mapOf(
+                    "js/rmmz_core.js" to loadAsset(MZ_V2_CORE_HOOK_ASSET),
+                    "js/rmmz_managers.js" to loadAsset(MZ_V2_MANAGERS_HOOK_ASSET),
+                )
+                webGameType == WebGameType.RPG_MZ -> mapOf(
                     "js/rmmz_core.js" to loadAsset(RPG_MZ_CORE_HOOK_ASSET),
                     "js/rmmz_managers.js" to loadAsset(RPG_MZ_MANAGERS_HOOK_ASSET),
                 )
-            } else {
-                emptyMap()
+                else -> emptyMap()
             }
             val modResources = if (rpgMakerModEnabled) {
                 mapOf(
@@ -357,15 +376,32 @@ class RpgMakerActivity : Activity() {
             val sentinel = polyfillAssets.joinToString("&&") { it.flag }
             // 会话版本要传给注入脚本：`__rpg_v12.js` 据此决定「v1 用我们的实现、v2 把
             // 渲染器交还游戏 core」——否则一处补丁会盖掉游戏自己的 textureGC 策略。
-            val sessionConfig = "<script>window.__tyranorRpg={engine:'" +
-                (if (webGameType == WebGameType.RPG_MZ) "MZ" else "MV") +
-                "',version:'" + (normalizedVersion ?: "") + "'};</script>"
+            // MZ 额外带 effekseer / audioStreaming 两个字段：Effekseer 桩在 earlyHtml 里
+            // 读它们，字段缺失时桩会静默不生效（表现为「设了 off 还在崩」）。
+            val sessionConfig = if (webGameType == WebGameType.RPG_MZ) {
+                RpgEffekseerGate.sessionConfigScript(
+                    engine = "MZ",
+                    version = normalizedVersion,
+                    effekseer = effekseerEnabledForSession(),
+                    audioStreaming = audioStreamingForSession(),
+                )
+            } else {
+                RpgEffekseerGate.sessionConfigScript(
+                    engine = "MV",
+                    version = normalizedVersion,
+                    effekseer = true,
+                )
+            }
+            // Effekseer 桩（仅 MZ）必须紧跟在 sessionConfig 之后、且早于
+            // js/libs/effekseer.min.js——所以只能放在 earlyHtml（</head> 之前），
+            // 不能放进追加到 rmmz_core.js 尾部的 hook（那时库已求值完）。
+            val effekseerStub = if (webGameType == WebGameType.RPG_MZ) RpgEffekseerGate.effekseerStubScript() else ""
             // 会话配置与会话强相关：即使兼容层资产缺失也要下发，否则 v2 的渲染器
             // 「交还游戏 core」会静默退化成我们的实现，且原因只能从日志间接推断。
             val earlyHtml = if (polyfillAssets.isEmpty()) {
-                if (v12Session) sessionConfig else ""
+                if (v12Session) sessionConfig + effekseerStub else ""
             } else {
-                sessionConfig + polyfillAssets.joinToString(separator = "") { script ->
+                sessionConfig + effekseerStub + polyfillAssets.joinToString(separator = "") { script ->
                     // 键本身已含 `__tyranor__/` 前缀（它同时是 internalResources 的查找键），
                     // 这里只补前导 '/'，否则会拼成 `/__tyranor__/__tyranor__/...` 而 404
                     "<script src='${internalResourceUrl(script.resourceKey)}'></script>"
@@ -392,6 +428,7 @@ class RpgMakerActivity : Activity() {
                     bundle.modHtml, bundle.internalResources,
                     // earlyHook 仅保留给历史内联形态；生产路径已改用 earlyHtml 外链
                     earlyHook = null, v12Compat = v12Session, fuzzyNames = v2Session,
+                    mzSession = webGameType == WebGameType.RPG_MZ,
                     earlyHtml = bundle.earlyHtml, dirIndex = rpgDirIndex,
                 )
             } else {
@@ -399,6 +436,7 @@ class RpgMakerActivity : Activity() {
                     bundle.contentRoot, bundle.lateHook, true, bundle.scriptAppends,
                     bundle.modHtml, bundle.internalResources,
                     earlyHook = null, v12Compat = v12Session, fuzzyNames = v2Session,
+                    mzSession = webGameType == WebGameType.RPG_MZ,
                     earlyHtml = bundle.earlyHtml, dirIndex = rpgDirIndex,
                 )
             }.also { it.start() }
@@ -495,6 +533,34 @@ class RpgMakerActivity : Activity() {
 
     private fun loadAsset(name: String): ByteArray = assets.open(name).buffered().use { it.readBytes() }
 
+    /**
+     * MZ 会话的 Effekseer 生效值。
+     *
+     * 只有 MZ 消费这两项；MV 会话不下发同名 extra（见 EngineLauncher），这里也按
+     * 能力不适用处理。模式由设置链路（全局 + 单游戏覆盖）给出，未知值已在
+     * EngineSettingsStore 归一成 `auto`，这里再做一次保守兜底。
+     */
+    private fun effekseerEnabledForSession(): Boolean {
+        val mode = intent.getStringExtra(LaunchContract.RPG_EFFEKSEER_MODE)
+        return RpgEffekseerGate.enabled(mode, RpgEffekseerGate.chromiumMajor(webViewChromeUserAgent))
+    }
+
+    /** 音频流式解码：缺省开（与 EngineSettingsStore.RPG_AUDIO_STREAMING_DEFAULT 一致）。 */
+    private fun audioStreamingForSession(): Boolean =
+        intent.getBooleanExtra(LaunchContract.RPG_AUDIO_STREAMING, true)
+
+    /**
+     * 取 WebView 的 UA 用来判定 Chromium 主版本。
+     *
+     * `WebSettings.userAgentString` 在 `configureWebView` 里会被追加 Tyranor 标识，
+     * 但**主版本段不受影响**；这里必须读设置值而不是 `WebView` 已建实例的 UA——
+     * `buildInjectionBundle` 早于 WebView 创建，而会话配置要在那时就定下来。
+     */
+    private val webViewChromeUserAgent: String?
+        get() = runCatching {
+            WebSettings.getDefaultUserAgent(this)
+        }.getOrNull()
+
     private fun loadAssetOrNull(name: String): ByteArray? = try { loadAsset(name) } catch (_: Exception) { null }
 
     private fun cssColor(color: Int): String = String.format(Locale.US, "#%06X", color and 0xFFFFFF)
@@ -555,6 +621,12 @@ class RpgMakerActivity : Activity() {
                 if (view !== webView || isFinishing || isDestroyed) return
                 startupNavigationGeneration++
                 Log.i(TAG, "onPageStarted url=$url")
+                // MZ 拒绝 onPageCommitVisible 的抢跑后，onPageFinished 是唯一能启动
+                // SceneManager 轮询的地方；页面加载若根本没完成，它就永远不来。看门狗
+                // 必须在页面开始加载时就布防，否则加载页会永久停住。
+                if (RpgMakerStartupGate.armsWatchdogOnPageStart(webGameType == WebGameType.RPG_MZ)) {
+                    armStartupWatchdog()
+                }
                 // 尽早注入输入接收器（幂等；onPageFinished 会再补一次），
                 // 避免加载期的手柄/按键输入被静默丢弃
                 view?.let { v -> runCatching { v.evaluateJavascript(inputJs, null) } }
@@ -575,6 +647,9 @@ class RpgMakerActivity : Activity() {
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
+                // MZ 要等 SceneManager._scene（见 RpgMakerStartupGate）：这里若照旧揭开，
+                // 轮询还没开始就被置成「已揭开」，阶段 H 等于没做。
+                if (!RpgMakerStartupGate.mayRevealOnCommitVisible(webGameType == WebGameType.RPG_MZ)) return
                 if (view === webView && !isFinishing && !isDestroyed && initialMainFramePending) {
                     initialMainFramePending = false
                     startupOverlay?.reveal()
@@ -721,6 +796,12 @@ class RpgMakerActivity : Activity() {
         if (view == null || view !== webView || !initialMainFramePending || isFinishing || isDestroyed) return
         val navigationGeneration = startupNavigationGeneration
         val requestId = ++startupVisualRequestId
+        if (webGameType == WebGameType.RPG_MZ) {
+            // MZ 的要等 SceneManager._scene：首帧可见时游戏往往还在解 effekseer wasm，
+            // 提前揭开会让加载页消失后留一段黑屏（见 RpgMakerStartupGate 的说明）。
+            awaitMzSceneReady(view, navigationGeneration)
+            return
+        }
         runCatching {
             view.postVisualStateCallback(requestId, object : WebView.VisualStateCallback() {
                 override fun onComplete(requestId: Long) {
@@ -741,6 +822,95 @@ class RpgMakerActivity : Activity() {
                 startupOverlay?.fail(null)
             }
         }
+    }
+
+    /**
+     * MZ 的启动看门狗：从页面开始加载起算，[RpgMakerStartupGate.TIMEOUT_MS] 后若仍未揭开
+     * 就直接揭开并记 warn。
+     *
+     * 它兜的是「`onPageFinished` 永远不来」这一类：挂起的子资源、解析期死循环的插件、
+     * 卡住的本地请求。没有它，[awaitMzSceneReady] 根本没机会布防，加载页会永久停住。
+     * 轮询阶段**同样**依赖它：探针回调本身也可能永远不返回（JS 主线程被占住）。
+     * 走主线程 Handler 而不是 `view.postDelayed`：Activity 销毁时能统一取消。
+     */
+    private fun armStartupWatchdog() {
+        cancelStartupWatchdog()
+        val generation = startupNavigationGeneration
+        val watchdog = Runnable {
+            startupWatchdog = null
+            if (isFinishing || isDestroyed || !initialMainFramePending) return@Runnable
+            if (startupNavigationGeneration != generation) return@Runnable
+            Log.w(TAG, "page load did not finish within ${RpgMakerStartupGate.TIMEOUT_MS}ms, revealing anyway")
+            revealStartup()
+        }
+        startupWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, RpgMakerStartupGate.TIMEOUT_MS)
+    }
+
+    /** 揭开启动页并收掉看门狗：所有揭开路径都走这里，避免看门狗在揭开后再触发一次。 */
+    private fun revealStartup() {
+        cancelStartupWatchdog()
+        initialMainFramePending = false
+        startupOverlay?.reveal()
+    }
+
+    private fun cancelStartupWatchdog() {
+        startupWatchdog?.let { mainHandler.removeCallbacks(it) }
+        startupWatchdog = null
+    }
+
+    /**
+     * MZ 会话的揭开时机：轮询就绪探针，就绪或超时（15s）后揭开。
+     *
+     * 过程中任何「会话已不是本次启动」的信号（换页、销毁、新的 HTML 注入请求）
+     * 都必须让本轮轮询自行退出，否则旧回调会把新页面的启动页一并揭掉。
+     */
+    private fun awaitMzSceneReady(view: WebView, navigationGeneration: Long) {
+        // **不能在这里取消看门狗**：超时判定与下一轮 postDelayed 都写在
+        // evaluateJavascript 的回调里。若 JS 主线程被插件解析期死循环 / 长时间同步
+        // 工作占住，回调永不返回 → 既不 CONTINUE 也不 TIMEOUT_REVEAL，加载页永久停住。
+        // 看门狗从页面开始加载就算好了 TIMEOUT_MS，此时它恰好是这条路径的兜底。
+        // 单调时钟：墙钟在 15s 窗口里被回拨会让 elapsed 变负、decide 永远 CONTINUE
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val poll = object : Runnable {
+            override fun run() {
+                if (view !== webView || isFinishing || isDestroyed || !initialMainFramePending ||
+                    startupNavigationGeneration != navigationGeneration
+                ) return
+                runCatching {
+                    view.evaluateJavascript(RpgMakerStartupGate.READY_PROBE_JS) { raw ->
+                        if (view !== webView || isFinishing || isDestroyed || !initialMainFramePending ||
+                            startupNavigationGeneration != navigationGeneration
+                        ) return@evaluateJavascript
+                        val elapsed = RpgMakerStartupGate.saturatingElapsed(
+                            startedAt, android.os.SystemClock.elapsedRealtime(),
+                        )
+                        when (RpgMakerStartupGate.decide(elapsed, RpgMakerStartupGate.isReady(raw))) {
+                            RpgMakerStartupGate.Decision.CONTINUE ->
+                                view.postDelayed(this, RpgMakerStartupGate.POLL_INTERVAL_MS)
+                            RpgMakerStartupGate.Decision.REVEAL -> {
+                                Log.i(TAG, "mz scene ready after ${elapsed}ms")
+                                revealStartup()
+                            }
+                            RpgMakerStartupGate.Decision.TIMEOUT_REVEAL -> {
+                                // 不卡死：揭开并留一条可检索的 warn，由日志定位是哪个作品没跑起来
+                                Log.w(TAG, "mz scene not ready after ${elapsed}ms, revealing anyway")
+                                revealStartup()
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    Log.w(TAG, "mz readiness probe failed", error)
+                    if (view === webView && !isFinishing && !isDestroyed && initialMainFramePending &&
+                        startupNavigationGeneration == navigationGeneration
+                    ) {
+                        initialMainFramePending = false
+                        startupOverlay?.reveal()
+                    }
+                }
+            }
+        }
+        view.post(poll)
     }
 
     private fun isLocalGameUri(uri: Uri?): Boolean {
@@ -923,6 +1093,7 @@ class RpgMakerActivity : Activity() {
             EngineSessionRegistry.clear(this, EngineSessionRegistry.HOST_RPGMAKER)
         }
         DoubleBackExit.clear(this)
+        cancelStartupWatchdog()
         startupOverlay?.dispose()
         startupOverlay = null
         runCatching { inputRemap?.onDestroy() }
@@ -1111,6 +1282,10 @@ class RpgMakerActivity : Activity() {
         private const val RPG_MV_HOOK_ASSET = "__rpg__.js"
         private const val RPG_MV_V12_HOOK_ASSET = "rpgmaker/__rpg_v12.js"
         private const val RPG_MZ_HOOK_ASSET = "__rmmz__.js"
+        // MZ v2（TynMZ-0.2）专有资产：与 rpgmv-v1/ 并列，会话专有脚本不进 assets 根
+        private const val MZ_V2_HOOK_ASSET = "rpgmaker/mz/__mz_hook.js"
+        private const val MZ_V2_CORE_HOOK_ASSET = "rpgmaker/mz/__mz_core_hook.js"
+        private const val MZ_V2_MANAGERS_HOOK_ASSET = "rpgmaker/mz/__mz_managers_hook.js"
         private const val NWJS_POLYFILL_ASSET = "rpgmaker/__nwjs_polyfill.js"
         private const val NWJS_POLYFILL_V1_EXTRA_ASSET = "rpgmaker/__nwjs_polyfill_v1.js"
         private const val NWJS_POLYFILL_V2_EXTRA_ASSET = "rpgmaker/__nwjs_polyfill_v2.js"

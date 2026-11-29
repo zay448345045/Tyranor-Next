@@ -5,6 +5,8 @@ import android.net.Uri
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.runtime.RuntimeModuleBindings
 import com.tyranor.next.core.game.guide.cleanupRemovedBooks
+import com.tyranor.next.core.game.guide.attemptBookCleanup
+import com.tyranor.next.core.game.guide.retryCatalogImageCleanup
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.save.SystemNnnCleanupQueue
 import com.tyranor.next.core.game.save.sync.SaveSyncError
@@ -382,6 +384,14 @@ object GameLibraryFacade {
         cleanupRemovedBooks(context, removed) {
             // The write queue already holds its mutex here. Include pending in-memory additions as references.
             GameLibraryRepository.loadGames(context) + gamesCache.orEmpty()
+        }
+    }
+
+    internal fun retryBookCatalogCleanup(context: Context) {
+        GameLibraryRepository.post(context) { app ->
+            attemptBookCleanup({ android.util.Log.w("BookGuideCleanup", "Could not retry catalog cleanup", it) }) {
+                retryCatalogImageCleanup(app.filesDir, app.cacheDir, GameLibraryRepository.loadGames(app) + gamesCache.orEmpty())
+            }
         }
     }
 

@@ -160,7 +160,7 @@ class BookGuideCleanupTest {
         assertTrue(exclusive.isFile)
 
         storage.entry("work_9", """{"id":"9","display_name":"Repaired"}""")
-        retryCatalogImageCleanup(storage.files, storage.cache)
+        retryCatalogImageCleanup(storage.files, storage.cache, emptyList())
         assertFalse(exclusive.exists())
     }
 
@@ -185,9 +185,52 @@ class BookGuideCleanupTest {
         assertTrue(exclusive.exists())
 
         storage.entry("work_2", """{"id":"2","display_name":"Retained","cover":${imageJson("shared-later")}}""")
-        retryCatalogImageCleanup(storage.files, storage.cache)
+        retryCatalogImageCleanup(storage.files, storage.cache, listOf(game("retained", "2")))
         assertFalse(exclusive.exists())
         assertTrue(shared.exists())
+    }
+
+    @Test
+    fun retryDeletesAnInterruptedEntryAfterTheRemovedWorkIsGone() {
+        val storage = Storage(temp.newFolder())
+        val deleted = game("deleted", "1")
+        val related = storage.legacyEntry("work_3", """{"id":"3","display_name":"Related"}""")
+        val other = storage.legacyEntry("work_4", """{"id":"4","display_name":"Other"}""")
+        storage.entry("work_1", """{"id":"1","display_name":"Deleted","relations":[
+            {"work":{"id":"3","display_name":"Related"}},{"work":{"id":"4","display_name":"Other"}}]}""")
+        val cancelled = CancellationException("interrupted before next entry")
+        val failure = runCatching {
+            removeUnusedCatalogEntries(storage.files, storage.cache, listOf(deleted), emptyList()) {
+                if (!other.exists()) throw cancelled
+            }
+        }
+        assertSame(cancelled, failure.exceptionOrNull())
+        assertTrue(related.isFile)
+        assertTrue(File(storage.files, "book_guide/v2/work_1.json").delete())
+
+        retryCatalogImageCleanup(storage.files, storage.cache, emptyList())
+
+        assertFalse(related.exists())
+    }
+
+    @Test
+    fun incompleteCharacterIsKeptUntilItsLinksToUncachedRetainedWorkCanBeChecked() {
+        val storage = Storage(temp.newFolder())
+        val deleted = game("deleted", "7")
+        val retained = listOf(game("retained", "42"))
+        storage.entry("work_7", """{"id":"7","display_name":"Deleted","characters":[{"id":"17","display_name":"Shared"}]}""")
+        storage.entry("character_17", """{"character":{"id":"17","display_name":"Shared"}}""")
+
+        removeUnusedCatalogEntries(storage.files, storage.cache, listOf(deleted), retained)
+        assertNull(storage.disk.read("work_7"))
+        assertTrue(storage.disk.read("character_17") != null)
+
+        storage.entry("character_17", """{"character":{"id":"17","display_name":"Shared"},"appearances":{
+            "items":[{"work":{"id":"42","display_name":"Retained"}}]}}""")
+        retryCatalogImageCleanup(storage.files, storage.cache, retained)
+
+        assertTrue(storage.disk.read("character_17") != null)
+        assertFalse(storage.disk.hasPendingCleanup())
     }
 
     private fun unexpectedFailure(failure: Exception) {

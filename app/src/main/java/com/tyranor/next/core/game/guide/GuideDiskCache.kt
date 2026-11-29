@@ -43,42 +43,47 @@ internal class GuideDiskCache(filesDir: File, cacheDir: File) {
         }
     }
 
-    data class Removal(val entries: Set<String>, val images: Set<String>)
+    data class Removal(val entries: Set<String>, val images: Set<String>, val deferred: Set<String> = emptySet())
 
-    /** Journal image candidates before deleting entries. [cleanImages] returns any deferred candidates. */
+    fun hasPendingCleanup(): Boolean = pendingImagesFile.exists()
+
+    /** Journal entries and images before deleting either. Old journals contain only image names. */
     fun cleanup(
-        select: ((Map<String, String?>) -> Removal)? = null,
+        select: (Map<String, String?>, Set<String>) -> Removal,
         checkActive: () -> Unit = {},
         cleanImages: (Set<String>, Map<String, String?>) -> Set<String>,
     ) = synchronized(fileLock) {
-        val previous = if (Files.notExists(pendingImagesFile.toPath())) emptySet() else
-            pendingImagesFile.readLines().filterTo(HashSet(), imageFileName::matches)
-        if (select == null && previous.isEmpty()) return@synchronized
+        val lines = if (Files.notExists(pendingImagesFile.toPath())) emptyList() else pendingImagesFile.readLines()
+        val previous = lines.filterTo(HashSet(), imageFileName::matches)
+        val previousEntries = lines.mapNotNullTo(LinkedHashSet()) {
+            it.takeIf { line -> line.startsWith("entry:") }?.removePrefix("entry:")?.takeIf(entryKey::matches)
+        }
         val files = legacyDir.entries() + dir.entries()
         val entries = files.mapValues { (_, file) ->
             checkActive()
             file.readOrNull()
         }
-        val removal = select?.invoke(entries)
-        val removed = removal?.entries.orEmpty()
-        val pending = previous + removal?.images.orEmpty()
+        val removal = select(entries, previousEntries)
+        val removed = removal.entries
+        val pending = previous + removal.images
+        val pendingEntries = removed + removal.deferred
         checkActive()
-        if (pending != previous) savePendingImages(pending)
+        if (pending != previous || pendingEntries != previousEntries) savePendingCleanup(pendingEntries, pending)
         for (key in removed) {
             checkActive()
             Files.deleteIfExists(File(legacyDir, "$key.json").toPath())
             Files.deleteIfExists(File(dir, "$key.json").toPath())
         }
-        if (pending.isNotEmpty()) {
+        val deferredImages = if (pending.isNotEmpty()) {
             checkActive()
-            val deferred = cleanImages(pending, entries - removed)
-            if (deferred != pending) savePendingImages(deferred)
-        }
+            cleanImages(pending, entries - removed)
+        } else emptySet()
+        if (deferredImages != pending || removed.isNotEmpty()) savePendingCleanup(removal.deferred, deferredImages)
     }
 
-    private fun savePendingImages(images: Set<String>) {
-        if (images.isEmpty()) Files.deleteIfExists(pendingImagesFile.toPath())
-        else replace(pendingImagesFile, images.joinToString("\n"))
+    private fun savePendingCleanup(entries: Set<String>, images: Set<String>) {
+        if (entries.isEmpty() && images.isEmpty()) Files.deleteIfExists(pendingImagesFile.toPath())
+        else replace(pendingImagesFile, (entries.map { "entry:$it" } + images).joinToString("\n"))
     }
 
     private fun File.entries(): Map<String, File> {
@@ -99,6 +104,7 @@ internal class GuideDiskCache(filesDir: File, cacheDir: File) {
     private companion object {
         val fileLock = Any()
         val imageFileName = Regex("guide_[a-f0-9]{16}\\.jpg")
+        val entryKey = Regex("(?:work_|walkthroughs_|walkthrough_|character_|vndb_v)[0-9]{1,20}")
     }
 }
 
