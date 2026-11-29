@@ -1,14 +1,18 @@
 package com.tyranor.next.ui.game
 
+import android.Manifest
 import android.content.ClipData
 import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import kotlinx.coroutines.flow.conflate
@@ -105,9 +109,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tyranor.next.R
 import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
@@ -252,6 +258,12 @@ internal fun isShareTwoPane(maxWidthDp: Float, maxHeightDp: Float): Boolean =
 
 private enum class ShareTextField { Signature, Seal }
 
+internal class ShareGalleryPermission : ViewModel() {
+    data class Export(val name: String, val card: NotesCard)
+
+    var pending by mutableStateOf<Export?>(null)
+}
+
 /** 「复制全文」：放进剪贴板。Android 13 起系统自己会提示已复制，就不再叠一条。 */
 internal fun copyNotesText(context: Context, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
@@ -272,7 +284,6 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     val notes by remember(game.uri) { GameNotesStore.observe(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
     val notesFailure by remember(game.uri) { GameNotesStore.observeFailure(game.uri) }.collectAsStateWithLifecycle()
     val stats by remember(game.uri) { GamePlaytimeRepository.observe(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
-    val history by remember(game.uri) { GamePlaytimeRepository.observeHistory(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
     var options by remember { mutableStateOf(initialNotesShareOptions(NotesCardPrefs.load(app))) }
     var play by remember { mutableStateOf(initialPlayShareOptions(PlayCardPrefs.load(app))) }
 
@@ -336,10 +347,17 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     val notesRenderContent by notesContentState
     // 加载完成且没有游玩记录时，用内置样张。月份默认最近玩过的那个月。
     val shareDate by rememberShareDate()
+    val zone = shareDate.second
+    val historyState = key(app, game.uri, zone) {
+        remember { GamePlaytimeRepository.observeHistory(app, game.uri, zone) }
+            .collectAsStateWithLifecycle(initialValue = null)
+    }
+    val zonedHistory by rememberUpdatedState(zone to historyState.value)
     val summary by remember(game.uri) {
         derivedStateOf {
             val (today, zone) = shareDate
-            history?.let { PlaytimeSummary.of(it, today, zone) }
+            val (historyZone, history) = zonedHistory
+            history?.takeIf { historyZone == zone }?.let { PlaytimeSummary.of(it, today, zone) }
         }
     }
     val sampleSummary by remember {
@@ -430,6 +448,7 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
         thumbOf(createPlayCard(checkNotNull(thumbAssets), thumbPlayContent, strings, playStrings, playBase.copy(template = template), checkNotNull(thumbSummary), sharedOptions, thumbMonth, locale))
     }
     var busy by remember { mutableStateOf(false) }
+    val galleryPermission: ShareGalleryPermission = viewModel()
 
     // 默认简洁模式。高级选项与文字编辑从分享页原地打开。
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -437,17 +456,25 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     var editDraft by remember { mutableStateOf("") }
 
     fun canExport(shown: Int, displayed: NotesPreviewFrame?): Boolean =
-        !busy && cropSession == null && viewerSession == null && editingField == null &&
+        !busy && galleryPermission.pending == null && cropSession == null && viewerSession == null && editingField == null &&
             isActivePreview(shown, displayed) && canExportShareImage(displayed?.request, currentRequest(shown))
 
-    fun save(shown: Int, displayed: NotesPreviewFrame?) {
-        if (displayed == null || !canExport(shown, displayed)) return
-        val target = displayed.card
-        val name = displayed.request.fileName
+    fun showGalleryFailure(error: NotesImageError) {
+        val res = AppLocaleController.wrap(app)
+        AppNotice.makeText(
+            app,
+            res.getString(if (error == NotesImageError.PERMISSION) R.string.game_book_notes_save_permission else R.string.game_book_notes_save_failed),
+            Toast.LENGTH_SHORT,
+            AppNotice.Kind.Failure,
+        ).show()
+    }
+
+    fun saveToGallery(export: ShareGalleryPermission.Export) {
+        val target = export.card
         busy = true
         scope.launch {
             val result = try {
-                NotesImageSaver.saveToGallery(app, name, target.pageCount) { target.render(it) }
+                NotesImageSaver.saveToGallery(app, export.name, target.pageCount) { target.render(it) }
             } finally {
                 busy = false
             }
@@ -455,14 +482,29 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
             when (result) {
                 is NotesImageResult.Saved ->
                     AppNotice.makeText(app, res.getString(R.string.game_book_notes_saved, result.folder, result.count), Toast.LENGTH_SHORT, AppNotice.Kind.Success).show()
-                is NotesImageResult.Failed -> AppNotice.makeText(
-                    app,
-                    res.getString(if (result.error == NotesImageError.PERMISSION) R.string.game_book_notes_save_permission else R.string.game_book_notes_save_failed),
-                    Toast.LENGTH_SHORT,
-                    AppNotice.Kind.Failure,
-                ).show()
+                is NotesImageResult.Failed -> showGalleryFailure(result.error)
                 is NotesImageResult.Shared -> Unit
             }
+        }
+    }
+
+    val requestGalleryPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val export = galleryPermission.pending ?: return@rememberLauncherForActivityResult
+        galleryPermission.pending = null
+        if (granted) saveToGallery(export) else showGalleryFailure(NotesImageError.PERMISSION)
+    }
+
+    fun save(shown: Int, displayed: NotesPreviewFrame?) {
+        if (displayed == null || !canExport(shown, displayed)) return
+        val export = ShareGalleryPermission.Export(displayed.request.fileName, displayed.card)
+        val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(app, permission) != PackageManager.PERMISSION_GRANTED
+        ) {
+            galleryPermission.pending = export
+            requestGalleryPermission.launch(permission)
+        } else {
+            saveToGallery(export)
         }
     }
 

@@ -212,6 +212,25 @@ class PlaytimeHistoryTest {
     }
 
     @Test
+    fun changingZoneRebucketsLegacyDaysAndKeepsRecordedDays() {
+        val feb1 = LocalDate.parse("2025-02-01")
+        val feb1Day = feb1.toEpochDay()
+        val start = instant("2025-01-31T17:00:00Z")
+        val records = listOf(
+            record("legacy", "old", 60_000, start),
+            record("recorded", "new", 120_000, start, PlaytimeDay(feb1Day, 120_000)),
+        )
+        val utc = ZoneId.of("UTC")
+        val inShanghai = PlaytimeSummary.of(PlaytimeRecordLogic.historyFor("game://one", records, shanghai), feb1, shanghai)
+        val inUtc = PlaytimeSummary.of(PlaytimeRecordLogic.historyFor("game://one", records, utc), feb1, utc)
+
+        assertEquals(mapOf(feb1Day to 180_000L), inShanghai.daily)
+        assertEquals(mapOf(feb1Day - 1 to 60_000L, feb1Day to 120_000L), inUtc.daily)
+        assertEquals(inShanghai.totalMillis, inUtc.totalMillis)
+        assertEquals(utc, inUtc.zone)
+    }
+
+    @Test
     fun legacyRecordLastingSeveralDaysFillsEveryDayItCovers() {
         val start = instant("2025-01-01T12:00:00Z") // 上海 20:00
         val hours50 = 50 * 3_600_000L

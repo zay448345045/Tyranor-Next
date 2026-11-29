@@ -95,7 +95,7 @@ object GamePlaytimeRepository {
         }
     }
 
-    fun observeHistory(context: Context, gameUri: String): Flow<PlaytimeHistory> = flow {
+    fun observeHistory(context: Context, gameUri: String, zone: ZoneId): Flow<PlaytimeHistory> = flow {
         if (gameUri.isBlank() || !AppProcess.isMain(context)) {
             emit(PlaytimeHistory())
             return@flow
@@ -107,7 +107,7 @@ object GamePlaytimeRepository {
                     days = row.days.map { day -> PlaytimeDay(day.epochDay, day.durationMillis) },
                 )
             }
-            PlaytimeRecordLogic.historyFor(gameUri, snapshots, ZoneId.systemDefault())
+            PlaytimeRecordLogic.historyFor(gameUri, snapshots, zone)
         }.flowOn(Dispatchers.Default))
     }.catch { failure ->
         if (failure is CancellationException || failure !is Exception) throw failure

@@ -17,6 +17,7 @@ import java.time.temporal.ChronoUnit
  */
 class PlaytimeSummary private constructor(
     val today: LocalDate,
+    val zone: ZoneId,
     val totalMillis: Long,
     val sessionCount: Int,
     val daily: Map<Long, Long>,
@@ -109,6 +110,7 @@ class PlaytimeSummary private constructor(
             for ((day, millis) in daily) weekdays[LocalDate.ofEpochDay(day).dayOfWeek.value - 1] += millis
             return PlaytimeSummary(
                 today = today,
+                zone = zone,
                 totalMillis = total,
                 sessionCount = sessions.size,
                 daily = daily,

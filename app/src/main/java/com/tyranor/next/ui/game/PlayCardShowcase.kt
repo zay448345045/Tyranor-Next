@@ -118,7 +118,7 @@ internal abstract class PlayCard(
     protected abstract val height: Float
     override fun pageHeight(index: Int): Int = height.roundToInt()
 
-    protected val zone: ZoneId = ZoneId.systemDefault()
+    protected val zone: ZoneId = summary.zone
     protected val sans: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     protected val sansLight: Typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
     protected val sansBold: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
