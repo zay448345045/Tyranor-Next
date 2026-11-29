@@ -58,6 +58,7 @@ fun ArrowPreference(
     enabled: Boolean = true,
     /** 右侧当前值（可选）：变化时只替换真正变化的片段并原地模糊，见 [BlurText]；放在 [endActions] 之前。 */
     value: String? = null,
+    showArrow: Boolean = true,
 ) {
     // Q 弹按压（整行轻微形变）；不可点击时不加
     // 带底部控件（如滑条行）时不形变，避免拖动滑条时坐标随图层偏移
@@ -73,6 +74,7 @@ fun ArrowPreference(
             onClick = onClick,
             enabled = enabled,
             value = value,
+            showArrow = showArrow,
         )
         return
     }
@@ -94,20 +96,22 @@ fun ArrowPreference(
                 }
                 endActions()
             }
-            val chevronColor = if (enabled) {
-                ItemChevronColor
-            } else {
-                ItemChevronColor.copy(alpha = ItemChevronColor.alpha * 0.4f)
-            }
-            BoldChevronRight(
-                // 可用 ↔ 不可用：「增强」档箭头颜色弹簧淡变，「普通」档直接切换
-                color = if (MotionMode.enhanced) {
-                    animateColorAsState(chevronColor, MotionTokens.fadeIn(), label = "arrowPrefChevron").value
+            if (showArrow) {
+                val chevronColor = if (enabled) {
+                    ItemChevronColor
                 } else {
-                    chevronColor
-                },
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
+                    ItemChevronColor.copy(alpha = ItemChevronColor.alpha * 0.4f)
+                }
+                BoldChevronRight(
+                    // 可用 ↔ 不可用：「增强」档箭头颜色弹簧淡变，「普通」档直接切换
+                    color = if (MotionMode.enhanced) {
+                        animateColorAsState(chevronColor, MotionTokens.fadeIn(), label = "arrowPrefChevron").value
+                    } else {
+                        chevronColor
+                    },
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
     }
     if (MotionMode.enhanced && summary != null) {
         // 「增强」档：摘要（目录数量 / 检查中… / 绑定数等状态文案）变化时原位模糊替换。
@@ -164,10 +168,11 @@ private fun BookArrowPreference(
     onClick: (() -> Unit)?,
     enabled: Boolean,
     value: String?,
+    showArrow: Boolean,
 ) {
     val palette = CurrentBookPaperPalette
     val interaction = remember { MutableInteractionSource() }
-    val hasInlineControl = onClick == null && bottomAction != null
+    val showChevron = showArrow && (onClick != null || bottomAction == null)
     val chevronTarget = if (enabled) palette.inkSecondary else palette.inkMuted
     val chevronColor = if (MotionMode.enhanced) {
         animateColorAsState(chevronTarget, MotionTokens.fadeIn(), label = "bookArrowPrefChevron").value
@@ -235,9 +240,9 @@ private fun BookArrowPreference(
             }
             Row(
                 modifier = Modifier
-                    .padding(start = 8.dp, end = if (hasInlineControl) 0.dp else 8.dp)
-                    .weight(1f, fill = hasInlineControl),
-                horizontalArrangement = if (hasInlineControl) Arrangement.End else Arrangement.Start,
+                    .padding(start = 8.dp, end = if (showChevron) 8.dp else 0.dp)
+                    .weight(1f, fill = !showChevron),
+                horizontalArrangement = if (showChevron) Arrangement.Start else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (value != null) {
@@ -255,7 +260,7 @@ private fun BookArrowPreference(
                 }
                 endActions()
             }
-            if (!hasInlineControl) {
+            if (showChevron) {
                 Spacer(Modifier.width(2.dp))
                 BookInkChevron(color = chevronColor)
             }

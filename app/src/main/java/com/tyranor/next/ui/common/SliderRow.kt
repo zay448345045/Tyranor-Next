@@ -34,11 +34,9 @@ fun SliderRow(
     onSelect: (String) -> Unit,
 ) {
     if (options.size < 2) {
-        AppNavItem(
+        ArrowPreference(
             title = label,
-            summary = options.firstOrNull()?.second ?: current,
-            drawSurface = false,
-            showLeadingIcon = false,
+            value = options.firstOrNull()?.second ?: current,
             showArrow = false,
         )
         return
