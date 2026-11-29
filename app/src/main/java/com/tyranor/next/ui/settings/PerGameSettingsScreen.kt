@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -322,6 +323,10 @@ private fun PerGameSettingsView(
     // 导出目标跨进程回收保存（Uri 是 Parcelable 可入 Bundle，同 PcGameAddDialog 的 dirUri）：
     // 宿主在独立进程生成模板，返回时若本进程已被回收重启，丢掉目标会让成功导出白跑。
     var pendingYurisExport by rememberSaveable(gid) { mutableStateOf<Uri?>(null) }
+    // 本页新建、尚未随「保存」落盘的导入翻译文件。导入即落盘为独立文件（core 不再代管
+    // 旧文件），放弃草稿时由 DisposableEffect 删除清单内文件；保存时删除未被配置引用的
+    // 清单项。进程死亡不触发 onDispose——孤儿文件与草稿一起丢失，是既有取舍。
+    val pendingYurisTranslateFiles = remember(gid) { mutableStateListOf<String>() }
 
     val onsOverride = remember { mutableStateOf(PerGameSettingsStore.loadOnsOverride(ctx, gid) ?: JSONObject()) }
     var onsScoped by remember { mutableStateOf(onsBool(onsOverride.value, "scopedsavedir")) }
@@ -541,6 +546,7 @@ private fun PerGameSettingsView(
                                 translate = true,
                                 translateFile = imported.path,
                             )
+                            pendingYurisTranslateFiles.add(imported.path)
                             AppNotice.makeText(
                                 ctx,
                                 R.string.engine_settings_yuris_translate_import_success,
@@ -571,6 +577,16 @@ private fun PerGameSettingsView(
                     importingYurisTranslate = false
                 }
             }
+        }
+    }
+    // 离开页面 / 关闭弹窗且未走「保存」（清单为空时无副作用）：删除本页新建、尚未落盘
+    // 的导入翻译文件，避免反复「导入→放弃」在私有目录累积 16 MB 级孤儿。删除是元数据
+    // 操作，量级为个位数，主线程同步执行即可。
+    DisposableEffect(gid) {
+        onDispose {
+            val abandoned = pendingYurisTranslateFiles.toList()
+            pendingYurisTranslateFiles.clear()
+            abandoned.forEach { java.io.File(it).delete() }
         }
     }
     var importingFont by remember(gid) { mutableStateOf(false) }
@@ -1139,6 +1155,12 @@ private fun PerGameSettingsView(
                 ctx, gid, PerGameSettingsStore.F_YURIS_TRANSLATE_FILE,
                 yuris.translateFile?.takeIf { it.isNotBlank() },
             )
+            // 保存落定：配置引用的导入文件保留，本页新建但未被引用的（导入后又再次导入的
+            // 旧候选）删除并清空清单；进入页面前已保存的翻译不在清单里，不受影响。
+            val referencedTranslateFile = yuris.translateFile?.takeIf { it.isNotBlank() }
+            val orphanTranslateFiles = pendingYurisTranslateFiles.filter { it != referencedTranslateFile }
+            pendingYurisTranslateFiles.clear()
+            orphanTranslateFiles.forEach { java.io.File(it).delete() }
             PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_SHOW_FPS, yuris.showFps)
             PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_SHOW_VERSION, yuris.showVersion)
             PerGameSettingsStore.setBool(

@@ -1,6 +1,7 @@
 package com.tyranor.next.core.engine.external
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,5 +43,20 @@ class YurisTranslationFilesTest {
         // 也不残留半个代理（旧实现 take(80) 会留下孤立高代理，SAF 拒建这样的文件名）。
         val title = "a".repeat(80) + "𠮷" + "b"
         assertEquals("a".repeat(80) + "-translate.json", YurisTranslationFiles.exportDefaultName(title))
+    }
+
+    @Test
+    fun emojiTitleKeepsNameWithinFilenameByteBudget() {
+        // 61 个四字节 emoji = 244 字节，超出 255 - 后缀 15 = 240 的字节预算；
+        // 按字节逐码点回退到 60 个（240 字节），整名恰 255 字节且不劈代理对。
+        // （按码点限长数不到这个坑：61 个码点远小于 80。）
+        val name = YurisTranslationFiles.exportDefaultName("🦊".repeat(61))
+        assertEquals("🦊".repeat(60) + "-translate.json", name)
+        assertTrue(
+            "文件名不得超过 ext4 的 255 字节上限",
+            name.toByteArray(Charsets.UTF_8).size <= 255,
+        )
+        val lastBaseChar = name[name.length - "-translate.json".length - 1]
+        assertFalse("截断不得劈开代理对", Character.isHighSurrogate(lastBaseChar))
     }
 }

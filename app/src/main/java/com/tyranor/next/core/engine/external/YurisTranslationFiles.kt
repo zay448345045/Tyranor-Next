@@ -38,14 +38,37 @@ object YurisTranslationFiles {
     /** 导出默认文件名的标题长度上限（码点数）。 */
     private const val MAX_NAME_CODE_POINTS = 80
 
-    /** 导入文件基础名的长度上限（码点数），为时间戳后缀留出字节余量。 */
+    /** 导入文件基础名的长度上限（码点数）。 */
     private const val MAX_IMPORT_BASE_CODE_POINTS = 64
+
+    /** ext4 / f2fs 单个文件名的字节上限（NAME_MAX）。 */
+    private const val MAX_FILENAME_BYTES = 255
+
+    /** 导出默认名固定后缀（纯 ASCII，字节数等于字符数）。 */
+    private const val EXPORT_NAME_SUFFIX = "-translate.json"
 
     /** 按码点截断到 [max] 个字符，不劈开代理对（扩展汉字 / emoji）。 */
     private fun takeCodePoints(s: String, max: Int): String {
         val count = s.codePointCount(0, s.length)
         if (count <= max) return s
         return s.substring(0, s.offsetByCodePoints(0, max))
+    }
+
+    /** 按 UTF-8 字节数把 [s] 截到 [maxBytes] 内，逐码点回退，不劈开代理对。 */
+    private fun takeUtf8BytesWithin(s: String, maxBytes: Int): String {
+        var end = s.length
+        var bytes = s.toByteArray(Charsets.UTF_8).size
+        while (bytes > maxBytes && end > 0) {
+            val codePoint = s.codePointBefore(end)
+            bytes -= when {
+                codePoint < 0x80 -> 1
+                codePoint < 0x800 -> 2
+                codePoint < 0x10000 -> 3
+                else -> 4
+            }
+            end -= Character.charCount(codePoint)
+        }
+        return s.substring(0, end)
     }
 
     /**
@@ -87,14 +110,19 @@ object YurisTranslationFiles {
                 val dir = File(context.filesDir, "yuris/translate/${gameHash(gameId)}")
                 if (!dir.exists() && !dir.mkdirs()) return@withContext TranslationImport.Failed
                 // 独立暂存文件：绝不截断可能正被现有配置引用的旧翻译；
-                // 本函数的失败清理只删除这一个新文件。基础名做空值兜底并按码点
-                // 限长（ext4 单文件名上限 255 字节，CJK 每字 3 字节，时间戳后缀
-                // 还要占 14 字节，超长会在创建时报 ENAMETOOLONG）。
-                val base = takeCodePoints(
-                    name.substring(0, name.length - DOT_JSON.length).ifBlank { "translate" },
-                    MAX_IMPORT_BASE_CODE_POINTS,
+                // 本函数的失败清理只删除这一个新文件。基础名做空值兜底，
+                // 先按码点限长，再按 ext4 的 255 字节文件名预算截断——
+                // 先为「.<13位毫秒>.json」后缀（19 个 ASCII 字节）预留，
+                // 剩余预算按 UTF-8 字节数逐码点回退，不劈开代理对。
+                val stampSuffix = ".${System.currentTimeMillis()}$DOT_JSON"
+                val base = takeUtf8BytesWithin(
+                    takeCodePoints(
+                        name.substring(0, name.length - DOT_JSON.length).ifBlank { "translate" },
+                        MAX_IMPORT_BASE_CODE_POINTS,
+                    ),
+                    MAX_FILENAME_BYTES - stampSuffix.toByteArray(Charsets.UTF_8).size,
                 )
-                val staging = File(dir, "$base.${System.currentTimeMillis()}$DOT_JSON")
+                val staging = File(dir, "$base$stampSuffix")
                 created = staging
                 var accepted = false
                 try {
@@ -190,9 +218,13 @@ object YurisTranslationFiles {
         val base = title.trim()
             .ifBlank { "yuris" }
             .replace(Regex("""[\\/:*?"<>|]+"""), "_")
-        // 按码点截断：直接 take(80) 会把落在边界上的代理对劈成孤立代理
-        // （扩展汉字 / emoji 标题），系统拒绝创建这样的文件名。
-        return takeCodePoints(base, MAX_NAME_CODE_POINTS) + "-translate.json"
+        // 先按码点限长（直接 take(80) 会把边界上的代理对劈成孤立代理），
+        // 再按 ext4 的 255 字节预算截断（80 个 emoji 已 320 字节）。
+        val bounded = takeUtf8BytesWithin(
+            takeCodePoints(base, MAX_NAME_CODE_POINTS),
+            MAX_FILENAME_BYTES - EXPORT_NAME_SUFFIX.length,
+        )
+        return bounded + EXPORT_NAME_SUFFIX
     }
 
     private fun displayName(context: Context, uri: Uri): String = try {
