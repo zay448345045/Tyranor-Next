@@ -118,6 +118,20 @@ object EngineSettingsStore {
     const val KEY_RENPY_DONT_USE_GL2 = "renpy_dont_use_gl2"
     const val KEY_RENPY_RECOMPILE = "renpy_recompile"
 
+    // Ren'Py 8.6 运行时（t-satoru-Studio/renpy-android-runtime）的 App prefs 键；与 PerGameSettingsStore.F_RENPY86_*、
+    // GameOverridePartitions.KEY_RENPY86_* 字面量锚定（由 RenPy86SettingsKeysTest 约束）。
+    // 与上面 JoiPlay 插件的 renpy_* 开关互不共用：默认值不同（运行时默认跟随游戏），8.6 运行时也不认 JoiPlay 的键。
+    const val KEY_RENPY86_HW_VIDEO = "renpy86_hw_video"
+    const val KEY_RENPY86_AUTOSAVE = "renpy86_autosave"
+    const val KEY_RENPY86_PHONE_SMALL_VARIANT = "renpy86_phone_small_variant"
+    const val KEY_RENPY86_VSYNC = "renpy86_vsync"
+    const val KEY_RENPY86_LESS_MEMORY = "renpy86_less_memory"
+    const val KEY_RENPY86_LESS_UPDATES = "renpy86_less_updates"
+    const val KEY_RENPY86_RECOMPILE = "renpy86_recompile"
+    const val KEY_RENPY86_VIRTUAL_KEYS = "renpy86_virtual_keys"
+    const val KEY_RENPY86_GAMEPAD = "renpy86_gamepad"
+    const val KEY_RENPY86_UPDATE_CHECK = "renpy86_update_check"
+
     // Ruffle 外置模块的 App prefs 键（独立于插件 wire 键：插件 settings 节的键名是 backend/quality/
     // scaleMode/letterbox/loadBehavior 与 app.screenTimeout，由 RuffleExternalEngineModule 组装）
     const val KEY_RUFFLE_SCREEN_TIMEOUT = "ruffle_screen_timeout"
@@ -328,6 +342,18 @@ object EngineSettingsStore {
     const val RENPY_85 = "8.5"
     const val RENPY_850 = "8.5.0"
     const val RENPY_853 = "8.5.3"
+
+    /** Ren'Py 8.6 系列（SDL3），由独立运行时 APK 承载，覆盖 8.6.x 各补丁版本。 */
+    const val RENPY_86 = "8.6"
+
+    // Ren'Py 8.6 运行时的三态取值（与运行时 tyranor_runtime.json 的 enum 取值一致）：game = 交给游戏自己决定
+    const val RENPY86_FOLLOW_GAME = "game"
+    const val RENPY86_ON = "on"
+    const val RENPY86_OFF = "off"
+    val RENPY86_TRISTATE: Set<String> = linkedSetOf(RENPY86_FOLLOW_GAME, RENPY86_ON, RENPY86_OFF)
+
+    fun normalizeRenPy86TriState(v: String?): String =
+        v?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it in RENPY86_TRISTATE } ?: RENPY86_FOLLOW_GAME
     const val RENPY_77 = "7.7.1"
 
     /** 历史 8.5 选择值对应原 8.5.0 模块，不自动升级到 8.5.3。 */
@@ -826,6 +852,7 @@ object EngineSettingsStore {
         return when (normalizeRenpyVersion(v)?.trim()) {
             RENPY_850 -> RENPY_850
             RENPY_853 -> RENPY_853
+            RENPY_86 -> RENPY_86
             RENPY_77 -> RENPY_77
             else -> RENPY_AUTO
         }
@@ -1328,6 +1355,70 @@ object EngineSettingsStore {
     fun resetRenPy(c: Context) {
         val editor = prefs(c).edit()
         RENPY_BOOL_KEYS.forEach(editor::remove)
+        editor.apply()
+    }
+
+    // ---------- Ren'Py 8.6 运行时 ----------
+
+    /**
+     * Ren'Py 8.6 运行时的配置节（10 项，与运行时 SETTINGS 载荷 values 的键一一对应）。
+     * 默认值与运行时自己的默认值相同：使用默认值时，一切由 Ren'Py 和游戏自己决定。
+     */
+    data class RenPy86(
+        var hwVideo: String = RENPY86_FOLLOW_GAME,
+        var autosave: String = RENPY86_FOLLOW_GAME,
+        var phoneSmallVariant: Boolean = false,
+        var vsync: Boolean = true,
+        var lessMemory: Boolean = false,
+        var lessUpdates: Boolean = false,
+        var recompile: Boolean = false,
+        var virtualKeys: Boolean = true,
+        var gamepad: Boolean = true,
+        var updateCheck: Boolean = true,
+    )
+
+    private val RENPY86_KEYS = listOf(
+        KEY_RENPY86_HW_VIDEO, KEY_RENPY86_AUTOSAVE, KEY_RENPY86_PHONE_SMALL_VARIANT, KEY_RENPY86_VSYNC,
+        KEY_RENPY86_LESS_MEMORY, KEY_RENPY86_LESS_UPDATES, KEY_RENPY86_RECOMPILE,
+        KEY_RENPY86_VIRTUAL_KEYS, KEY_RENPY86_GAMEPAD, KEY_RENPY86_UPDATE_CHECK,
+    )
+
+    fun loadRenPy86(c: Context): RenPy86 {
+        val p = prefs(c)
+        val d = RenPy86()
+        return RenPy86(
+            hwVideo = normalizeRenPy86TriState(p.getString(KEY_RENPY86_HW_VIDEO, null)),
+            autosave = normalizeRenPy86TriState(p.getString(KEY_RENPY86_AUTOSAVE, null)),
+            phoneSmallVariant = p.getBoolean(KEY_RENPY86_PHONE_SMALL_VARIANT, d.phoneSmallVariant),
+            vsync = p.getBoolean(KEY_RENPY86_VSYNC, d.vsync),
+            lessMemory = p.getBoolean(KEY_RENPY86_LESS_MEMORY, d.lessMemory),
+            lessUpdates = p.getBoolean(KEY_RENPY86_LESS_UPDATES, d.lessUpdates),
+            recompile = p.getBoolean(KEY_RENPY86_RECOMPILE, d.recompile),
+            virtualKeys = p.getBoolean(KEY_RENPY86_VIRTUAL_KEYS, d.virtualKeys),
+            gamepad = p.getBoolean(KEY_RENPY86_GAMEPAD, d.gamepad),
+            updateCheck = p.getBoolean(KEY_RENPY86_UPDATE_CHECK, d.updateCheck),
+        )
+    }
+
+    fun saveRenPy86(c: Context, r: RenPy86) {
+        prefs(c).edit().apply {
+            putString(KEY_RENPY86_HW_VIDEO, normalizeRenPy86TriState(r.hwVideo))
+            putString(KEY_RENPY86_AUTOSAVE, normalizeRenPy86TriState(r.autosave))
+            putBoolean(KEY_RENPY86_PHONE_SMALL_VARIANT, r.phoneSmallVariant)
+            putBoolean(KEY_RENPY86_VSYNC, r.vsync)
+            putBoolean(KEY_RENPY86_LESS_MEMORY, r.lessMemory)
+            putBoolean(KEY_RENPY86_LESS_UPDATES, r.lessUpdates)
+            putBoolean(KEY_RENPY86_RECOMPILE, r.recompile)
+            putBoolean(KEY_RENPY86_VIRTUAL_KEYS, r.virtualKeys)
+            putBoolean(KEY_RENPY86_GAMEPAD, r.gamepad)
+            putBoolean(KEY_RENPY86_UPDATE_CHECK, r.updateCheck)
+        }.apply()
+    }
+
+    /** 仅重置 Ren'Py 8.6 节，其余引擎设置不动。 */
+    fun resetRenPy86(c: Context) {
+        val editor = prefs(c).edit()
+        RENPY86_KEYS.forEach(editor::remove)
         editor.apply()
     }
 

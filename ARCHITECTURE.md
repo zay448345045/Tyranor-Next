@@ -92,6 +92,8 @@ Schema 导出到 `app/schemas/`。v1→v2 及降级仍允许破坏性恢复并�
 
 外置 APK 引擎模块可声明 `updateSource` 接入 [ExternalEngineUpdateChecker](app/src/main/java/com/tyranor/next/core/engine/external/ExternalEngineUpdateChecker.kt)，MAGES.、EasyRPG 与 ShiinaRio 使用这条链路。检查器使用已安装 APK 的版本名和 GitHub 正式发布标签判断更新，按发布源在进程内共享结果并合并并发查询。游戏操作抽屉和引擎页消费同一个类型化结果，使用 `ExternalEngineLauncher.openInstallPage` 打开项目的 Releases 页面。
 
+[RenPy86ExternalEngineModule](app/src/main/java/com/tyranor/next/core/engine/external/RenPy86ExternalEngineModule.kt) 是登记在内置注册表里的 Ren'Py 8.6 运行时。它的 APK 同时符合第三方 APK 运行时模块的发现条件，启动沿用 `RuntimeModuleContract` 的 v1 action 与 extras（限定包名，不走 `RuntimeModuleLauncher`），设置来自 `EngineSettingsResolver` 的 `renpy86` 分区。不声明 `updateSource`，更新由运行时自己检查。`ExternalEngineModuleRegistry.isRegisteredPackage` 让第三方模块发现排除这类包，同一个 APK 只有内置身份。版本路由由 `ExternalEngineModuleRegistry.resolveRenpyModule` 决定，`EngineLauncher` 启动前用 `RenPyVersionDetector.detectFromScriptVersion` 修正扫描记录。
+
 大体积引擎运行库（`libsiglus.so`、`librfvp.so`、`libethornell.so`、`libkrkrsdl3.so`、`libcmvs_android.so`、IJK 三件套、System35/4 与 `libSDL2x.so`、`libsystemnnn.so`）不随 `lib/` 在安装期解压：构建期打成 `assets/engine-runtime/<pack>.zip.xz`，`EngineLauncher` 在拉起对应引擎前于 IO 线程调用 `NativeRuntimePack.ensure` 解压到 `files/engine_runtime/<pack>/`（以 APK `lastUpdateTime:versionName` 判定是否重新解压），宿主进程再按绝对路径 `dlopen`；除 IJK 仅服务视频覆盖层、解压失败只记日志继续启动外，其余分片失败返回 `LaunchResult.Failure.EngineLibraryPackFailed`。`libSDL3.so`、`libSDL2_mixer_xs35.so` 仍留在 `lib/` 作为依赖；CMVS 另在 `lib/` 保留 `libcmvs_loader.so`（NativeActivity `android.app.lib_name`），由 loader 从 `files/engine_runtime/cmvs/` dlopen 真实库并转发 `ANativeActivity_onCreate`。这与 native plugin（Kirikiroid2 / ONS / Artemis）的资产形态一致，但分片按引擎家族划分，为后续单独下载留出入口。
 
 CMVS 运行库通过 JNI 请求 `CmvsActivity` 打开、读取或关闭存档备注输入。宿主在 Android 主线程管理输入框，运行库按请求 ID 取回结果并负责文本编码与存档写入。单游戏选择的启动配置通过 `launch.cfg` 的 `profile=` 传给运行库，菜单由运行库构建脚本从同一上游版本的作品登记生成。[CMVS 运行库构建与验收记录](docs/CMVS-cmvs-rs引擎接入方案.md#10-运行库更新2026-11-23)
@@ -100,9 +102,9 @@ CMVS 运行库通过 JNI 请求 `CmvsActivity` 打开、读取或关闭存档备
 
 ### 第三方 APK 运行时模块
 
-`core/engine/runtime` 是独立于 JoiPlay 外置模块注册表与模拟器注册表的子系统，只使用 Android Framework 与 Kotlin；不进入 `engine/`、不走 JNI、不经过 `EnginePluginBootstrap`。数据流如下：
+`core/engine/runtime` 是独立于 JoiPlay 外置模块注册表与模拟器注册表的子系统，只使用 Android Framework 与 Kotlin，唯一的依赖是发现时读取 `ExternalEngineModuleRegistry.isRegisteredPackage` 排除内置登记的包；不进入 `engine/`、不走 JNI、不经过 `EnginePluginBootstrap`。数据流如下：
 
-1. `RuntimeModuleDiscovery` 通过 Manifest `<queries>` 声明的 `com.tyranor.runtime.action.LAUNCH` 查询可见应用，只保留 `com.tyranor.runtime.` 前缀；每个包选择一个入口 Activity，并容错读取 `com.tyranor.runtime.MANIFEST` 指向的 `res/raw` JSON（`RuntimeModuleDescriptor` / `RuntimeModuleScanSpec`）。不申请 `QUERY_ALL_PACKAGES`，不校验签名或版本。
+1. `RuntimeModuleDiscovery` 通过 Manifest `<queries>` 声明的 `com.tyranor.runtime.action.LAUNCH` 查询可见应用，只保留 `com.tyranor.runtime.` 前缀，并排除内置注册表已登记的包（当前为 Ren'Py 8.6 运行时）；每个包选择一个入口 Activity，并容错读取 `com.tyranor.runtime.MANIFEST` 指向的 `res/raw` JSON（`RuntimeModuleDescriptor` / `RuntimeModuleScanSpec`）。不申请 `QUERY_ALL_PACKAGES`，不校验签名或版本。
 2. `RuntimeModuleRegistry` 保存发现快照与 `AppSettingsStore.KEY_RUNTIME_MODULE_ENABLED`（StringSet，默认空集），经 `StateFlow` 提供给 `ui/runtime/EngineModuleManagementScreen`；刷新、启用/禁用与扫描索引构建在同一互斥区内串行。新模块默认关闭，启用只写开关。
 3. 扫描开始时 `EngineScanner` 取 `RuntimeModuleIndex`（已发现 + 已启用 + 有扫描描述），先调用 `RuntimeModuleMatcher` 匹配 `extensions` / `markers`，未命中才执行内置识别；扫描根及 ROM/SWF 目录维持既有排除规则，命中写入 `ScanGame.runtimeModulePackage`。多模块按 `all` > `any` → marker 数 → 包名排序，旧 URI 绑定优先；扫描是唯一入库入口。
 4. `RuntimeModuleManifest` 独立解析 `scan`、`settings`、`saves`。设置由模块声明布尔、枚举、文本、整数及默认值，单游戏覆盖按 URI + 包名保存在现有覆盖记录内；`PerGameSettingsStore` 提供可等待的保存结果，复用写队列并维护 prefs 镜像。解析后的完整配置通过可选 `com.tyranor.runtime.extra.SETTINGS` JSON 下发，不增加全局设置。

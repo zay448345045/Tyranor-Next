@@ -72,7 +72,7 @@ iOS版本计划中...  鸿蒙设备可使用卓易通安装
 | RPG Maker MZ         | `www/`、`js/rmmz_core.js`                                            | 内置 Web 运行环境（Tyranor-2.3.4 / TynMZ-0.2） |
 | VN                   | `globalData.vndata`                                                 | 内置 Web 运行环境                  |
 | WebOther             | 通用 `index.html` 网页游戏                                                | 内置 Web 运行环境                  |
-| Ren'Py               | `.rpa`、`game/script.rpy`、`game/options.rpy`、`renpy/` + `.rpy/.rpyc` | 外置 RenPy APK 模块（8.5.0 / 8.5.3 / 7.7.1；8.5.0 与 8.5.3 同包名，按所选版本下载安装） |
+| Ren'Py               | `.rpa`、`game/script.rpy`、`game/options.rpy`、`renpy/` + `.rpy/.rpyc` | 外置 RenPy APK 模块（8.5.0 / 8.5.3 / 7.7.1；8.5.0 与 8.5.3 同包名，按所选版本下载安装），或 [Ren'Py 8.6 运行时 APK](https://github.com/t-satoru-Studio/renpy-android-runtime/releases/latest)（自动模式在游戏为 8.6 及以上时选用） |
 | Ruffle / Flash       | 顶层 `.swf`；根 `index.html/index.htm` + 唯一 SWF 的叶子目录                   | 外置 Ruffle APK 模块              |
 | MAGES.（impacto）    | 按精确大小写识别 profile，规则优先取自已安装的宿主：上游 profile 看根目录条目（如 `mo6tw` 的 `SYSTEM.CPK`、`SCRIPT.cls`），Windows／Steam 版《秋之回忆6》看根目录 `game.exe` 与 `data/` 里的 `script.cpk`、`mes00.cpk`，Steam 版 STEINS;GATE 看 `Game.exe` 与 `USRDIR/` 里的 `script.mpk`、`system.mpk`；像 MAGES. 但没有 profile 的目录列为「暂不支持」，可尝试运行 | 外置 [Impacto 宿主 APK](https://github.com/SIRENA-Core/Tyranor-Next-MAGES/releases)（引擎页点击跳转下载；Windows／Steam 版需宿主 0.2.0、STEINS;GATE 需 0.3.0 及以上） |
 | ShiinaRio            | 根目录同时有 `RIO.INI` 和 WARC 1.0–1.7 的 `.war` 封包（文件名不区分大小写） | 外置 [ShiinaRio 宿主 APK](https://github.com/SIRENA-Core/Tyranor-Next-ShiinaRio/releases)（Android 11+、宿主 0.1.1+，从引擎页下载） |
@@ -85,14 +85,6 @@ iOS版本计划中...  鸿蒙设备可使用卓易通安装
 - 当前原生引擎库仅提供 `arm64-v8a`，设备需为 64 位 ARM 架构。
 - 游戏目录需位于 Android 可访问的本地存储，并通过系统文件选择器（SAF）授权。需要直接读取共享存储的引擎会在权限不足时引导授权：Android 8–10 使用系统的应用存储权限，Android 11 及以上使用「所有文件访问」。Android 10 的「下载」入口可通过 MediaStore 解析已索引的本地游戏目录。
 - 实际兼容性取决于游戏使用的引擎版本、封包/加密方式和脚本特性；特殊修改版可能需要调整引擎设置或补丁。
-
-### 游戏库书架
-
-- 横向滑动书架可翻看游戏盒，底部进度轨道的旋钮会同步移动。系统动画开启时，直接拖动或点按轨道跳转会让旋钮附近的轨道弹起。
-
-- 点按书架中央的游戏盒可翻开书，查看卷首资料、阅读攻略、记录书笺或管理游戏。信息源没有攻略时可从游戏目录导入 txt。
-- 书页引擎设置的滑条读数与其他选项右对齐，可直接点按轨道或拖动滑块。
-- 从「书笺 → 分享」可以预览模板、调整封面取景，把书笺或游玩数据分享为图片或存到相册。Android 8–9 缺少存储权限时，点「存到相册」会请求授权。新的游玩记录按实际开始和结束时间显示日期，累计时长只计算前台游玩时间。
 
 ## 参与贡献
 
@@ -197,3 +189,4 @@ System4 运行时包含 libjpeg-turbo；依 IJG 许可要求，随分发文档�
 - [Anime4K](https://github.com/bloc97/Anime4K):（bloc97，MIT）：KRKR 游戏画面实时超分（线条重建 CNN 着色器）
 - [OnscripterYuri](https://github.com/YuriSizuku/OnscripterYuri): ONS引擎
 - [UsefulUnpack](https://github.com/znso4pa/usefulunpack)（znso4pa，MIT）：XP3 / KSD 解封包 Rust 实现（`engine/rust` 的 `lib.rs` / `common.rs` / `ksd.rs` 来源，许可证见 `engine/rust/LICENSE.usefulunpack`）
+- [corescript](https://github.com/rpgtkoolmv/corescript)（MIT）：RPG Maker MV引擎(TynMV-0.1)参考实现

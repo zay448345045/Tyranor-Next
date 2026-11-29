@@ -154,6 +154,30 @@ object EffectiveEngineSettings {
     }
 
     /**
+     * Ren'Py 8.6 运行时全局设置 + 单游戏覆盖合并：「覆盖 ?: 全局」，三态项的非法覆盖值回落全局。
+     */
+    fun mergeRenPy86(
+        global: EngineSettingsStore.RenPy86,
+        override: RenPy86Override?,
+    ): EngineSettingsStore.RenPy86 {
+        if (override == null) return global
+        fun triState(value: String?, fallback: String): String =
+            value?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it in EngineSettingsStore.RENPY86_TRISTATE } ?: fallback
+        return global.copy(
+            hwVideo = triState(override.hwVideo, global.hwVideo),
+            autosave = triState(override.autosave, global.autosave),
+            phoneSmallVariant = resolveBool(override.phoneSmallVariant, global.phoneSmallVariant),
+            vsync = resolveBool(override.vsync, global.vsync),
+            lessMemory = resolveBool(override.lessMemory, global.lessMemory),
+            lessUpdates = resolveBool(override.lessUpdates, global.lessUpdates),
+            recompile = resolveBool(override.recompile, global.recompile),
+            virtualKeys = resolveBool(override.virtualKeys, global.virtualKeys),
+            gamepad = resolveBool(override.gamepad, global.gamepad),
+            updateCheck = resolveBool(override.updateCheck, global.updateCheck),
+        )
+    }
+
+    /**
      * Ren'Py 外置模块全局设置 + 单游戏覆盖合并：布尔字段「覆盖 ?: 全局」。
      * 版本选择链路（renpyVersion/detectedRenpyVersion）不在此模型内。
      */
@@ -364,6 +388,20 @@ data class RenPyOverride(
     val lessUpdates: Boolean? = null,
     val dontUseGl2: Boolean? = null,
     val recompile: Boolean? = null,
+)
+
+/** Ren'Py 8.6 运行时单游戏覆盖字段（null = 跟随全局；三态项按字符串存储）。 */
+data class RenPy86Override(
+    val hwVideo: String? = null,
+    val autosave: String? = null,
+    val phoneSmallVariant: Boolean? = null,
+    val vsync: Boolean? = null,
+    val lessMemory: Boolean? = null,
+    val lessUpdates: Boolean? = null,
+    val recompile: Boolean? = null,
+    val virtualKeys: Boolean? = null,
+    val gamepad: Boolean? = null,
+    val updateCheck: Boolean? = null,
 )
 
 /** Ruffle 外置模块单游戏覆盖字段（null = 跟随全局；screenTimeout 按字符串存储）。 */

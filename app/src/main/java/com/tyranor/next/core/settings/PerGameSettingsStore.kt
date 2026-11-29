@@ -180,6 +180,18 @@ object PerGameSettingsStore {
     const val F_RENPY_DONT_USE_GL2 = "renpy_dont_use_gl2"
     const val F_RENPY_RECOMPILE = "renpy_recompile"
 
+    // Ren'Py 8.6 运行时覆盖（null=跟随全局；与 EngineSettingsStore.KEY_RENPY86_* 同名）
+    const val F_RENPY86_HW_VIDEO = "renpy86_hw_video"
+    const val F_RENPY86_AUTOSAVE = "renpy86_autosave"
+    const val F_RENPY86_PHONE_SMALL_VARIANT = "renpy86_phone_small_variant"
+    const val F_RENPY86_VSYNC = "renpy86_vsync"
+    const val F_RENPY86_LESS_MEMORY = "renpy86_less_memory"
+    const val F_RENPY86_LESS_UPDATES = "renpy86_less_updates"
+    const val F_RENPY86_RECOMPILE = "renpy86_recompile"
+    const val F_RENPY86_VIRTUAL_KEYS = "renpy86_virtual_keys"
+    const val F_RENPY86_GAMEPAD = "renpy86_gamepad"
+    const val F_RENPY86_UPDATE_CHECK = "renpy86_update_check"
+
     // Ruffle 外置模块配置覆盖（与全局键同名；null=跟随全局）
     const val F_RUFFLE_SCREEN_TIMEOUT = "ruffle_screen_timeout"
     const val F_RUFFLE_BACKEND = "ruffle_backend"
@@ -389,6 +401,42 @@ object PerGameSettingsStore {
             put(F_RENPY_DONT_USE_GL2, override.dontUseGl2)
             put(F_RENPY_RECOMPILE, override.recompile)
         }
+    }
+
+    /** 一次写入 Ren'Py 8.6 运行时的全部覆盖（null 删除该键 = 跟随全局），保留同一游戏的其他覆盖。 */
+    fun setRenPy86Overrides(context: Context, gameId: String, override: RenPy86Override) {
+        update(context, gameId) {
+            put(F_RENPY86_HW_VIDEO, override.hwVideo)
+            put(F_RENPY86_AUTOSAVE, override.autosave)
+            put(F_RENPY86_PHONE_SMALL_VARIANT, override.phoneSmallVariant)
+            put(F_RENPY86_VSYNC, override.vsync)
+            put(F_RENPY86_LESS_MEMORY, override.lessMemory)
+            put(F_RENPY86_LESS_UPDATES, override.lessUpdates)
+            put(F_RENPY86_RECOMPILE, override.recompile)
+            put(F_RENPY86_VIRTUAL_KEYS, override.virtualKeys)
+            put(F_RENPY86_GAMEPAD, override.gamepad)
+            put(F_RENPY86_UPDATE_CHECK, override.updateCheck)
+        }
+    }
+
+    /** Ren'Py 8.6 运行时覆盖快照 → 类型化模型（缺失字段=跟随全局，供 [EffectiveEngineSettings.mergeRenPy86] 使用）。 */
+    fun toRenPy86Override(json: JSONObject?): RenPy86Override? {
+        if (json == null) return null
+        fun boolOrNull(key: String): Boolean? = if (json.has(key)) json.optBoolean(key) else null
+        fun strOrNull(key: String): String? = if (json.has(key)) json.optString(key) else null
+        val override = RenPy86Override(
+            hwVideo = strOrNull(F_RENPY86_HW_VIDEO),
+            autosave = strOrNull(F_RENPY86_AUTOSAVE),
+            phoneSmallVariant = boolOrNull(F_RENPY86_PHONE_SMALL_VARIANT),
+            vsync = boolOrNull(F_RENPY86_VSYNC),
+            lessMemory = boolOrNull(F_RENPY86_LESS_MEMORY),
+            lessUpdates = boolOrNull(F_RENPY86_LESS_UPDATES),
+            recompile = boolOrNull(F_RENPY86_RECOMPILE),
+            virtualKeys = boolOrNull(F_RENPY86_VIRTUAL_KEYS),
+            gamepad = boolOrNull(F_RENPY86_GAMEPAD),
+            updateCheck = boolOrNull(F_RENPY86_UPDATE_CHECK),
+        )
+        return override.takeIf { it != RenPy86Override() }
     }
 
     /**

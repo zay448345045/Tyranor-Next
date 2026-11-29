@@ -345,6 +345,10 @@ object EngineSettingsResolver {
                 EngineSettingsStore.loadRenPy(app),
                 PerGameSettingsStore.toRenPyOverride(override),
             ),
+            renpy86 = EffectiveEngineSettings.mergeRenPy86(
+                EngineSettingsStore.loadRenPy86(app),
+                PerGameSettingsStore.toRenPy86Override(override),
+            ),
             ruffle = EffectiveEngineSettings.mergeRuffle(
                 EngineSettingsStore.loadRuffle(app),
                 PerGameSettingsStore.toRuffleOverride(override),
@@ -479,6 +483,8 @@ data class ResolvedEngineSettings(
     val rpg: EngineSettingsStore.RpgMaker,
     /** Ren'Py 外置模块生效配置（三级合并结果，启动时经 settings extra 下发）。 */
     val renpy: EngineSettingsStore.RenPy,
+    /** Ren'Py 8.6 运行时设置（与 JoiPlay 插件的 [renpy] 节互不共用）。 */
+    val renpy86: EngineSettingsStore.RenPy86 = EngineSettingsStore.RenPy86(),
     /** Ruffle 外置模块生效配置（三级合并结果，启动时经 settings extra 下发）。 */
     val ruffle: EngineSettingsStore.Ruffle,
     /** MAGES.（impacto）宿主生效配置（三级合并结果，启动时经 settings extra 下发）。 */

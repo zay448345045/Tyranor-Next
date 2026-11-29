@@ -71,6 +71,7 @@ import com.tyranor.next.core.settings.ShiinaRioSettings
 import com.tyranor.next.core.game.scan.ImpactoGameCatalog
 import com.tyranor.next.core.settings.EasyRpgOverride
 import com.tyranor.next.core.settings.ImpactoOverride
+import com.tyranor.next.core.settings.RenPy86Override
 import com.tyranor.next.core.settings.RenPyOverride
 import com.tyranor.next.core.settings.RpgMakerOverride
 import com.tyranor.next.core.settings.RuffleOverride
@@ -265,6 +266,10 @@ private fun PerGameSettingsView(
         mutableStateOf(PerGameSettingsStore.toRenPyOverride(PerGameSettingsStore.load(ctx, gid)))
     }
     val renpy = renpyOverride ?: RenPyOverride()
+    var renpy86Override by remember(gid) {
+        mutableStateOf(PerGameSettingsStore.toRenPy86Override(PerGameSettingsStore.load(ctx, gid)))
+    }
+    val renpy86 = renpy86Override ?: RenPy86Override()
     var ruffleOverride by remember(gid) {
         mutableStateOf(
             if (game.engine == EngineType.RUFFLE) {
@@ -605,6 +610,8 @@ private fun PerGameSettingsView(
     val winlatorTimezoneMap = winlatorTimezoneOptionsMap()
     val winlatorBox64PresetMap = winlatorBox64PresetOptionsMap()
     val globalRenpy = remember { EngineSettingsStore.loadRenPy(ctx) }
+    val globalRenpy86 = remember { EngineSettingsStore.loadRenPy86(ctx) }
+    val renpy86TriStateMap = renpy86TriStateOptionsMap()
     val globalRuffle = remember { EngineSettingsStore.loadRuffle(ctx) }
     val globalImpacto = remember { EngineSettingsStore.loadImpacto(ctx) }
     val globalEasyRpg = remember { EngineSettingsStore.loadEasyRpg(ctx) }
@@ -678,6 +685,7 @@ private fun PerGameSettingsView(
     fun save() {
         if (game.engine == EngineType.RENPY) {
             PerGameSettingsStore.setRenPyOverrides(ctx, gid, renpyVersion, renpy)
+            PerGameSettingsStore.setRenPy86Overrides(ctx, gid, renpy86)
             return
         }
         if (systemNnn) {
@@ -1241,7 +1249,8 @@ private fun PerGameSettingsView(
                         }
                     }
                     }
-                    EngineType.RENPY -> item {
+                    EngineType.RENPY -> {
+                    item {
                         SectionCard("Ren'Py") {
                             OverrideChoice(stringResource(R.string.engine_settings_engine_version), renpyVersionMap, globalRenpyVersion, renpyVersion) { renpyVersion = it }
                             OverrideSwitch(stringResource(R.string.engine_settings_renpy_hw_video), globalRenpy.hwVideo, renpy.hwVideo) {
@@ -1278,6 +1287,53 @@ private fun PerGameSettingsView(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             )
                         }
+                    }
+                    item {
+                        SectionCard(stringResource(R.string.engine_settings_renpy86_card)) {
+                            OverrideChoice(
+                                stringResource(R.string.engine_settings_renpy_hw_video),
+                                renpy86TriStateMap,
+                                globalRenpy86.hwVideo,
+                                renpy86.hwVideo,
+                            ) { renpy86Override = renpy86.copy(hwVideo = it) }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy_vsync), globalRenpy86.vsync, renpy86.vsync) {
+                                renpy86Override = renpy86.copy(vsync = it)
+                            }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy_less_memory), globalRenpy86.lessMemory, renpy86.lessMemory) {
+                                renpy86Override = renpy86.copy(lessMemory = it)
+                            }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy86_less_updates), globalRenpy86.lessUpdates, renpy86.lessUpdates) {
+                                renpy86Override = renpy86.copy(lessUpdates = it)
+                            }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy_phone_small_variant), globalRenpy86.phoneSmallVariant, renpy86.phoneSmallVariant) {
+                                renpy86Override = renpy86.copy(phoneSmallVariant = it)
+                            }
+                            OverrideChoice(
+                                stringResource(R.string.engine_settings_renpy_autosave),
+                                renpy86TriStateMap,
+                                globalRenpy86.autosave,
+                                renpy86.autosave,
+                            ) { renpy86Override = renpy86.copy(autosave = it) }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy_recompile), globalRenpy86.recompile, renpy86.recompile) {
+                                renpy86Override = renpy86.copy(recompile = it)
+                            }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy86_virtual_keys), globalRenpy86.virtualKeys, renpy86.virtualKeys) {
+                                renpy86Override = renpy86.copy(virtualKeys = it)
+                            }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy86_gamepad), globalRenpy86.gamepad, renpy86.gamepad) {
+                                renpy86Override = renpy86.copy(gamepad = it)
+                            }
+                            OverrideSwitch(stringResource(R.string.engine_settings_renpy86_update_check), globalRenpy86.updateCheck, renpy86.updateCheck) {
+                                renpy86Override = renpy86.copy(updateCheck = it)
+                            }
+                            Text(
+                                stringResource(R.string.engine_settings_renpy86_description),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
                     }
                     EngineType.RUFFLE -> item {
                         SectionCard(stringResource(R.string.engine_settings_ruffle_title)) {

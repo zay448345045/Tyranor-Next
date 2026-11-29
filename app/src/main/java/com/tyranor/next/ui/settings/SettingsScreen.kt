@@ -965,6 +965,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
     var rpg by remember { mutableStateOf(EngineSettingsStore.loadRpgMaker(ctx)) }
     var renpyVersion by remember { mutableStateOf(EngineSettingsStore.getRenpyVersion(ctx)) }
     var renpy by remember { mutableStateOf(EngineSettingsStore.loadRenPy(ctx)) }
+    var renpy86 by remember { mutableStateOf(EngineSettingsStore.loadRenPy86(ctx)) }
     var siglusLanguage by remember { mutableStateOf(EngineSettingsStore.getSiglusLanguage(ctx)) }
     var fbNls by remember { mutableStateOf(EngineSettingsStore.getFbNls(ctx)) }
     var fvpNls by remember { mutableStateOf(EngineSettingsStore.getFvpNls(ctx)) }
@@ -1108,6 +1109,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
             EngineSettingsKind.RENPY -> {
                 EngineSettingsStore.setRenpyVersion(ctx, renpyVersion)
                 EngineSettingsStore.saveRenPy(ctx, renpy)
+                EngineSettingsStore.saveRenPy86(ctx, renpy86)
             }
 
             EngineSettingsKind.SIGLUS -> EngineSettingsStore.setSiglusLanguage(ctx, siglusLanguage)
@@ -1168,7 +1170,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
                 krVCursorScale, krMenuOpa, krPatchOverlayMode,
                 ons, artKernel, artVersion, artPatch, artResolution, artSideCut, artSurfaceCache,
                 artFontCache, artPowerSaving, tyExternal, tyScoped, rpgMakerMod, rpgLegacyRenderer, rpgSaveInterop, rpgMvVersion, rpgMzVersion,
-                rpgEffekseerMode, rpgAudioStreaming, rpg, renpyVersion, renpy, siglusLanguage, fbNls,
+                rpgEffekseerMode, rpgAudioStreaming, rpg, renpyVersion, renpy, renpy86, siglusLanguage, fbNls,
                 fvpNls, fvpSystemFont, fvpTextHidpi, fvpFont,
                 xs35Scoped, xs35Renderer, xs35IntegerScale, xs35MuteUnfocus,
                 xs4Scoped, xs4Encoding, xs4FontGothic, xs4FontMincho, xs4Joypad, xs4MsgskipDelay,
@@ -1221,6 +1223,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
                 onRpg = { rpg = it },
                 onRenpyVersion = { renpyVersion = it },
                 onRenpy = { renpy = it },
+                onRenpy86 = { renpy86 = it },
                 onSiglusLanguage = { siglusLanguage = it },
                 onFbNls = { fbNls = it },
                 onFvpNls = { fvpNls = it },
@@ -1279,7 +1282,7 @@ private fun LazyListPlaceholder(
     rpgLegacyRenderer: Boolean, rpgSaveInterop: Boolean, rpgMvVersion: String, rpgMzVersion: String,
     rpgEffekseerMode: String, rpgAudioStreaming: Boolean,
     rpg: EngineSettingsStore.RpgMaker,
-    renpyVersion: String, renpy: EngineSettingsStore.RenPy, siglusLanguage: String,
+    renpyVersion: String, renpy: EngineSettingsStore.RenPy, renpy86: EngineSettingsStore.RenPy86, siglusLanguage: String,
     fbNls: String,
     fvpNls: String, fvpSystemFont: Boolean, fvpTextHidpi: Boolean, fvpFont: String,
     xs35Scoped: Boolean, xs35Renderer: String, xs35IntegerScale: Boolean, xs35MuteUnfocus: Boolean,
@@ -1311,6 +1314,7 @@ private fun LazyListPlaceholder(
     onRpg: (EngineSettingsStore.RpgMaker) -> Unit,
     onRenpyVersion: (String) -> Unit,
     onRenpy: (EngineSettingsStore.RenPy) -> Unit,
+    onRenpy86: (EngineSettingsStore.RenPy86) -> Unit,
     onSiglusLanguage: (String) -> Unit,
     onFbNls: (String) -> Unit,
     onFvpNls: (String) -> Unit,
@@ -1564,6 +1568,10 @@ private fun LazyListPlaceholder(
 
         if (kind == EngineSettingsKind.RENPY) cardItem {
             RenPySettingsCard(settings = renpy, onSettings = onRenpy)
+        }
+
+        if (kind == EngineSettingsKind.RENPY) cardItem {
+            RenPy86SettingsCard(settings = renpy86, onSettings = onRenpy86)
         }
 
         if (kind == EngineSettingsKind.SIGLUS) cardItem {

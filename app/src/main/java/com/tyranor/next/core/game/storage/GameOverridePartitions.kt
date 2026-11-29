@@ -122,6 +122,17 @@ internal object GameOverridePartitions {
     const val KEY_RENPY_LESS_UPDATES = "renpy_less_updates"
     const val KEY_RENPY_DONT_USE_GL2 = "renpy_dont_use_gl2"
     const val KEY_RENPY_RECOMPILE = "renpy_recompile"
+    // Ren'Py 8.6 运行时覆盖键（与 PerGameSettingsStore.F_RENPY86_*、EngineSettingsStore.KEY_RENPY86_* 字面量锚定）
+    const val KEY_RENPY86_HW_VIDEO = "renpy86_hw_video"
+    const val KEY_RENPY86_AUTOSAVE = "renpy86_autosave"
+    const val KEY_RENPY86_PHONE_SMALL_VARIANT = "renpy86_phone_small_variant"
+    const val KEY_RENPY86_VSYNC = "renpy86_vsync"
+    const val KEY_RENPY86_LESS_MEMORY = "renpy86_less_memory"
+    const val KEY_RENPY86_LESS_UPDATES = "renpy86_less_updates"
+    const val KEY_RENPY86_RECOMPILE = "renpy86_recompile"
+    const val KEY_RENPY86_VIRTUAL_KEYS = "renpy86_virtual_keys"
+    const val KEY_RENPY86_GAMEPAD = "renpy86_gamepad"
+    const val KEY_RENPY86_UPDATE_CHECK = "renpy86_update_check"
     // Ruffle 外置模块配置覆盖键（与 PerGameSettingsStore.F_RUFFLE_*、EngineSettingsStore.KEY_RUFFLE_* 字面量锚定）
     const val KEY_RUFFLE_SCREEN_TIMEOUT = "ruffle_screen_timeout"
     const val KEY_RUFFLE_BACKEND = "ruffle_backend"
@@ -226,6 +237,9 @@ internal object GameOverridePartitions {
         KEY_RENPY_CHEATS, KEY_RENPY_HW_VIDEO, KEY_RENPY_AUTOSAVE,
         KEY_RENPY_PHONE_SMALL_VARIANT, KEY_RENPY_VSYNC, KEY_RENPY_LESS_MEMORY,
         KEY_RENPY_LESS_UPDATES, KEY_RENPY_DONT_USE_GL2, KEY_RENPY_RECOMPILE,
+        KEY_RENPY86_HW_VIDEO, KEY_RENPY86_AUTOSAVE, KEY_RENPY86_PHONE_SMALL_VARIANT, KEY_RENPY86_VSYNC,
+        KEY_RENPY86_LESS_MEMORY, KEY_RENPY86_LESS_UPDATES, KEY_RENPY86_RECOMPILE,
+        KEY_RENPY86_VIRTUAL_KEYS, KEY_RENPY86_GAMEPAD, KEY_RENPY86_UPDATE_CHECK,
     )
     val TOUCHPAD_KEYS: Set<String> = setOf(TOUCH_PAD_CONFIG_KEY, TOUCH_PAD_PRESETS_KEY)
 

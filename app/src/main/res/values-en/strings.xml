@@ -930,6 +930,15 @@
     <string name="engine_settings_renpy_dont_use_gl2">Disable model-based rendering (GL2)</string>
     <string name="engine_settings_renpy_recompile">Recompile scripts</string>
     <string name="engine_settings_renpy_cheats">Cheats</string>
+    <string name="engine_settings_renpy86_card">Ren’Py 8.6 runtime settings</string>
+    <string name="engine_settings_renpy86_description">Only for the Ren’Py 8.6 runtime; the module settings above only apply to the JoiPlay 8.5 / 7.7 plugins. The defaults leave the game’s own settings unchanged.</string>
+    <string name="engine_settings_renpy86_follow_game">Follow game</string>
+    <string name="engine_settings_renpy86_less_updates">Fewer screen updates</string>
+    <string name="engine_settings_renpy86_group_save">Saves and scripts</string>
+    <string name="engine_settings_renpy86_group_controls">Controls and updates</string>
+    <string name="engine_settings_renpy86_virtual_keys">On-screen keys</string>
+    <string name="engine_settings_renpy86_gamepad">JoiPlay virtual gamepad</string>
+    <string name="engine_settings_renpy86_update_check">Check for runtime updates</string>
 
     <string name="engine_settings_ruffle_card">Ruffle module</string>
     <string name="engine_settings_ruffle_module_status">Module status</string>
