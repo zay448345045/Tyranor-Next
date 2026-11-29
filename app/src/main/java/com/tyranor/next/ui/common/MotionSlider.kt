@@ -92,6 +92,8 @@ fun Slider(
     showKeyPoints: Boolean = false,
     keyPoints: List<Float>? = null,
     magnetThreshold: Float = 0.02f,
+    /** 自绘滑条的拖动取消通知。Miuix 滑条由库处理手势。 */
+    onValueChangeCancelled: (() -> Unit)? = null,
 ) {
     // 空自定义刻度等同未提供：有 steps 时使用均分刻度，否则走原有连续滑条。
     val effectiveKeyPoints = keyPoints?.takeIf { it.isNotEmpty() }
@@ -133,6 +135,7 @@ fun Slider(
             enabled = enabled,
             valueRange = valueRange,
             onValueChangeFinished = onValueChangeFinished,
+            onValueChangeCancelled = onValueChangeCancelled,
             height = height,
         )
         return
@@ -145,6 +148,7 @@ fun Slider(
         valueRange = valueRange,
         steps = steps,
         onValueChangeFinished = onValueChangeFinished,
+        onValueChangeCancelled = onValueChangeCancelled,
         height = height,
         haptics = hapticEffect != SliderDefaults.SliderHapticEffect.None,
         showKeyPoints = showKeyPoints,
@@ -169,6 +173,7 @@ private fun TickSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
     onValueChangeFinished: (() -> Unit)?,
+    onValueChangeCancelled: (() -> Unit)?,
     height: Dp,
     haptics: Boolean,
     showKeyPoints: Boolean,
@@ -209,6 +214,7 @@ private fun TickSlider(
     val scope = rememberCoroutineScope()
     val onChange by rememberUpdatedState(onValueChange)
     val onFinished by rememberUpdatedState(onValueChangeFinished)
+    val onCancelled by rememberUpdatedState(onValueChangeCancelled)
 
     val pos = remember { Animatable(valueFraction) }
     val press = remember { Animatable(1f) }
@@ -285,10 +291,11 @@ private fun TickSlider(
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                     if (change == null) {
-                                        cancelled = !moved
+                                        cancelled = true
                                         break
                                     }
                                     if (!change.pressed) {
+                                        cancelled = change.isConsumed
                                         change.consume()
                                         break
                                     }
@@ -348,12 +355,13 @@ private fun TickSlider(
                                 }
                                 scope.launch { overshoot.animateTo(0f, MotionTokens.control(0.0005f)) }
                                 scope.launch { press.animateTo(1f, MotionTokens.release(0.001f)) }
-                                if (!cancelled) onFinished?.invoke()
+                                if (cancelled) onCancelled?.invoke() else onFinished?.invoke()
                                 finished = true
                             } finally {
                                 if (!finished && generation == interaction.generation) {
                                     dragging = false
                                     interacting = false
+                                    onCancelled?.invoke()
                                     interaction.settleJob = scope.launch { pos.animateTo(currentValueFraction, MotionTokens.control(0.0005f)) }
                                     scope.launch { overshoot.animateTo(0f, MotionTokens.control(0.0005f)) }
                                     scope.launch { press.animateTo(1f, MotionTokens.release(0.001f)) }
@@ -470,6 +478,7 @@ private fun BookContinuousSlider(
     enabled: Boolean,
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChangeFinished: (() -> Unit)?,
+    onValueChangeCancelled: (() -> Unit)?,
     height: Dp,
 ) {
     val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
@@ -477,6 +486,7 @@ private fun BookContinuousSlider(
     val fraction = ((coerced - valueRange.start) / span).coerceIn(0f, 1f)
     val onChange by rememberUpdatedState(onValueChange)
     val onFinished by rememberUpdatedState(onValueChangeFinished)
+    val onCancelled by rememberUpdatedState(onValueChangeCancelled)
     val currentCoerced by rememberUpdatedState(coerced)
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val thumbInsetPx = with(LocalDensity.current) { BOOK_SLIDER_EDGE_INSET.toPx() }
@@ -537,23 +547,30 @@ private fun BookContinuousSlider(
                             }
                         }
                         .pointerInput(rtl, thumbInsetPx, valueRange) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { pos ->
-                                    dragging = true
-                                    fromPosition(pos.x)
-                                },
-                                onDragEnd = {
-                                    dragging = false
-                                    onFinished?.invoke()
-                                },
-                                onDragCancel = {
-                                    dragging = false
-                                },
-                                onHorizontalDrag = { change, _ ->
-                                    change.consume()
-                                    fromPosition(change.position.x)
-                                },
-                            )
+                            fun cancelDrag() {
+                                if (!dragging) return
+                                dragging = false
+                                onCancelled?.invoke()
+                            }
+                            try {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { pos ->
+                                        dragging = true
+                                        fromPosition(pos.x)
+                                    },
+                                    onDragEnd = {
+                                        dragging = false
+                                        onFinished?.invoke()
+                                    },
+                                    onDragCancel = ::cancelDrag,
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        fromPosition(change.position.x)
+                                    },
+                                )
+                            } finally {
+                                cancelDrag()
+                            }
                         }
                 } else {
                     Modifier

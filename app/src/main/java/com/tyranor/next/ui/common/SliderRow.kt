@@ -33,6 +33,16 @@ fun SliderRow(
     enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
+    if (options.size < 2) {
+        AppNavItem(
+            title = label,
+            summary = options.firstOrNull()?.second ?: current,
+            drawSurface = false,
+            showLeadingIcon = false,
+            showArrow = false,
+        )
+        return
+    }
     val initIndex = options.indexOfFirst { it.first == current }.takeIf { it >= 0 } ?: 0
     var sliderIndex by remember(current, options) { mutableIntStateOf(initIndex) }
     val inBook = LocalShelfBookLeaf.current
@@ -86,6 +96,7 @@ fun SliderRow(
                     value = sliderIndex.toFloat(),
                     onValueChange = { sliderIndex = it.roundToInt().coerceIn(0, options.size - 1) },
                     onValueChangeFinished = { onSelect(options[sliderIndex].first) },
+                    onValueChangeCancelled = { sliderIndex = initIndex },
                     enabled = enabled,
                     valueRange = 0f..(options.size - 1).toFloat(),
                     showKeyPoints = true,
@@ -98,6 +109,7 @@ fun SliderRow(
                     value = sliderIndex.toFloat(),
                     onValueChange = { sliderIndex = it.roundToInt().coerceIn(0, options.size - 1) },
                     onValueChangeFinished = { onSelect(options[sliderIndex].first) },
+                    onValueChangeCancelled = { sliderIndex = initIndex },
                     enabled = enabled,
                     valueRange = 0f..(options.size - 1).toFloat(),
                 )
