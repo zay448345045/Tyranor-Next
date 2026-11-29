@@ -191,6 +191,21 @@ private fun bookSerifTypeface(index: Int): Typeface? = bookSerifTypefaces.comput
     typeface ?: BOOK_SERIF_MISSING
 }.takeIf { it !== BOOK_SERIF_MISSING }
 
+/**
+ * 书内宋体的平台字体，给 android.graphics 直接排版用（书笺分享图）；系统没有 Noto Serif CJK 时回落 [Typeface.SERIF]。
+ * 与 [BookSerif] 同一份缓存。
+ */
+internal fun bookSerifPlatformTypeface(locale: Locale, bold: Boolean): Typeface {
+    val regular = bookSerifTypeface(bookSerifIndex(locale))
+        ?: return Typeface.create(Typeface.SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    if (!bold) return regular
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Typeface.create(regular, BOOK_SERIF_BOLD_WEIGHT, false)
+    } else {
+        Typeface.create(regular, Typeface.BOLD)
+    }
+}
+
 /** 提前在后台加载宋体字体集合，避免翻书首帧阻塞。 */
 internal fun warmBookSerif(locale: Locale) {
     bookSerif(locale, bold = false)

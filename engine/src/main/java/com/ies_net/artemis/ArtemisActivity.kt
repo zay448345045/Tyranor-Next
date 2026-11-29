@@ -49,14 +49,7 @@ open class ArtemisActivity : NativeActivity() {
         intent?.getStringExtra(LaunchContract.ROOT_URI)?.takeIf { it.isNotBlank() }?.let {
             videoIntent.putExtra(LaunchContract.ROOT_URI, it)
         }
-        val playtimeSessionId = intent?.getStringExtra(LaunchContract.PLAYTIME_SESSION_ID)
-            ?.takeIf { it.isNotBlank() }
-        playtimeSessionId?.let {
-            videoIntent.putExtra(LaunchContract.PLAYTIME_SESSION_ID, it)
-            intent?.getLongExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, 0L)
-                ?.takeIf { startedAt -> startedAt > 0L }
-                ?.let { startedAt -> videoIntent.putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, startedAt) }
-        }
+        intent?.let { LaunchContract.forwardPlaytimeSession(it, videoIntent) }
         startActivityForResult(videoIntent, 1)
         overridePendingTransition(0, 0)
     }

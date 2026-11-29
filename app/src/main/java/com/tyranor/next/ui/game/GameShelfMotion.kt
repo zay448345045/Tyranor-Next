@@ -798,6 +798,7 @@ internal fun Modifier.shelfReflection(
             drawContent()
             drawContext.canvas.restore()
         }
+        if (maskBrush == null || gAlpha == 0f) return@onDrawWithContent
         val realOffset = state.shelfOffset(page)
         val railX = geometry.centerX(realOffset) + rowShift()
         val centerScreenX = viewport * 0.5f + rail.screenX(railX)
@@ -812,7 +813,7 @@ internal fun Modifier.shelfReflection(
             hero = hero,
             groundAlpha = gAlpha,
         )
-        if (maskBrush == null || alpha <= 0.01f) return@onDrawWithContent
+        if (alpha <= 0.01f) return@onDrawWithContent
         clipRect(left = -sideMargin, top = floorY, right = width + sideMargin, bottom = maskEndY) {
             // 固定使用完整倒影离屏尺寸，避免每帧动态变更 Bounds 引发 Skia 反复创建与驱逐 Scratch RenderTarget
             drawContext.canvas.saveLayer(fullReflectionBounds, reflectionPaint)
@@ -1499,6 +1500,8 @@ internal fun Modifier.shelfTrack(
         val stroke = baseLinePx * lineScale
         val passedEnd = knobX - knobGap
         val restStart = knobX + knobGap
+        val segmentStyle = if (agitation == 0f) null else
+            Stroke(width = stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
 
         fun bump(x: Float): Float {
             if (agitation == 0f) return 0f
@@ -1507,7 +1510,7 @@ internal fun Modifier.shelfTrack(
         }
 
         fun drawSegment(from: Float, to: Float, brush: Brush) {
-            if (agitation == 0f) {
+            if (segmentStyle == null) {
                 drawLine(brush, Offset(from, y), Offset(to, y), strokeWidth = stroke, cap = StrokeCap.Round, alpha = presence)
                 return
             }
@@ -1522,7 +1525,7 @@ internal fun Modifier.shelfTrack(
                 path = path,
                 brush = brush,
                 alpha = presence,
-                style = Stroke(width = stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
+                style = segmentStyle,
             )
         }
 

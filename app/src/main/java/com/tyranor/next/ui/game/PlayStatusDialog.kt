@@ -1070,7 +1070,7 @@ private sealed interface SubjectBindContentState {
  * （HttpJson 超时），无中途取消途径，与状态选择弹窗/凭据弹窗同口径。
  */
 @Composable
-private fun SubjectBindDialog(
+internal fun SubjectBindDialog(
     game: ScanGame,
     source: String,
     onDismiss: () -> Unit,

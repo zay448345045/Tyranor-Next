@@ -226,11 +226,12 @@ internal object NextMoeCoverService {
         return null
     }
 
-    private fun requestJson(
-        url: String,
-        emptyOnNotFound: Boolean = false,
-        context: Context? = null,
-    ): JSONObject {
+    /**
+     * 目录面 GET（`/v2/catalog/...`）：与封面搜索共用同一条节流队列（匿名按 IP 30/min）；已授权且令牌有效时带用户令牌，
+     * 令牌被拒（401）静默回退匿名。只返回原始结果：状态码与限流判定交给调用方各自映射错误码
+     * （封面搜索、书页「导读」与「攻略」）。必须在 IO 线程调用（内部阻塞）。
+     */
+    internal fun catalogGet(url: String, context: Context?): HttpJsonResult {
         val stub = testHttpRoundTrip
         if (stub != null) {
             check(BuildConfig.DEBUG) { "test stub must be null in release" }
@@ -252,8 +253,21 @@ internal object NextMoeCoverService {
             if (stub == null) throttle.await()
             result = stub?.invoke(url, emptyMap()) ?: httpJsonResult(url)
         }
+        return result
+    }
+
+    /** 目录面的限流：HTTP 429，或 problem+json 里的限流错误码。 */
+    internal fun isRateLimited(result: HttpJsonResult): Boolean =
+        result.status == 429 || result.json?.optNonBlankString("code").orEmpty() in RATE_LIMIT_CODES
+
+    private fun requestJson(
+        url: String,
+        emptyOnNotFound: Boolean = false,
+        context: Context? = null,
+    ): JSONObject {
+        val result = catalogGet(url, context)
         val json = result.json
-        if (result.status == 429 || json?.optNonBlankString("code").orEmpty() in RATE_LIMIT_CODES) {
+        if (isRateLimited(result)) {
             throw CoverSearchException(CoverErrorCode.NEXTMOE_RATE_LIMITED)
         }
         // 仅结构化 JSON 404 视为「暂无封面」；非 JSON HTML 404（CDN/反代错误页）归为网络失败

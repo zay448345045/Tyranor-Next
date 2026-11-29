@@ -44,6 +44,7 @@ class GamePlaytimeDeviceTest {
         val gameUri = Uri.fromFile(fixtureDirectory).toString()
         val sessionId = "playtime-test-${UUID.randomUUID()}"
         val sessionStartedAt = System.currentTimeMillis()
+        val sessionOrder = sessionStartedAt + 86_400_000L
         val hostIntent = Intent(context, TyranoActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(LaunchContract.PATH, fixtureDirectory.absolutePath)
@@ -51,7 +52,8 @@ class GamePlaytimeDeviceTest {
             putExtra(LaunchContract.ROOT_URI, gameUri)
             putExtra(LaunchContract.TYPE, "WebOther")
             putExtra(LaunchContract.PLAYTIME_SESSION_ID, sessionId)
-            putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, sessionStartedAt)
+            putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, sessionOrder)
+            putExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT, sessionStartedAt)
         }
         val checkpointStore = PlaytimeCheckpointStore(context.noBackupFilesDir)
         val database = GamePlaytimeDatabase.get(context)
@@ -82,7 +84,8 @@ class GamePlaytimeDeviceTest {
             val redispatchedIntent = Intent(hostIntent).putExtra(
                 LaunchContract.PLAYTIME_SESSION_ID,
                 "playtime-test-${UUID.randomUUID()}",
-            ).putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, sessionStartedAt + 60_000L)
+            ).putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, sessionOrder + 1L)
+                .putExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT, System.currentTimeMillis())
             context.startActivity(redispatchedIntent)
             waitFor("Tyrano host resumed again") { isTyranoForeground(context).takeIf { it } }
             SystemClock.sleep(1_100L)
@@ -92,7 +95,15 @@ class GamePlaytimeDeviceTest {
             assertTrue("Resume should create a distinct checkpoint segment",
                 resumedRows.any { it.recordId != firstRecordId && it.durationMillis > 0L })
             assertTrue("Same-game redispatch should retain the original session id and start time",
-                resumedRows.all { it.sessionId == sessionId && it.startedAtMillis == sessionStartedAt })
+                resumedRows.all {
+                    it.sessionId == sessionId &&
+                        it.sessionOrderMillis == sessionOrder &&
+                        it.wallStartedAtMillis == sessionStartedAt
+                })
+            val firstEnd = checkNotNull(firstRows.first().endedAtMillis)
+            val secondEnd = checkNotNull(resumedRows.first { it.recordId != firstRecordId }.endedAtMillis)
+            assertTrue("The second segment should retain its later pause time", secondEnd > firstEnd)
+            assertTrue("Recorded pause time should be wall time", secondEnd < sessionOrder)
 
             refreshAndImport(context)
             val resumedStats = observeStats(context, gameUri)
@@ -120,6 +131,10 @@ class GamePlaytimeDeviceTest {
             }
             database.openHelper.writableDatabase.execSQL(
                 "DELETE FROM playtime_records WHERE gameUri = ?",
+                arrayOf(gameUri),
+            )
+            database.openHelper.writableDatabase.execSQL(
+                "DELETE FROM playtime_days WHERE gameUri = ?",
                 arrayOf(gameUri),
             )
             fixtureDirectory.deleteRecursively()

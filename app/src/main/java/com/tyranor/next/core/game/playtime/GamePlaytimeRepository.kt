@@ -5,9 +5,11 @@ import android.util.Log
 import androidx.room.withTransaction
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.process.AppProcess
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
@@ -49,7 +51,7 @@ object GamePlaytimeRepository {
     fun supports(engine: EngineType): Boolean = engine in supportedEngines
 
     /** Returns a persisted ordering key; wall-clock rollback cannot move a new session backwards. */
-    fun nextSessionStartedAt(context: Context): Long = synchronized(sessionOrderLock) {
+    internal fun nextSessionOrder(context: Context, wallStartedAtMillis: Long): Long = synchronized(sessionOrderLock) {
         val preferences = try {
             context.applicationContext.getSharedPreferences(ORDER_PREFS, Context.MODE_PRIVATE)
         } catch (failure: Exception) {
@@ -65,7 +67,7 @@ object GamePlaytimeRepository {
             }
         } ?: 0L
         val previous = maxOf(storedOrder, lastSessionOrderInProcess)
-        val next = nextSessionOrder(System.currentTimeMillis(), previous)
+        val next = nextSessionOrder(wallStartedAtMillis, previous)
         lastSessionOrderInProcess = next
         if (preferences != null) {
             try {
@@ -93,6 +95,26 @@ object GamePlaytimeRepository {
         }
     }
 
+    fun observeHistory(context: Context, gameUri: String, zone: ZoneId): Flow<PlaytimeHistory> = flow {
+        if (gameUri.isBlank() || !AppProcess.isMain(context)) {
+            emit(PlaytimeHistory())
+            return@flow
+        }
+        val database = withContext(Dispatchers.IO) { GamePlaytimeDatabase.get(context) }
+        emitAll(database.records().observeGameWithDays(gameUri).map { rows ->
+            val snapshots = rows.map { row ->
+                row.record.toSnapshot().copy(
+                    days = row.days.map { day -> PlaytimeDay(day.epochDay, day.durationMillis) },
+                )
+            }
+            PlaytimeRecordLogic.historyFor(gameUri, snapshots, zone)
+        }.flowOn(Dispatchers.Default))
+    }.catch { failure ->
+        if (failure is CancellationException || failure !is Exception) throw failure
+        Log.w(TAG, "Could not observe playtime history; reporting empty history", failure)
+        emit(PlaytimeHistory())
+    }
+
     suspend fun refresh(context: Context) {
         try {
             if (!AppProcess.isMain(context)) return
@@ -110,9 +132,21 @@ object GamePlaytimeRepository {
                                     sessionId = snapshot.sessionId,
                                     gameUri = snapshot.gameUri,
                                     durationMillis = snapshot.durationMillis,
-                                    startedAtMillis = snapshot.startedAtMillis,
+                                    sessionOrderMillis = snapshot.sessionOrderMillis,
+                                    wallStartedAtMillis = snapshot.wallStartedAtMillis,
+                                    endedAtMillis = snapshot.endedAtMillis,
                                 ),
                             )
+                            for (day in snapshot.days) {
+                                database.days().merge(
+                                    PlaytimeDayEntity(
+                                        recordId = snapshot.recordId,
+                                        gameUri = snapshot.gameUri,
+                                        epochDay = day.epochDay,
+                                        durationMillis = day.millis,
+                                    ),
+                                )
+                            }
                         }
                     }
                     checkpoints.filter(PlaytimeRecordSnapshot::closed)

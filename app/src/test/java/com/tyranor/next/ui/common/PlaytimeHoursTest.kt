@@ -5,6 +5,15 @@ import org.junit.Test
 
 class PlaytimeHoursTest {
     @Test
+    fun compactLabelsShowMinutesBelowOneHour() {
+        val formatMinutes: (Int) -> String = { "$it min" }
+        assertEquals("1 min", formatCompactPlaytime(1L, formatMinutes))
+        assertEquals("2 min", formatCompactPlaytime(120_000L, formatMinutes))
+        assertEquals("59 min", formatCompactPlaytime(3_599_999L, formatMinutes))
+        assertEquals("1h", formatCompactPlaytime(3_600_000L, formatMinutes))
+    }
+
+    @Test
     fun hoursUseAtMostOneDecimalWithoutTrailingZero() {
         assertEquals("0h", formatPlaytimeHours(0L))
         assertEquals("0h", formatPlaytimeHours(-1L))

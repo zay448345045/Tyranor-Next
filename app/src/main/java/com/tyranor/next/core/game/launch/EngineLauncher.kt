@@ -615,16 +615,14 @@ object EngineLauncher {
             return LaunchResult.Failure.EngineLibraryPackFailed(packId)
         }
         return try {
-            val playtimeSession = if (GamePlaytimeRepository.supports(game.engine) && game.uri.isNotBlank()) {
-                java.util.UUID.randomUUID().toString() to GamePlaytimeRepository.nextSessionStartedAt(context)
-            } else {
-                null
-            }
             val intent = buildIntent(context, game.engine, path, game, patchChoice, krSafMirror, settings).apply {
                 putExtra(LaunchContract.ROOT_URI, game.uri)
-                playtimeSession?.let { (sessionId, startedAt) ->
-                    putExtra(LaunchContract.PLAYTIME_SESSION_ID, sessionId)
-                    putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, startedAt)
+                if (GamePlaytimeRepository.supports(game.engine) && game.uri.isNotBlank()) {
+                    val wallStartedAt = System.currentTimeMillis()
+                    val sessionOrder = GamePlaytimeRepository.nextSessionOrder(context, wallStartedAt)
+                    putExtra(LaunchContract.PLAYTIME_SESSION_ID, java.util.UUID.randomUUID().toString())
+                    putExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, sessionOrder)
+                    putExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT, wallStartedAt)
                 }
             }
             // Intent 组装后、真正拉起引擎前最后一次确认，取消后不 startActivity
