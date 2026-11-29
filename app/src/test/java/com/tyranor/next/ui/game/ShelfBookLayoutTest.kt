@@ -18,6 +18,8 @@ import com.tyranor.next.theme.bookTypography
 import com.tyranor.next.theme.shelfBookDeleteStyle
 import com.tyranor.next.theme.shelfBookLaunchStyle
 import com.tyranor.next.theme.shelfBookPaperSurface
+import com.tyranor.next.ui.common.AppDialogSpec
+import androidx.compose.foundation.layout.Arrangement
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -161,6 +163,42 @@ class ShelfBookLayoutTest {
         assertTrue(pages.leaves.isEmpty())
         assertEquals(0, closed)
         pages.dismissOrClose { closed++ }
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun closeBookClosesDirectlyAcrossLeavesUnlessBlocked() = runTest {
+        val pages = ShelfBookPages(this, enhanced = true) { false }
+        val parent = ShelfBookLeaf(null)
+        val child = ShelfBookLeaf(null)
+        pages.push(parent)
+        pages.push(child)
+
+        var closed = 0
+        pages.closeBook { closed++ }
+        assertEquals(1, closed)
+
+        // 顶层存在未保存等返回拦截时先交给该页处理，不直接合书
+        var intercepted = 0
+        child.onBack = { intercepted++ }
+        pages.closeBook { closed++ }
+        assertEquals(1, intercepted)
+        assertEquals(1, closed)
+        child.onBack = null
+
+        // 任意页禁止关闭（如正在保存 / 删除）时拒绝合书
+        parent.spec = AppDialogSpec(
+            onDismissRequest = {},
+            title = {},
+            text = {},
+            confirmButton = {},
+            dismissButton = null,
+            buttonArrangement = Arrangement.End,
+            textScrollEnabled = false,
+            dismissEnabled = false,
+            showButtonRow = false,
+        )
+        pages.closeBook { closed++ }
         assertEquals(1, closed)
     }
 

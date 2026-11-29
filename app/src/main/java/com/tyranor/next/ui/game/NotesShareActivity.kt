@@ -8,8 +8,11 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 import com.tyranor.next.ui.common.motion.ExpandVisibility
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberUpdatedState
@@ -26,14 +29,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -74,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -103,13 +112,19 @@ import com.tyranor.next.theme.CoverBadgeText
 import com.tyranor.next.theme.MiuixSettingsTheme
 import com.tyranor.next.theme.PageTextColor
 import com.tyranor.next.theme.SecondaryTextColor
+import com.tyranor.next.ui.common.AppAlertDialog
+import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSecondaryTopBar
+import com.tyranor.next.ui.common.ArrowPreference
+import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.OverlayDropdownPreference
 import com.tyranor.next.ui.common.SwitchPreference
+import com.tyranor.next.ui.common.TopBarIcon
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.motion.SlideSwap
 import com.tyranor.next.ui.common.motion.BlurVisibility
@@ -145,6 +160,7 @@ import com.tyranor.next.ui.common.SlidingTabRow
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 分享：一个单独的二级页面（不在书里）。顶上两栏——「书笺」把书笺做成图片，「游玩数据」把这部游戏的游玩时长做成图片
@@ -205,6 +221,12 @@ internal fun initialNotesShareOptions(saved: NotesCardOptions): NotesCardOptions
 
 internal fun initialPlayShareOptions(saved: PlayCardOptions): PlayCardOptions =
     saved.copy(template = PlayCardTemplate.entries.first())
+
+/** 平板/横屏双栏判定：宽度达到平板分栏阈值，或宽屏横屏时左右分栏（左实时预览、右模板与同页选项）。 */
+internal fun isShareTwoPane(maxWidthDp: Float, maxHeightDp: Float): Boolean =
+    maxWidthDp >= 720f || (maxWidthDp >= 640f && maxWidthDp > maxHeightDp)
+
+private enum class ShareTextField { Signature, Seal }
 
 /** 「复制全文」：放进剪贴板。Android 13 起系统自己会提示已复制，就不再叠一条。 */
 internal fun copyNotesText(context: Context, text: String) {
@@ -333,7 +355,7 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                 preview = withContext(Dispatchers.Default) {
                     val built = createNotesCard(a, c, request.strings, request.options, locale)
                     val index = request.page.coerceIn(0, built.pageCount - 1)
-                    val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.75f)
+                    val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.9f)
                     NotesPreviewFrame(built, index, built.render(index, scale))
                 }
             }
@@ -351,7 +373,7 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                 if (request.widthPx <= 0f) return@collect
                 playPreview = withContext(Dispatchers.Default) {
                     val built = createPlayCard(a, request.content, request.strings, request.playStrings, request.play, data, request.shared, request.month, locale)
-                    val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.75f)
+                    val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.9f)
                     NotesPreviewFrame(built, 0, built.render(0, scale))
                 }
             }
@@ -437,6 +459,28 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
         viewerSession = SharePreviewSession(preview.card, preview.index, preview.image, sample, onPage)
     }
 
+    // 默认简洁模式（只呈现预览、模板条与自定义入口）；需要调配色/显示项/署名时同页展开，实时可见预览变化。
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var editingField by remember { mutableStateOf<ShareTextField?>(null) }
+    var editDraft by remember { mutableStateOf("") }
+
+    fun openTextEdit(field: ShareTextField) {
+        focus.clearFocus(force = true)
+        editDraft = when (field) {
+            ShareTextField.Signature -> options.signature
+            ShareTextField.Seal -> options.sealText
+        }
+        editingField = field
+    }
+
+    fun commitTextEdit(field: ShareTextField) {
+        options = when (field) {
+            ShareTextField.Signature -> options.copy(signature = editDraft.take(NotesCardOptions.MAX_SIGNATURE))
+            ShareTextField.Seal -> options.copy(sealText = editDraft.filterNot(Char::isWhitespace).take(NotesCardOptions.MAX_SEAL))
+        }
+        editingField = null
+    }
+
     MiuixSettingsTheme {
         ProvideEntrance {
             MiuixScaffold(
@@ -450,24 +494,48 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                         title = stringResource(R.string.game_book_share_title),
                         background = Color.Transparent,
                         contentColor = PageTextColor,
+                        trailing = {
+                            TopBarIcon(
+                                painter = painterResource(R.drawable.ic_graphics_parameters),
+                                contentDescription = stringResource(R.string.game_book_share_advanced_title),
+                                stateDescription = stringResource(
+                                    if (showAdvanced) R.string.game_book_share_advanced_collapse else R.string.game_book_share_advanced_expand,
+                                ),
+                                tint = if (showAdvanced) MiuixTheme.colorScheme.primary else PageTextColor.copy(alpha = 0.72f),
+                                onClick = { showAdvanced = !showAdvanced },
+                            )
+                        },
                     )
                 },
             ) { inner ->
-                Column(Modifier.fillMaxSize().padding(top = inner.calculateTopPadding())) {
+                Column(
+                    Modifier.fillMaxSize().padding(top = inner.calculateTopPadding()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     SlidingTabRow(
                         tabs = listOf(stringResource(R.string.game_book_tab_notes), stringResource(R.string.game_book_share_tab_play)),
                         selectedIndex = tab,
                         onTabSelected = { tab = it },
-                        modifier = Modifier.padding(horizontal = 16.dp).staggeredEntrance(0),
+                        modifier = Modifier
+                            .widthIn(max = SHARE_TAB_MAX_WIDTH)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .staggeredEntrance(0),
                     )
-                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                        val wide = maxWidth >= 640.dp && maxWidth > maxHeight
+                    BoxWithConstraints(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                    ) {
+                        val twoPane = isShareTwoPane(maxWidth.value, maxHeight.value)
+                        val tabletSize = twoPane || maxWidth >= 600.dp
                         val previewHeight = maxHeight * PREVIEW_SHARE
                         val header = rememberCollapsingHeaderState(
                             expandedHeight = previewHeight,
                             collapsedHeight = maxOf(160.dp, previewHeight * COLLAPSED_PREVIEW_SHARE),
                         )
-                        val collapsingHeader = header.takeUnless { wide }
+                        val collapsingHeader = header.takeUnless { twoPane }
                         // 两个标签各自的选项列表滚动位置放在页面层：点开折叠的预览时把当前标签的列表一起滚回顶部，
                         // 否则模板条的上半截会被展开的预览盖住、像被切掉一截
                         val controlScrolls = listOf(rememberScrollState(), rememberScrollState())
@@ -475,11 +543,28 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                             collapsingHeader?.expand()
                             scope.launch { controlScrolls[tab].animateScrollTo(0) }
                         }
-                        val previewHorizontalPadding = 16.dp
-                        val previewVerticalPadding = if (wide) 16.dp else 8.dp
+                        // 竖屏下展开高级选项时同步轻收预览（保留实时缩略预览在顶部），收起时恢复大预览并回顶。
+                        LaunchedEffect(collapsingHeader) {
+                            snapshotFlow { showAdvanced }
+                                .drop(1)
+                                .collect { expanded ->
+                                    if (expanded) {
+                                        collapsingHeader?.collapse()
+                                    } else {
+                                        collapsingHeader?.expand()
+                                        controlScrolls.forEachIndexed { index, scroll ->
+                                            if (index == tab) scroll.animateScrollTo(0) else scroll.scrollTo(0)
+                                        }
+                                    }
+                                }
+                        }
+                        val previewHorizontalPadding = if (twoPane) 20.dp else 16.dp
+                        val previewVerticalPadding = if (twoPane) 16.dp else 8.dp
+                        val previewWeight = if (maxWidth >= 840.dp) 0.48f else 0.5f
+                        val controlsWeight = 1f - previewWeight
                         // 按展开尺寸渲染。折叠只修改 Image 的布局约束，继续使用已经画好的图。
-                        val paneWidth = if (wide) maxWidth / 2 else maxWidth
-                        val paneHeight = if (wide) maxHeight else previewHeight
+                        val paneWidth = if (twoPane) maxWidth * previewWeight else maxWidth
+                        val paneHeight = if (twoPane) maxHeight else previewHeight
                         val renderWidth = minOf(
                             paneWidth - previewHorizontalPadding * 2,
                             (paneHeight - previewVerticalPadding * 2) * 0.62f,
@@ -526,51 +611,113 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                             }
                         }
                         val controls: @Composable (Modifier) -> Unit = { modifier ->
-                            SlideSwap(
-                                tab,
-                                direction = { from, to -> to.compareTo(from) },
+                            Box(
                                 modifier = modifier.collapsingHeaderScroll(collapsingHeader),
-                                label = "ShareControls",
-                            ) { shown ->
-                                Column(Modifier.fillMaxSize()) {
-                                    Column(Modifier.weight(1f).verticalScroll(controlScrolls[shown]).padding(horizontal = 12.dp)) {
-                                        if (shown == 0) {
-                                            TemplateStrip(NotesCardTemplate.entries, options.template, notesThumbs, ::templateLabel) {
-                                                page = 0
-                                                options = options.copy(template = it)
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                SlideSwap(
+                                    tab,
+                                    direction = { from, to -> to.compareTo(from) },
+                                    modifier = Modifier
+                                        .widthIn(max = SHARE_CONTROLS_MAX_WIDTH)
+                                        .fillMaxSize(),
+                                    label = "ShareControls",
+                                ) { shown ->
+                                    Column(Modifier.fillMaxSize()) {
+                                        Column(
+                                            Modifier
+                                                .weight(1f)
+                                                .verticalScroll(controlScrolls[shown])
+                                                .padding(horizontal = if (twoPane) 16.dp else 12.dp),
+                                        ) {
+                                            val thumbWidth = if (tabletSize) 96.dp else 86.dp
+                                            if (shown == 0) {
+                                                TemplateStrip(
+                                                    NotesCardTemplate.entries,
+                                                    options.template,
+                                                    notesThumbs,
+                                                    ::templateLabel,
+                                                    itemWidth = thumbWidth,
+                                                ) {
+                                                    page = 0
+                                                    options = options.copy(template = it)
+                                                    if (it == NotesCardTemplate.Custom && !showAdvanced) showAdvanced = true
+                                                }
+                                            } else {
+                                                TemplateStrip(
+                                                    PlayCardTemplate.entries,
+                                                    play.template,
+                                                    playThumbs,
+                                                    ::playTemplateLabel,
+                                                    itemWidth = thumbWidth,
+                                                ) {
+                                                    play = play.copy(template = it)
+                                                }
                                             }
                                             Spacer(Modifier.height(12.dp))
-                                            OptionCards(options, strings.defaultSeal) { options = it }
-                                        } else {
-                                            TemplateStrip(PlayCardTemplate.entries, play.template, playThumbs, ::playTemplateLabel) {
-                                                play = play.copy(template = it)
+                                            AdvancedEntryCard(
+                                                expanded = showAdvanced,
+                                                summary = stringResource(
+                                                    when {
+                                                        showAdvanced -> R.string.game_book_share_advanced_expanded_summary
+                                                        shown == 0 -> R.string.game_book_share_advanced_notes_summary
+                                                        else -> R.string.game_book_share_advanced_play_summary
+                                                    },
+                                                ),
+                                                showMonthPicker = shown == 1 && play.template == PlayCardTemplate.Calendar && playedMonths.isNotEmpty(),
+                                                months = playedMonths,
+                                                month = month,
+                                                onMonth = { pickedMonth = it },
+                                                onToggle = { showAdvanced = !showAdvanced },
+                                            )
+                                            ExpandVisibility(visible = showAdvanced, label = "ShareAdvancedOptions") {
+                                                Column(
+                                                    Modifier.padding(top = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                ) {
+                                                    if (shown == 0) {
+                                                        OptionCards(
+                                                            options = options,
+                                                            defaultSeal = strings.defaultSeal,
+                                                            onEditText = ::openTextEdit,
+                                                        ) { options = it }
+                                                    } else {
+                                                        PlayOptionCards(play) { play = it }
+                                                        SignCard(
+                                                            options = options,
+                                                            defaultSeal = playStrings.defaultSeal,
+                                                            showWritten = false,
+                                                            onEditText = ::openTextEdit,
+                                                        ) { options = it }
+                                                    }
+                                                }
                                             }
-                                            Spacer(Modifier.height(12.dp))
-                                            PlayOptionCards(play, playedMonths, month, onMonth = { pickedMonth = it }) { play = it }
-                                            Spacer(Modifier.height(12.dp))
-                                            SignCard(options, playStrings.defaultSeal, showWritten = false, entrance = 4) { options = it }
+                                            Spacer(Modifier.height(16.dp))
                                         }
-                                        Spacer(Modifier.height(16.dp))
+                                        val card = (if (shown == 0) preview else playPreview)?.card
+                                        val isSample = if (shown == 0) notesIsSample else playIsSample
+                                        val brand = if (shown == 0) strings.brand else playStrings.brand
+                                        val fileName = "${brand}_${content.title}"
+                                        ActionBar(
+                                            enabled = card != null && !isSample && !busy,
+                                            busy = busy,
+                                            onCopy = if (shown == 0) ({ copyNotesText(context, text) }) else null,
+                                            canCopy = text.isNotBlank(),
+                                            onShare = { if (!isSample) card?.let { share(it, fileName) } },
+                                            onSave = { if (!isSample) card?.let { save(it, fileName) } },
+                                        )
                                     }
-                                    val card = (if (shown == 0) preview else playPreview)?.card
-                                    val isSample = if (shown == 0) notesIsSample else playIsSample
-                                    val brand = if (shown == 0) strings.brand else playStrings.brand
-                                    val fileName = "${brand}_${content.title}"
-                                    ActionBar(
-                                        enabled = card != null && !isSample && !busy,
-                                        busy = busy,
-                                        onCopy = if (shown == 0) ({ copyNotesText(context, text) }) else null,
-                                        canCopy = text.isNotBlank(),
-                                        onShare = { if (!isSample) card?.let { share(it, fileName) } },
-                                        onSave = { if (!isSample) card?.let { save(it, fileName) } },
-                                    )
                                 }
                             }
                         }
-                        if (wide) {
-                            Row(Modifier.fillMaxSize()) {
-                                previewPane(Modifier.weight(1f).fillMaxHeight())
-                                controls(Modifier.weight(1f).fillMaxHeight())
+                        if (twoPane) {
+                            Row(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = if (maxWidth >= 840.dp) 12.dp else 4.dp),
+                            ) {
+                                previewPane(Modifier.weight(previewWeight).fillMaxHeight())
+                                controls(Modifier.weight(controlsWeight).fillMaxHeight())
                             }
                         } else {
                             Column(Modifier.fillMaxSize()) {
@@ -581,6 +728,17 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                     }
                 }
             }
+        }
+        editingField?.let { field ->
+            val defaultSeal = if (tab == 0) strings.defaultSeal else playStrings.defaultSeal
+            ShareTextEditDialog(
+                field = field,
+                draft = editDraft,
+                defaultSeal = defaultSeal,
+                onDraftChange = { editDraft = it },
+                onConfirm = { commitTextEdit(field) },
+                onDismiss = { editingField = null },
+            )
         }
         val lastSession = rememberLastNonNull(cropSession)
         BlurVisibility(
@@ -919,6 +1077,7 @@ private fun <T : Enum<T>> TemplateStrip(
     selected: T,
     thumbs: List<State<ImageBitmap?>>,
     labelOf: (T) -> Int,
+    itemWidth: Dp = 86.dp,
     onPick: (T) -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
@@ -933,7 +1092,7 @@ private fun <T : Enum<T>> TemplateStrip(
             val isSelected = selected == template
             Column(
                 Modifier
-                    .width(86.dp)
+                    .width(itemWidth)
                     .pressSquish(enabled = !isSelected)
                     .clickable(interactionSource = null, indication = null, role = Role.RadioButton) { if (!isSelected) onPick(template) },
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -992,12 +1151,57 @@ private fun templateLabel(template: NotesCardTemplate): Int = when (template) {
 
 // ---- 选项 ----
 
+/** 默认首屏可见的高级自定义入口卡片；选中月历模板时同步露出月份选择，常用操作一步到位。 */
 @Composable
-private fun OptionCards(options: NotesCardOptions, defaultSeal: String, update: (NotesCardOptions) -> Unit) {
+private fun AdvancedEntryCard(
+    expanded: Boolean,
+    summary: String,
+    showMonthPicker: Boolean,
+    months: List<YearMonth>,
+    month: YearMonth,
+    onMonth: (YearMonth) -> Unit,
+    onToggle: () -> Unit,
+) {
+    MiuixCard(
+        modifier = Modifier.fillMaxWidth().glassBorder().pressSquishGroup().staggeredEntrance(2),
+        cornerRadius = AppComponentCornerRadius,
+    ) {
+        Column(Modifier.padding(vertical = 4.dp)) {
+            ExpandVisibility(visible = showMonthPicker, label = "SharePrimaryMonth") {
+                val labels = months.map { stringResource(R.string.game_book_play_month_label, it.year, it.monthValue) }
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.game_book_play_month),
+                    items = labels,
+                    selectedIndex = months.indexOf(month).coerceAtLeast(0),
+                    onSelectedIndexChange = { i -> months.getOrNull(i)?.let(onMonth) },
+                )
+            }
+            AppNavItem(
+                title = stringResource(R.string.game_book_share_advanced_title),
+                summary = summary,
+                trailingText = stringResource(
+                    if (expanded) R.string.game_book_share_advanced_collapse else R.string.game_book_share_advanced_expand,
+                ),
+                leadingIcon = R.drawable.ic_graphics_parameters,
+                leadingIconTint = MiuixTheme.colorScheme.primary,
+                drawSurface = false,
+                onClick = onToggle,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OptionCards(
+    options: NotesCardOptions,
+    defaultSeal: String,
+    onEditText: (ShareTextField) -> Unit,
+    update: (NotesCardOptions) -> Unit,
+) {
     val cardModifier = Modifier.fillMaxWidth().glassBorder()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle(stringResource(R.string.game_book_notes_section_style), Modifier.staggeredEntrance(2))
-        MiuixCard(modifier = cardModifier.pressSquishGroup().staggeredEntrance(2), cornerRadius = AppComponentCornerRadius) {
+        SectionTitle(stringResource(R.string.game_book_notes_section_style))
+        MiuixCard(modifier = cardModifier.pressSquishGroup(), cornerRadius = AppComponentCornerRadius) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 val style = options.style
                 if (style != null) {
@@ -1037,8 +1241,8 @@ private fun OptionCards(options: NotesCardOptions, defaultSeal: String, update: 
                 ) { v -> update(options.copy(textSize = v)) }
             }
         }
-        SectionTitle(stringResource(R.string.game_book_notes_section_content), Modifier.staggeredEntrance(3))
-        MiuixCard(modifier = cardModifier.pressSquishGroup().staggeredEntrance(3), cornerRadius = AppComponentCornerRadius) {
+        SectionTitle(stringResource(R.string.game_book_notes_section_content))
+        MiuixCard(modifier = cardModifier.pressSquishGroup(), cornerRadius = AppComponentCornerRadius) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 Toggle(R.string.game_book_notes_show_cover, options.cover) { update(options.copy(cover = it)) }
                 Toggle(R.string.game_book_notes_show_original, options.original) { update(options.copy(original = it)) }
@@ -1049,50 +1253,39 @@ private fun OptionCards(options: NotesCardOptions, defaultSeal: String, update: 
                 Toggle(R.string.game_book_notes_show_count, options.count) { update(options.copy(count = it)) }
             }
         }
-        SignCard(options, defaultSeal, showWritten = true, entrance = 4, update = update)
+        SignCard(options, defaultSeal, showWritten = true, onEditText = onEditText, update = update)
     }
 }
 
-/** 落款与署名（书笺与游玩数据共用）：署名、落款、写作日期（只有书笺有）、印章与印文、「由…创建」「分享自」。 */
+/** 落款与署名（书笺与游玩数据共用）：署名与印文默认以设置行呈现，点击打开统一输入弹窗。 */
 @Composable
-private fun SignCard(options: NotesCardOptions, defaultSeal: String, showWritten: Boolean, entrance: Int, update: (NotesCardOptions) -> Unit) {
+private fun SignCard(
+    options: NotesCardOptions,
+    defaultSeal: String,
+    showWritten: Boolean,
+    onEditText: (ShareTextField) -> Unit,
+    update: (NotesCardOptions) -> Unit,
+) {
     val cardModifier = Modifier.fillMaxWidth().glassBorder()
+    val hasName = options.signatureText.isNotEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle(stringResource(R.string.game_book_notes_section_sign), Modifier.staggeredEntrance(entrance))
-        MiuixCard(modifier = cardModifier.pressSquishGroup().staggeredEntrance(entrance), cornerRadius = AppComponentCornerRadius) {
-            Column(Modifier.padding(vertical = 8.dp)) {
-                val nameLabel = stringResource(R.string.game_book_notes_signature)
-                Text(nameLabel, style = MaterialTheme.typography.bodyMedium, color = SecondaryTextColor, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                AppSearchField(
-                    query = options.signature,
-                    onQueryChange = { update(options.copy(signature = it.take(NotesCardOptions.MAX_SIGNATURE))) },
-                    leadingIcon = painterResource(R.drawable.ic_sheet_rename),
-                    iconContentDescription = nameLabel,
-                    imeAction = ImeAction.Done,
-                    modifier = Modifier.padding(horizontal = 12.dp),
+        SectionTitle(stringResource(R.string.game_book_notes_section_sign))
+        MiuixCard(modifier = cardModifier.pressSquishGroup(), cornerRadius = AppComponentCornerRadius) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                ArrowPreference(
+                    title = stringResource(R.string.game_book_notes_signature),
+                    summary = if (!hasName) stringResource(R.string.game_book_notes_signature_hint) else null,
+                    value = options.signatureText.ifEmpty { stringResource(R.string.game_book_share_not_set) },
+                    onClick = { onEditText(ShareTextField.Signature) },
                 )
-                val hasName = options.signatureText.isNotEmpty()
-                if (!hasName) {
-                    Text(
-                        stringResource(R.string.game_book_notes_signature_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SecondaryTextColor,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                }
                 Toggle(R.string.game_book_notes_show_sign_off, options.signOff, enabled = hasName) { update(options.copy(signOff = it)) }
                 if (showWritten) Toggle(R.string.game_book_notes_show_written, options.written) { update(options.copy(written = it)) }
                 Toggle(R.string.game_book_notes_show_seal, options.seal) { update(options.copy(seal = it)) }
-                if (options.seal) {
-                    val sealLabel = stringResource(R.string.game_book_notes_seal_text, defaultSeal)
-                    Text(sealLabel, style = MaterialTheme.typography.bodyMedium, color = SecondaryTextColor, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                    AppSearchField(
-                        query = options.sealText,
-                        onQueryChange = { update(options.copy(sealText = it.filterNot(Char::isWhitespace).take(NotesCardOptions.MAX_SEAL))) },
-                        leadingIcon = painterResource(R.drawable.ic_sheet_rename),
-                        iconContentDescription = sealLabel,
-                        imeAction = ImeAction.Done,
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                ExpandVisibility(visible = options.seal, label = "ShareSealTextRow") {
+                    ArrowPreference(
+                        title = stringResource(R.string.game_book_notes_seal_title),
+                        value = options.sealText.ifBlank { defaultSeal },
+                        onClick = { onEditText(ShareTextField.Seal) },
                     )
                 }
                 Toggle(R.string.game_book_notes_show_creator, options.creator, enabled = hasName) { update(options.copy(creator = it)) }
@@ -1102,42 +1295,86 @@ private fun SignCard(options: NotesCardOptions, defaultSeal: String, showWritten
     }
 }
 
+/** 署名与印文共用的统一单行输入弹窗，遵循全 App `AppAlertDialog` + `AppSearchField` 规范。 */
+@Composable
+private fun ShareTextEditDialog(
+    field: ShareTextField,
+    draft: String,
+    defaultSeal: String,
+    onDraftChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isSignature = field == ShareTextField.Signature
+    val maxLength = if (isSignature) NotesCardOptions.MAX_SIGNATURE else NotesCardOptions.MAX_SEAL
+    val title = stringResource(if (isSignature) R.string.game_book_notes_signature else R.string.game_book_notes_seal_title)
+    val hint = if (isSignature) {
+        stringResource(R.string.game_book_notes_signature_dialog_hint)
+    } else {
+        stringResource(R.string.game_book_notes_seal_hint, defaultSeal)
+    }
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    hint,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CompositionLocalProvider(LocalIndication provides NoIndication) {
+                    AppSearchField(
+                        query = draft,
+                        onQueryChange = { raw ->
+                            onDraftChange(
+                                if (isSignature) raw.take(maxLength) else raw.filterNot(Char::isWhitespace).take(maxLength),
+                            )
+                        },
+                        onSearch = onConfirm,
+                        leadingIcon = painterResource(R.drawable.ic_sheet_rename),
+                        iconContentDescription = title,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        imeAction = ImeAction.Done,
+                    )
+                }
+                Text(
+                    "${draft.length} / $maxLength",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = { DialogTextButton(stringResource(R.string.common_confirm), onClick = onConfirm) },
+        dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
+    )
+}
 
 /**
- * 游玩数据的选项：版式（点缀色；月历还能选哪个月）、印在图上的东西（封面 / 原名 / 引擎，各模板自己的几块图表与详细数据）。
- * 换模板时只属于某套模板的几行展开 / 收起。
+ * 游玩数据的高级选项：版式（点缀色）与印在图上的东西（封面 / 原名 / 引擎，各模板自己的几块图表与详细数据）。
+ * 月历的月份选择已上提至默认卡片；换模板时只属于某套模板的几行展开 / 收起。
  */
 @Composable
 private fun PlayOptionCards(
     play: PlayCardOptions,
-    months: List<YearMonth>,
-    month: YearMonth,
-    onMonth: (YearMonth) -> Unit,
     update: (PlayCardOptions) -> Unit,
 ) {
     val cardModifier = Modifier.fillMaxWidth().glassBorder()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle(stringResource(R.string.game_book_notes_section_style), Modifier.staggeredEntrance(2))
-        MiuixCard(modifier = cardModifier.pressSquishGroup().staggeredEntrance(2), cornerRadius = AppComponentCornerRadius) {
+        SectionTitle(stringResource(R.string.game_book_notes_section_style))
+        MiuixCard(modifier = cardModifier.pressSquishGroup(), cornerRadius = AppComponentCornerRadius) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 val accents = listOf<NotesCardAccent?>(null) + NotesCardAccent.entries
                 Dropdown(
                     stringResource(R.string.game_book_notes_style_accent),
                     accents, play.accent, ::accentLabel,
                 ) { v -> update(play.copy(accent = v)) }
-                ExpandVisibility(play.template == PlayCardTemplate.Calendar && months.isNotEmpty()) {
-                    val labels = months.map { stringResource(R.string.game_book_play_month_label, it.year, it.monthValue) }
-                    OverlayDropdownPreference(
-                        title = stringResource(R.string.game_book_play_month),
-                        items = labels,
-                        selectedIndex = months.indexOf(month).coerceAtLeast(0),
-                        onSelectedIndexChange = { i -> months.getOrNull(i)?.let(onMonth) },
-                    )
-                }
             }
         }
-        SectionTitle(stringResource(R.string.game_book_notes_section_content), Modifier.staggeredEntrance(3))
-        MiuixCard(modifier = cardModifier.pressSquishGroup().staggeredEntrance(3), cornerRadius = AppComponentCornerRadius) {
+        SectionTitle(stringResource(R.string.game_book_notes_section_content))
+        MiuixCard(modifier = cardModifier.pressSquishGroup(), cornerRadius = AppComponentCornerRadius) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 Toggle(R.string.game_book_notes_show_cover, play.cover) { update(play.copy(cover = it)) }
                 Toggle(R.string.game_book_notes_show_original, play.original) { update(play.copy(original = it)) }
@@ -1259,3 +1496,5 @@ private const val THUMB_SCALE = 0.2f
 private const val THUMB_ASPECT = 0.62f
 private const val PREVIEW_SHARE = 0.46f
 private const val COLLAPSED_PREVIEW_SHARE = 0.4f
+private val SHARE_TAB_MAX_WIDTH = 440.dp
+private val SHARE_CONTROLS_MAX_WIDTH = 560.dp

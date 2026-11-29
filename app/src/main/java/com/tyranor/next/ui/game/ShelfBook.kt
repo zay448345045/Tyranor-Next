@@ -44,7 +44,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.AbsoluteCutCornerShape
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
@@ -57,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -69,6 +69,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -129,6 +130,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -580,10 +582,10 @@ private fun ShelfBookScene(
                         }
                     }
                 }
-                // 点书外的空白与返回键一致：先翻回最上面一页，才合整本书。
+                // 点书外的空白直接合上收起整本书（禁止关闭或未保存拦截除外）。
                 .pointerInput(motion, pages) {
                     detectTapGestures {
-                        pages.dismissOrClose { motion.close() }
+                        pages.closeBook { motion.close() }
                     }
                 }
                 // 书上任何地方往右拖：翻到了后面的页时那一页跟着手指翻回来，在目录页时封面跟着手指合回来
@@ -794,14 +796,16 @@ private fun ShelfBookBody(
         Modifier
             .fillMaxSize()
             .shelfBookFace(motion, morph)
-            .drawBehind {
-                val f = motion.flight.value.coerceIn(0f, 1f)
-                if (f > 0.05f) {
-                    val outline = boardShape.createOutline(size, layoutDirection, this)
-                    val dx = 2.dp.toPx() * f
-                    val dy = 3.5.dp.toPx() * f
-                    withTransform({ translate(left = dx, top = dy) }) {
-                        drawOutline(outline, ShelfBookShade.copy(alpha = 0.24f * f))
+            .drawWithCache {
+                val outline = boardShape.createOutline(size, layoutDirection, this)
+                val dx = 2.dp.toPx()
+                val dy = 3.5.dp.toPx()
+                onDrawBehind {
+                    val f = motion.flight.value.coerceIn(0f, 1f)
+                    if (f > 0.05f) {
+                        withTransform({ translate(left = dx * f, top = dy * f) }) {
+                            drawOutline(outline, ShelfBookShade.copy(alpha = 0.24f * f))
+                        }
                     }
                 }
             }
@@ -917,22 +921,34 @@ private fun ShelfBookPageBlock(
                 .fillMaxSize()
                 .padding(end = BOOK_STACK_RIGHT, bottom = BOOK_STACK_BOTTOM),
         ) {
-            // 被调用方直接撤掉、正被翻回来的那一页盖住的页：只剩它最后的样子
-            pages.ghost?.let { ghost -> Box(Modifier.fillMaxSize().shelfBookMorphCradle(morph).shelfBookGhost(ghost)) }
+            val spreadVerso: (@Composable BoxScope.() -> Unit)? = if (morph.currentMode == ShelfBookLayoutMode.Spread) {
+                {
+                    Box(Modifier.fillMaxSize().shelfBookFitPaper(paperSize, gutterAtRight = true)) {
+                        ShelfBookSpreadVerso(game = game, stage = stage, stats = stats, tint = tint, metrics = metrics)
+                    }
+                }
+            } else {
+                null
+            }
+            // 被调用方直接撤掉、正被翻回来的那一页盖住的页：只剩它最后的样子（永远垫在最底层）
+            pages.ghost?.let { ghost -> Box(Modifier.fillMaxSize().zIndex(-1000f).shelfBookMorphCradle(morph).shelfBookGhost(ghost)) }
             val leaves = pages.leaves
             for (index in leaves.indices.reversed()) {
                 val leaf = leaves[index]
                 val level = index + 1
                 key(leaf) {
                     ShelfBookSheet(
+                        level = level.toFloat(),
                         shape = pageShape,
                         turn = { minOf(leaf.turn.value, motion.cover.value) },
                         under = { minOf(pages.coverOf(leaf), motion.cover.value) },
+                        backReveal = { pages.backRevealOf(leaf) },
                         blocked = { pages.leaves.lastOrNull() !== leaf || leaf.leaving },
                         morph = morph,
                         modifier = Modifier.shelfBookLeafSnapshot(leaf),
                         turnedClipWidth = turnedClipWidth,
                         turnedCorner = turnedCorner,
+                        backContent = spreadVerso,
                     ) {
                         ShelfBookLeafPage(leaf, level, pages, activeLeafTab, metrics, paperSize)
                     }
@@ -941,6 +957,7 @@ private fun ShelfBookPageBlock(
                 pages.departure?.takeIf { it.above === leaf }?.let { departure ->
                     key(departure) {
                         ShelfBookSheet(
+                            level = level - 0.5f,
                             shape = pageShape,
                             turn = { minOf(departure.leaf.turn.value, motion.cover.value) },
                             under = { motion.cover.value },
@@ -948,6 +965,7 @@ private fun ShelfBookPageBlock(
                             morph = morph,
                             turnedClipWidth = turnedClipWidth,
                             turnedCorner = turnedCorner,
+                            backContent = spreadVerso,
                         ) {
                             Box(Modifier.fillMaxSize().shelfBookGhost(departure.leaf))
                         }
@@ -955,22 +973,16 @@ private fun ShelfBookPageBlock(
                 }
             }
             ShelfBookSheet(
+                level = 0f,
                 shape = pageShape,
                 turn = { minOf(pages.toc.value, motion.cover.value) },
                 under = { motion.cover.value },
+                backReveal = { pages.backRevealOf(null) },
                 blocked = { pages.turned },
                 morph = morph,
                 turnedClipWidth = turnedClipWidth,
                 turnedCorner = turnedCorner,
-                backContent = if (morph.currentMode == ShelfBookLayoutMode.Spread) {
-                    {
-                        Box(Modifier.fillMaxSize().shelfBookFitPaper(paperSize, gutterAtRight = true)) {
-                            ShelfBookSpreadVerso(game = game, stage = stage, stats = stats, tint = tint, metrics = metrics)
-                        }
-                    }
-                } else {
-                    null
-                },
+                backContent = spreadVerso,
             ) {
                 ShelfBookPage(
                     game = game,
@@ -1011,21 +1023,28 @@ private fun ShelfBookPageBlock(
  */
 @Composable
 private fun ShelfBookSheet(
+    level: Float,
     shape: AbsoluteCutCornerShape,
     turn: () -> Float,
     under: () -> Float,
     blocked: () -> Boolean,
     morph: ShelfBookLayoutMorph,
     modifier: Modifier = Modifier,
+    backReveal: () -> Float = { 1f },
     turnedClipWidth: Dp? = null,
     turnedCorner: Dp = 0.dp,
     backContent: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val shade = ShelfBookShade
+    val latestTurn by rememberUpdatedState(turn)
+    val flipped by remember(morph) {
+        derivedStateOf { shelfBookRigidTurnDegrees(latestTurn(), morph.hingeAngle) < -90f }
+    }
     Box(
         Modifier
             .fillMaxSize()
+            .zIndex(shelfBookSheetZIndex(level, flipped))
             // 被上面那一页盖住时整页不画：玻璃外观的书页是半透明的，叠在下面的页会透出来。上面那一页快要合平（翻回的最后
             // 一小段）时这一页就跟着淡出，不在弹簧收尾的那一两百毫秒里从玻璃底下透出一层字
             .graphicsLayer { alpha = (under() / BOOK_UNDER_FADE).coerceIn(0f, 1f) }
@@ -1054,7 +1073,7 @@ private fun ShelfBookSheet(
         Box(
             Modifier
                 .fillMaxSize()
-                .shelfBookLeafSide(turn, morph, back = true)
+                .shelfBookLeafSide(turn, morph, back = true, backReveal = backReveal)
                 .then(backClipModifier),
         ) {
             ShelfBookPaper(
@@ -1559,9 +1578,6 @@ private fun ShelfBookCover(
     }
     val boardClipPath = remember { Path() }
     val flyleafClipPath = remember { Path() }
-    val dynamicBoardShape = remember(leftBoardWidth, pageWidth, chamfer, morph, motion, density, clippedBoard) {
-        GenericShape { sz, _ -> fillInsideBoardPath(sz, this) }
-    }
     val dynamicCut: () -> Dp = {
         if (clippedBoard) {
             val totalPx = with(density) { pageWidth.toPx() }.coerceAtLeast(1f)
@@ -1619,41 +1635,36 @@ private fun ShelfBookCover(
             }
         }
         // 封面内侧：随左侧宽连续裁剪，双页与半页在衬纸之上浮现对应宽度的实体左页纸面与书芯边
-        val insideBoardShape: Shape = if (clippedBoard) dynamicBoardShape else mirroredShape
         Box(
             Modifier
                 .fillMaxSize()
                 .shelfBookCoverSide(motion, inside = true, morph = morph)
                 .graphicsLayer { scaleX = -1f }
                 .then(
-                    if (!clippedBoard) Modifier else Modifier.drawBehind {
-                        val flatAlpha = ((motion.cover.value - 0.80f) / 0.20f).coerceIn(0f, 1f)
-                        if (flatAlpha > 0.01f) {
-                            val outline = dynamicBoardShape.createOutline(size, layoutDirection, this)
-                            val dx = -1.5.dp.toPx()
-                            val dy = 2.5.dp.toPx()
-                            withTransform({ translate(left = dx, top = dy) }) {
-                                drawOutline(outline, shade.copy(alpha = 0.28f * flatAlpha))
-                            }
-                        }
-                    },
-                )
-                .then(
                     if (!clippedBoard) {
                         Modifier.clip(mirroredShape)
                     } else {
                         Modifier.drawWithContent {
                             fillInsideBoardPath(size, boardClipPath)
+                            val flatAlpha = ((motion.cover.value - 0.80f) / 0.20f).coerceIn(0f, 1f)
+                            if (flatAlpha > 0.01f) {
+                                val dx = -1.5.dp.toPx()
+                                val dy = 2.5.dp.toPx()
+                                withTransform({ translate(left = dx, top = dy) }) {
+                                    drawPath(boardClipPath, shade.copy(alpha = 0.28f * flatAlpha))
+                                }
+                            }
                             clipPath(boardClipPath) { this@drawWithContent.drawContent() }
                         }
                     },
                 )
                 .background(board)
                 .shelfBookHardcoverBoard(
-                    shape = insideBoardShape,
+                    shape = mirroredShape,
                     cloth = cloth,
                     isLeftBoard = true,
                     cut = dynamicCut,
+                    outlinePath = if (clippedBoard) fillInsideBoardPath else null,
                     frameStartOffset = {
                         if (clippedBoard) {
                             (it.width - effectiveBoardWidthPx(it.width)).coerceAtLeast(0f)
@@ -1943,7 +1954,7 @@ private fun ShelfBookSpreadLeftPage(
                     tabMotion = tabMotion,
                     canInteract = { latestEnabled && motion.interact() },
                     tabWeight = { 1f },
-                    layoutWeight = 1f,
+                    layoutWeight = { 1f },
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
@@ -2043,9 +2054,9 @@ private fun Modifier.shelfBookPlateFrame(
     accent: Color,
     ink: Color,
     compact: Boolean = false,
-): Modifier = drawBehind {
+): Modifier = drawWithCache {
     val minDim = minOf(size.width, size.height)
-    if (minDim < 36.dp.toPx()) return@drawBehind
+    if (minDim < 36.dp.toPx()) return@drawWithCache onDrawBehind { }
     val outerCut = cut.toPx().coerceAtMost(minDim * 0.16f)
     fun chamferRectPath(inset: Float, c: Float): Path {
         val l = inset
@@ -2065,23 +2076,19 @@ private fun Modifier.shelfBookPlateFrame(
             close()
         }
     }
-    drawPath(
-        chamferRectPath(0f, outerCut),
-        color = ink.copy(alpha = if (compact) 0.13f else 0.15f),
-        style = Stroke(width = 0.65.dp.toPx()),
+    val outer = chamferRectPath(0f, outerCut)
+    val outerColor = ink.copy(alpha = if (compact) 0.13f else 0.15f)
+    val outerStroke = Stroke(width = 0.65.dp.toPx())
+    val innerGap = 3.5.dp.toPx()
+    val inner = if (compact) null else chamferRectPath(
+        innerGap,
+        (outerCut - innerGap * 0.42f).coerceAtLeast(1.5.dp.toPx()),
     )
-    if (!compact) {
-        val innerGap = 3.5.dp.toPx()
-        val innerCut = (outerCut - innerGap * 0.42f).coerceAtLeast(1.5.dp.toPx())
-        drawPath(
-            chamferRectPath(innerGap, innerCut),
-            color = ink.copy(alpha = 0.075f),
-            style = Stroke(width = 0.5.dp.toPx()),
-        )
-    }
+    val innerColor = ink.copy(alpha = 0.075f)
+    val innerStroke = Stroke(width = 0.5.dp.toPx())
     val arm = if (compact) 4.dp.toPx() else 7.dp.toPx()
     val tickColor = accent.copy(alpha = if (compact) 0.36f else 0.42f)
-    val tickStroke = 0.9.dp.toPx()
+    val tickStroke = Stroke(width = 0.9.dp.toPx(), cap = StrokeCap.Round)
     val w = size.width
     val h = size.height
     // 四角精巧斜切包角缀饰
@@ -2091,8 +2098,10 @@ private fun Modifier.shelfBookPlateFrame(
         Path().apply { moveTo(w, h - outerCut - arm); lineTo(w, h - outerCut); lineTo(w - outerCut, h); lineTo(w - outerCut - arm, h) },
         Path().apply { moveTo(outerCut + arm, h); lineTo(outerCut, h); lineTo(0f, h - outerCut); lineTo(0f, h - outerCut - arm) },
     )
-    for (p in cornerPaths) {
-        drawPath(p, tickColor, style = Stroke(width = tickStroke, cap = StrokeCap.Round))
+    onDrawBehind {
+        drawPath(outer, outerColor, style = outerStroke)
+        if (inner != null) drawPath(inner, innerColor, style = innerStroke)
+        for (path in cornerPaths) drawPath(path, tickColor, style = tickStroke)
     }
 }
 
@@ -2100,19 +2109,18 @@ private fun Modifier.shelfBookPlateFrame(
 @Composable
 private fun ShelfBookFadedDivider(modifier: Modifier = Modifier, alpha: Float = 0.20f) {
     val ink = TextColor
-    Canvas(modifier.fillMaxWidth().height(1.dp)) {
-        drawLine(
-            brush = Brush.horizontalGradient(
-                0f to Color.Transparent,
-                0.15f to ink.copy(alpha = alpha),
-                0.85f to ink.copy(alpha = alpha),
-                1f to Color.Transparent,
-            ),
-            start = Offset(0f, size.height / 2f),
-            end = Offset(size.width, size.height / 2f),
-            strokeWidth = 0.65.dp.toPx(),
+    Spacer(modifier.fillMaxWidth().height(1.dp).drawWithCache {
+        val color = ink.copy(alpha = alpha)
+        val brush = Brush.horizontalGradient(
+            0f to Color.Transparent,
+            0.15f to color,
+            0.85f to color,
+            1f to Color.Transparent,
         )
-    }
+        val y = size.height / 2f
+        val stroke = 0.65.dp.toPx()
+        onDrawBehind { drawLine(brush, Offset(0f, y), Offset(size.width, y), stroke) }
+    })
 }
 
 /** 书页内两端渐隐、中心镶菱的古典分割饰线。 */
@@ -2120,25 +2128,17 @@ private fun ShelfBookFadedDivider(modifier: Modifier = Modifier, alpha: Float = 
 internal fun ShelfBookOrnamentRule(width: Dp = 56.dp, modifier: Modifier = Modifier) {
     val line = TextColor.copy(alpha = 0.30f)
     val gem = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
-    Canvas(modifier.size(width, 7.dp)) {
+    Spacer(modifier.size(width, 7.dp).drawWithCache {
         val midY = size.height / 2f
         val midX = size.width / 2f
         val gap = 6.dp.toPx()
         val stroke = 0.75.dp.toPx()
-        if (midX > gap) {
-            drawLine(
-                brush = Brush.horizontalGradient(listOf(Color.Transparent, line), startX = 0f, endX = midX - gap),
-                start = Offset(0f, midY),
-                end = Offset(midX - gap, midY),
-                strokeWidth = stroke,
-            )
-            drawLine(
-                brush = Brush.horizontalGradient(listOf(line, Color.Transparent), startX = midX + gap, endX = size.width),
-                start = Offset(midX + gap, midY),
-                end = Offset(size.width, midY),
-                strokeWidth = stroke,
-            )
-        }
+        val left = if (midX > gap) {
+            Brush.horizontalGradient(listOf(Color.Transparent, line), startX = 0f, endX = midX - gap)
+        } else null
+        val right = if (midX > gap) {
+            Brush.horizontalGradient(listOf(line, Color.Transparent), startX = midX + gap, endX = size.width)
+        } else null
         val r = 2.6.dp.toPx()
         val diamond = Path().apply {
             moveTo(midX, midY - r)
@@ -2147,8 +2147,14 @@ internal fun ShelfBookOrnamentRule(width: Dp = 56.dp, modifier: Modifier = Modif
             lineTo(midX - r, midY)
             close()
         }
-        drawPath(diamond, gem)
-    }
+        onDrawBehind {
+            if (left != null && right != null) {
+                drawLine(left, Offset(0f, midY), Offset(midX - gap, midY), stroke)
+                drawLine(right, Offset(midX + gap, midY), Offset(size.width, midY), stroke)
+            }
+            drawPath(diamond, gem)
+        }
+    })
 }
 
 /** 封面原图的宽高比（只读文件头），按封面 URI 记住：同一张封面再翻开时版画一出现就是对的比例。 */
@@ -2210,49 +2216,48 @@ private fun ShelfBookFramedCover(
     }
     val shadow = ShelfBookShade.copy(alpha = 0.24f)
     val matPad = if (museumMat) 4.dp else 3.dp
+    val sheen = remember {
+        Brush.linearGradient(
+            0f to ShelfBookLight.copy(alpha = 0.12f),
+            0.38f to Color.Transparent,
+            1f to Color.Transparent,
+        )
+    }
     Box(
         modifier
             .size(plateWidth, height)
-            .drawBehind {
-                if (ambientTint != null) {
-                    val haloAlpha = if (darkPaper) 0.18f else 0.11f
-                    val radius = maxOf(size.width, size.height) * 0.92f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ambientTint.copy(alpha = haloAlpha), Color.Transparent),
-                            center = center,
-                            radius = radius,
-                        ),
-                        radius = radius,
+            .drawWithCache {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = maxOf(size.width, size.height) * 0.92f
+                val halo = ambientTint?.let {
+                    Brush.radialGradient(
+                        colors = listOf(it.copy(alpha = if (darkPaper) 0.18f else 0.11f), Color.Transparent),
                         center = center,
+                        radius = radius,
                     )
                 }
-                drawRoundRect(
-                    color = shadow,
-                    topLeft = Offset(2.dp.toPx(), 3.5.dp.toPx()),
-                    size = size,
-                    cornerRadius = CornerRadius(6.dp.toPx()),
-                )
+                val shadowOffset = Offset(2.dp.toPx(), 3.5.dp.toPx())
+                val corner = CornerRadius(6.dp.toPx())
+                onDrawBehind {
+                    if (halo != null) drawCircle(halo, radius = radius, center = center)
+                    drawRoundRect(shadow, topLeft = shadowOffset, size = size, cornerRadius = corner)
+                }
             }
             .clip(outerShape)
             .background(innerMat)
-            .drawWithContent {
-                drawContent()
-                drawRoundRect(
-                    color = border,
-                    size = size,
-                    cornerRadius = CornerRadius(6.dp.toPx()),
-                    style = Stroke(width = 0.85.dp.toPx()),
-                )
-                if (museumMat) {
-                    val inset = 1.8.dp.toPx()
-                    drawRoundRect(
-                        color = foilBorder,
-                        topLeft = Offset(inset, inset),
-                        size = Size((size.width - inset * 2).coerceAtLeast(0f), (size.height - inset * 2).coerceAtLeast(0f)),
-                        cornerRadius = CornerRadius(4.8.dp.toPx()),
-                        style = Stroke(width = 0.55.dp.toPx()),
-                    )
+            .drawWithCache {
+                val corner = CornerRadius(6.dp.toPx())
+                val stroke = Stroke(width = 0.85.dp.toPx())
+                val inset = 1.8.dp.toPx()
+                val foilSize = Size((size.width - inset * 2).coerceAtLeast(0f), (size.height - inset * 2).coerceAtLeast(0f))
+                val foilCorner = CornerRadius(4.8.dp.toPx())
+                val foilStroke = Stroke(width = 0.55.dp.toPx())
+                onDrawWithContent {
+                    drawContent()
+                    drawRoundRect(border, size = size, cornerRadius = corner, style = stroke)
+                    if (museumMat) {
+                        drawRoundRect(foilBorder, topLeft = Offset(inset, inset), size = foilSize, cornerRadius = foilCorner, style = foilStroke)
+                    }
                 }
             }
             .padding(matPad)
@@ -2269,17 +2274,7 @@ private fun ShelfBookFramedCover(
                 filterQuality = FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize(),
             )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            0f to ShelfBookLight.copy(alpha = 0.12f),
-                            0.38f to Color.Transparent,
-                            1f to Color.Transparent,
-                        ),
-                    ),
-            )
+            Box(Modifier.fillMaxSize().background(sheen))
         } else {
             val initial = cleanTitle.firstOrNull()?.toString() ?: "T"
             Column(
@@ -2528,7 +2523,9 @@ private fun ShelfBookPage(
                 tabMotion = tabMotion,
                 canInteract = canSwitch,
                 tabWeight = { morph.horizontalTabWeight },
-                layoutWeight = paperMode?.let { if (it == ShelfBookLayoutMode.Spread) 0f else 1f } ?: morph.horizontalTabWeight,
+                layoutWeight = {
+                    paperMode?.let { if (it == ShelfBookLayoutMode.Spread) 0f else 1f } ?: morph.horizontalTabWeight
+                },
                 modifier = Modifier.padding(top = 8.dp).shelfBookInk(motion, 2),
             )
             val fillMod = if (isCompact) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
@@ -2585,7 +2582,7 @@ private fun ShelfBookRightHeaderSlot(
     tabMotion: ShelfBookTabMotion,
     canInteract: () -> Boolean,
     tabWeight: () -> Float,
-    layoutWeight: Float,
+    layoutWeight: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val tabSurface = ShelfBookTabSurface
@@ -2605,119 +2602,132 @@ private fun ShelfBookRightHeaderSlot(
     val padPx = with(density) { BOOK_TAB_LABEL_PAD.toPx() }
     val weights = remember(labelWidths, padPx) { labelWidths.map { (it + padPx * 2f).coerceAtLeast(1f) } }
     val firstOrdinal = tabs.first().ordinal
-    val slotHeight = lerp(BOOK_DOUBLE_RULE_SLOT_HEIGHT, BOOK_TAB_BAR_HEIGHT, layoutWeight)
+    val hasTabs by remember(layoutWeight) { derivedStateOf { layoutWeight() > 0.01f } }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(slotHeight)
-            .drawBehind {
+            .layout { measurable, constraints ->
+                val slotHeight = lerp(BOOK_DOUBLE_RULE_SLOT_HEIGHT, BOOK_TAB_BAR_HEIGHT, layoutWeight())
+                val height = constraints.constrainHeight(slotHeight.roundToPx())
+                val slot = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(slot.width, slot.height) { slot.place(0, 0) }
+            }
+            .drawWithCache {
                 val upperY = size.height - 3.5.dp.toPx()
                 val lowerY = size.height - 0.5.dp.toPx()
-                val weight = tabWeight()
-                if (weight > 0.01f && tabs.isNotEmpty()) {
-                    val total = weights.sum()
-                    val count = tabs.size
-                    val starts = FloatArray(count)
-                    val widths = FloatArray(count)
-                    var acc = 0f
-                    for (i in 0 until count) {
-                        starts[i] = acc / total * size.width
-                        widths[i] = weights[i] / total * size.width
-                        acc += weights[i]
-                    }
-                    val framePad = BOOK_TAB_FRAME_PAD.toPx()
-                    fun frameWidthOf(i: Int) = (labelWidths[i] + framePad * 2f).coerceAtMost(widths[i] * 0.96f)
-                    val ind = (tabMotion.indicator.value - firstOrdinal).coerceIn(0f, (count - 1).toFloat())
-                    val i0 = floor(ind).toInt().coerceIn(0, count - 1)
-                    val i1 = (i0 + 1).coerceAtMost(count - 1)
-                    val f = ind - i0
-                    val cx = androidx.compose.ui.util.lerp(starts[i0] + widths[i0] / 2f, starts[i1] + widths[i1] / 2f, f)
-                    val frameWidth = androidx.compose.ui.util.lerp(frameWidthOf(i0), frameWidthOf(i1), f)
-                    val frameTop = 2.dp.toPx()
-                    val frameBottom = (upperY - 3.dp.toPx()).coerceAtLeast(frameTop + 16.dp.toPx())
-                    val frameLeft = cx - frameWidth / 2f
-                    val frameRight = cx + frameWidth / 2f
-                    val cut = 4.dp.toPx().coerceAtMost(minOf(frameWidth, frameBottom - frameTop) * 0.25f)
-                    val framePath = Path().apply {
-                        moveTo(frameLeft + cut, frameTop)
-                        lineTo(frameRight - cut, frameTop)
-                        lineTo(frameRight, frameTop + cut)
-                        lineTo(frameRight, frameBottom - cut)
-                        lineTo(frameRight - cut, frameBottom)
-                        lineTo(frameLeft + cut, frameBottom)
-                        lineTo(frameLeft, frameBottom - cut)
-                        lineTo(frameLeft, frameTop + cut)
+                val count = tabs.size
+                val total = weights.sum()
+                val starts = FloatArray(count)
+                val widths = FloatArray(count)
+                val frameWidths = FloatArray(count)
+                val framePad = BOOK_TAB_FRAME_PAD.toPx()
+                var acc = 0f
+                for (i in 0 until count) {
+                    starts[i] = acc / total * size.width
+                    widths[i] = weights[i] / total * size.width
+                    frameWidths[i] = (labelWidths[i] + framePad * 2f).coerceAtMost(widths[i] * 0.96f)
+                    acc += weights[i]
+                }
+                val frameTop = 2.dp.toPx()
+                val frameBottom = (upperY - 3.dp.toPx()).coerceAtLeast(frameTop + 16.dp.toPx())
+                val framePath = Path()
+                val nibPath = Path()
+                val frameStroke = Stroke(width = 0.75.dp.toPx())
+                val radius = BOOK_TAB_DIAMOND_RADIUS.toPx()
+                val diamondY = (frameTop + frameBottom) / 2f
+                val diamonds = List(count - 1) { index ->
+                    val x = starts[index + 1]
+                    Path().apply {
+                        moveTo(x, diamondY - radius)
+                        lineTo(x + radius, diamondY)
+                        lineTo(x, diamondY + radius)
+                        lineTo(x - radius, diamondY)
                         close()
                     }
-                    // 45° 斜切藏书票内衬框：压凹羊皮纸渐变填充 + 古铜细框 + 顶内缘活字压痕
-                    drawPath(
-                        framePath,
-                        Brush.verticalGradient(
-                            0f to tabSurface.copy(alpha = (tabSurface.alpha * 1.25f * weight).coerceIn(0f, 1f)),
-                            0.65f to tabSurface.copy(alpha = tabSurface.alpha * weight),
-                            1f to tabSurface.copy(alpha = tabSurface.alpha * 0.45f * weight),
-                            startY = frameTop,
-                            endY = frameBottom,
-                        ),
-                    )
-                    drawPath(
-                        framePath,
-                        color = tabBorder.copy(alpha = tabBorder.alpha * weight),
-                        style = Stroke(width = 0.75.dp.toPx()),
-                    )
-                    val innerHighlight = if (darkPaper) {
-                        paperHighlight.copy(alpha = (paperHighlight.alpha * 0.7f * weight).coerceIn(0f, 1f))
-                    } else {
-                        shade.copy(alpha = 0.06f * weight)
-                    }
-                    drawLine(
-                        color = innerHighlight,
-                        start = Offset(frameLeft + cut + 1.dp.toPx(), frameTop + 1.1.dp.toPx()),
-                        end = Offset(frameRight - cut - 1.dp.toPx(), frameTop + 1.1.dp.toPx()),
-                        strokeWidth = 0.6.dp.toPx(),
-                    )
-                    // 栏与栏之间的小菱形分隔缀饰
-                    val r = BOOK_TAB_DIAMOND_RADIUS.toPx()
-                    val diamondY = (frameTop + frameBottom) / 2f
-                    for (i in 1 until count) {
-                        val x = starts[i]
-                        val diamond = Path().apply {
-                            moveTo(x, diamondY - r)
-                            lineTo(x + r, diamondY)
-                            lineTo(x, diamondY + r)
-                            lineTo(x - r, diamondY)
+                }
+                val outerRule = rule.copy(alpha = 0.50f)
+                val innerRule = rule.copy(alpha = 0.24f)
+                var fillWeight = Float.NaN
+                var fill: Brush? = null
+                onDrawBehind {
+                    val weight = tabWeight()
+                    if (weight > 0.01f) {
+                        val ind = (tabMotion.indicator.value - firstOrdinal).coerceIn(0f, (count - 1).toFloat())
+                        val i0 = floor(ind).toInt().coerceIn(0, count - 1)
+                        val i1 = (i0 + 1).coerceAtMost(count - 1)
+                        val f = ind - i0
+                        val cx = androidx.compose.ui.util.lerp(starts[i0] + widths[i0] / 2f, starts[i1] + widths[i1] / 2f, f)
+                        val frameWidth = androidx.compose.ui.util.lerp(frameWidths[i0], frameWidths[i1], f)
+                        val frameLeft = cx - frameWidth / 2f
+                        val frameRight = cx + frameWidth / 2f
+                        val cut = 4.dp.toPx().coerceAtMost(minOf(frameWidth, frameBottom - frameTop) * 0.25f)
+                        framePath.rewind()
+                        framePath.apply {
+                            moveTo(frameLeft + cut, frameTop)
+                            lineTo(frameRight - cut, frameTop)
+                            lineTo(frameRight, frameTop + cut)
+                            lineTo(frameRight, frameBottom - cut)
+                            lineTo(frameRight - cut, frameBottom)
+                            lineTo(frameLeft + cut, frameBottom)
+                            lineTo(frameLeft, frameBottom - cut)
+                            lineTo(frameLeft, frameTop + cut)
                             close()
                         }
-                        drawPath(diamond, tabIndicator.copy(alpha = 0.4f * weight))
+                        // 45° 斜切藏书票内衬框：压凹羊皮纸渐变填充 + 古铜细框 + 顶内缘活字压痕
+                        if (fill == null || weight != fillWeight) {
+                            fillWeight = weight
+                            fill = Brush.verticalGradient(
+                                0f to tabSurface.copy(alpha = (tabSurface.alpha * 1.25f * weight).coerceIn(0f, 1f)),
+                                0.65f to tabSurface.copy(alpha = tabSurface.alpha * weight),
+                                1f to tabSurface.copy(alpha = tabSurface.alpha * 0.45f * weight),
+                                startY = frameTop,
+                                endY = frameBottom,
+                            )
+                        }
+                        drawPath(framePath, checkNotNull(fill))
+                        drawPath(framePath, color = tabBorder.copy(alpha = tabBorder.alpha * weight), style = frameStroke)
+                        val innerHighlight = if (darkPaper) {
+                            paperHighlight.copy(alpha = (paperHighlight.alpha * 0.7f * weight).coerceIn(0f, 1f))
+                        } else {
+                            shade.copy(alpha = 0.06f * weight)
+                        }
+                        drawLine(
+                            color = innerHighlight,
+                            start = Offset(frameLeft + cut + 1.dp.toPx(), frameTop + 1.1.dp.toPx()),
+                            end = Offset(frameRight - cut - 1.dp.toPx(), frameTop + 1.1.dp.toPx()),
+                            strokeWidth = 0.6.dp.toPx(),
+                        )
+                        // 栏与栏之间的小菱形分隔缀饰
+                        val diamondColor = tabIndicator.copy(alpha = 0.4f * weight)
+                        for (diamond in diamonds) drawPath(diamond, diamondColor)
+                        val barStretch = sin(PI.toFloat() * f)
+                        val barWidth = frameWidth * (0.70f + 0.16f * barStretch)
+                        val barBottomY = upperY - 0.5.dp.toPx()
+                        val barThickness = 1.8.dp.toPx()
+                        val barTopY = barBottomY - barThickness
+                        val barMidY = (barTopY + barBottomY) / 2f
+                        val barLeft = cx - barWidth / 2f
+                        val barRight = cx + barWidth / 2f
+                        val taper = 6.dp.toPx().coerceAtMost(barWidth * 0.25f)
+                        nibPath.rewind()
+                        nibPath.apply {
+                            moveTo(barLeft, barMidY)
+                            lineTo(barLeft + taper, barTopY)
+                            lineTo(barRight - taper, barTopY)
+                            lineTo(barRight, barMidY)
+                            lineTo(barRight - taper, barBottomY)
+                            lineTo(barLeft + taper, barBottomY)
+                            close()
+                        }
+                        drawPath(nibPath, tabIndicator.copy(alpha = weight))
                     }
-                    // 底缘两端收尖雕版笔锋线：紧贴古典双线上缘随游标舒展滑行
-                    val barStretch = sin(PI.toFloat() * f)
-                    val barWidth = frameWidth * (0.70f + 0.16f * barStretch)
-                    val barBottomY = upperY - 0.5.dp.toPx()
-                    val barThickness = 1.8.dp.toPx()
-                    val barTopY = barBottomY - barThickness
-                    val barMidY = (barTopY + barBottomY) / 2f
-                    val barLeft = cx - barWidth / 2f
-                    val barRight = cx + barWidth / 2f
-                    val taper = 6.dp.toPx().coerceAtMost(barWidth * 0.25f)
-                    val nibPath = Path().apply {
-                        moveTo(barLeft, barMidY)
-                        lineTo(barLeft + taper, barTopY)
-                        lineTo(barRight - taper, barTopY)
-                        lineTo(barRight, barMidY)
-                        lineTo(barRight - taper, barBottomY)
-                        lineTo(barLeft + taper, barBottomY)
-                        close()
-                    }
-                    drawPath(nibPath, tabIndicator.copy(alpha = weight))
+                    drawLine(outerRule, Offset(0f, upperY), Offset(size.width, upperY), 1.15.dp.toPx())
+                    drawLine(innerRule, Offset(0f, lowerY), Offset(size.width, lowerY), 0.6.dp.toPx())
                 }
-                // 古典双装饰线：与另一页 [ShelfBookDoubleRule] 的线位及透明度完全一致
-                drawLine(rule.copy(alpha = 0.50f), Offset(0f, upperY), Offset(size.width, upperY), 1.15.dp.toPx())
-                drawLine(rule.copy(alpha = 0.24f), Offset(0f, lowerY), Offset(size.width, lowerY), 0.6.dp.toPx())
             },
         verticalAlignment = Alignment.Top,
     ) {
-        if (layoutWeight > 0.01f) {
+        if (hasTabs) {
             Row(
                 Modifier
                     .fillMaxSize()
@@ -3163,14 +3173,13 @@ private fun ShelfBookCoverCard(
                 }
                 .clip(frameShape)
                 .background(game.engine.coverColor())
-                .drawWithContent {
-                    drawContent()
-                    drawRoundRect(
-                        color = borderColor,
-                        size = size,
-                        cornerRadius = CornerRadius(4.dp.toPx()),
-                        style = Stroke(width = 0.8.dp.toPx()),
-                    )
+                .drawWithCache {
+                    val corner = CornerRadius(4.dp.toPx())
+                    val stroke = Stroke(width = 0.8.dp.toPx())
+                    onDrawWithContent {
+                        drawContent()
+                        drawRoundRect(borderColor, size = size, cornerRadius = corner, style = stroke)
+                    }
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -3763,7 +3772,9 @@ private fun ShelfBookDeleteButton(
  */
 internal fun Modifier.shelfBookScrollFade(scroll: ScrollState): Modifier =
     graphicsLayer {
-        compositingStrategy = if (scroll.canScrollBackward || scroll.canScrollForward) {
+        compositingStrategy = if (size.width > 0f && size.height > 0f &&
+            (scroll.canScrollBackward || scroll.canScrollForward)
+        ) {
             CompositingStrategy.Offscreen
         } else {
             CompositingStrategy.Auto
@@ -3821,6 +3832,7 @@ private fun Modifier.shelfBookHardcoverBoard(
     cloth: ImageBitmap,
     isLeftBoard: Boolean,
     cut: () -> Dp,
+    outlinePath: ((Size, Path) -> Unit)? = null,
     frameStartOffset: (Size) -> Float = { 0f },
 ): Modifier {
     val foil = ShelfBookFoilAccent
@@ -3841,6 +3853,7 @@ private fun Modifier.shelfBookHardcoverBoard(
         val minInnerCut = 1.5.dp.toPx()
         val foilStroke = Stroke(width = 0.65.dp.toPx())
         val innerPath = Path()
+        val dynamicOutline = outlinePath?.let { Outline.Generic(Path()) }
         var cachedOutline: Outline? = null
         var lastCutPx = Float.NaN
         var lastStartOffset = Float.NaN
@@ -3863,7 +3876,12 @@ private fun Modifier.shelfBookHardcoverBoard(
                     startOffset = startOffset,
                     outPath = innerPath,
                 )
-                shape.createOutline(size, layoutDirection, this).also { cachedOutline = it }
+                if (dynamicOutline != null) {
+                    outlinePath(size, dynamicOutline.path)
+                    dynamicOutline.also { cachedOutline = it }
+                } else {
+                    shape.createOutline(size, layoutDirection, this).also { cachedOutline = it }
+                }
             }
             drawOutline(outline, clothBrush)
             drawOutline(outline, rimBrush, style = bevelStroke)
@@ -4290,9 +4308,6 @@ private const val BOOK_PLATE_MAX_ASPECT = 1.6f
 
 /** 目录按一页排几章来定行高；排不下时滚动区两头淡出多高。 */
 private const val BOOK_TOC_CAPACITY = 6
-
-/** 上面那一页翻回到只剩这么一点（× 整页翻开）时，下面那一页已经淡出。 */
-private const val BOOK_UNDER_FADE = 0.08f
 
 /** 书页正文区比这矮时（极矮分屏）整页一起滚动；常规横屏双页保留固定底栏以保持左右底部按钮齐平。 */
 private val BOOK_PAGE_COMPACT_HEIGHT = 320.dp

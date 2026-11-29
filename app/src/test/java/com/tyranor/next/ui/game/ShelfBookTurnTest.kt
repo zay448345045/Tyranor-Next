@@ -141,6 +141,32 @@ class ShelfBookTurnTest {
         assertEquals(1f, pages.coverOf(directLeaf), 0f)
     }
 
+    @Test
+    fun sheetZIndexReversesAcrossSpineAndLeftBackRevealTracksUpperLeaf() = runTest {
+        // 右侧（未翻过中缝）：页码越小越靠上（0 > 1 > 2）
+        assertTrue(shelfBookSheetZIndex(0f, flipped = false) > shelfBookSheetZIndex(1f, flipped = false))
+        assertTrue(shelfBookSheetZIndex(1f, flipped = false) > shelfBookSheetZIndex(2f, flipped = false))
+        assertTrue(shelfBookSheetZIndex(1.5f, flipped = false) > shelfBookSheetZIndex(2f, flipped = false))
+        // 左侧（已翻过中缝）：页码越大越靠上（2 > 1 > 0），新翻过去的页始终盖在旧左页上方
+        assertTrue(shelfBookSheetZIndex(1f, flipped = true) > shelfBookSheetZIndex(0f, flipped = true))
+        assertTrue(shelfBookSheetZIndex(2f, flipped = true) > shelfBookSheetZIndex(1f, flipped = true))
+        assertTrue(shelfBookSheetZIndex(1.5f, flipped = true) > shelfBookSheetZIndex(1f, flipped = true))
+
+        val pages = ShelfBookPages(backgroundScope, enhanced = false, animatorsEnabled = { false })
+        val first = ShelfBookLeaf(spec = null)
+        val second = ShelfBookLeaf(spec = null)
+        pages.push(first)
+        // 仅 1 层子页时：主书页背面处于左侧最顶层，完全可见
+        assertEquals(1f, pages.backRevealOf(null), 0f)
+        pages.push(second)
+        // 2 层子页且第 1 层已翻到左侧：第 1 层背面盖住主书页背面，主书页背面淡出为 0，第 1 层背面完全可见
+        assertEquals(0f, pages.backRevealOf(null), 0f)
+        assertEquals(1f, pages.backRevealOf(first), 0f)
+        pages.closeTop { pages.remove(second) }
+        // 翻回第 1 层后：主书页背面重新成为左侧最顶层，恢复可见
+        assertEquals(1f, pages.backRevealOf(null), 0f)
+    }
+
     /** 围绕实际图层枢轴投影一点。JVM 无法读取硬件 RenderNode 的矩阵。 */
     private fun project(point: Offset, width: Float, height: Float, degrees: Float, camera: Float): Offset {
         val pivotX = width * ShelfBookLeafOrigin.pivotFractionX

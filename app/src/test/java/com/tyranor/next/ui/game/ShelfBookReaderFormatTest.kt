@@ -5,6 +5,11 @@ import com.tyranor.next.core.game.guide.GuidePlaytime
 import com.tyranor.next.core.game.guide.GuideRating
 import com.tyranor.next.core.game.guide.GuideText
 import com.tyranor.next.core.game.guide.WorkGuide
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -81,6 +86,21 @@ class ShelfBookReaderFormatTest {
         val nextYear = java.time.LocalDateTime.of(2027, 1, 2, 0, 0).atZone(zone).toInstant().toEpochMilli()
         assertEquals("11-28 01:29", formatNoteTime(at, sameYear))
         assertEquals("2026-11-28", formatNoteTime(at, nextYear))
+    }
+
+    @Test
+    fun cachedSourceDatePreservesLocaleCalendarAndZoneChanges() {
+        val timestamp = Instant.parse("2026-11-28T01:29:00Z").toEpochMilli()
+        val losAngeles = TimeZone.getTimeZone("America/Los_Angeles")
+        val utc = TimeZone.getTimeZone("UTC")
+        val thai = Locale.forLanguageTag("th-TH")
+        val legacyThai = SimpleDateFormat("yyyy-MM-dd", thai).apply { timeZone = utc }.format(Date(timestamp))
+
+        assertEquals("2026-11-27", formatShelfBookDate(timestamp, Locale.US, losAngeles))
+        assertEquals("2026-11-28", formatShelfBookDate(timestamp, Locale.US, utc))
+        assertEquals(legacyThai, formatShelfBookDate(timestamp, thai, utc))
+        assertEquals("2026-11-27", formatShelfBookDate(timestamp, Locale.US, losAngeles))
+        assertEquals("", formatShelfBookDate(0L, Locale.US, utc))
     }
 
     @Test

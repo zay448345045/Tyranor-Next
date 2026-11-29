@@ -1445,14 +1445,24 @@
     <string name="game_book_notes_show_last_opened">Last opened</string>
     <string name="game_book_notes_show_reached">Endings reached</string>
     <string name="game_book_notes_show_count">Char count</string>
+    <string name="game_book_share_advanced_title">Customize &amp; advanced</string>
+    <string name="game_book_share_advanced_notes_summary">Accent, text size, card items &amp; signature</string>
+    <string name="game_book_share_advanced_play_summary">Accent, charts &amp; signature</string>
+    <string name="game_book_share_advanced_expanded_summary">Tap to hide and return to simple view</string>
+    <string name="game_book_share_advanced_expand">Expand</string>
+    <string name="game_book_share_advanced_collapse">Collapse</string>
+    <string name="game_book_share_not_set">Not set</string>
     <string name="game_book_notes_section_sign">Signature</string>
     <string name="game_book_notes_signature">Your name</string>
     <string name="game_book_notes_signature_hint">Add your name to sign off at the end, or to credit yourself in the footer.</string>
+    <string name="game_book_notes_signature_dialog_hint">Add your name to sign off at the end or credit yourself in the footer (up to 24 characters; leave blank to omit).</string>
     <string name="game_book_notes_show_sign_off">Sign-off</string>
     <string name="game_book_notes_show_written">Date</string>
     <string name="game_book_notes_show_seal">Seal</string>
     <string name="game_book_notes_show_creator">Created by me</string>
     <string name="game_book_notes_show_app">App credit</string>
+    <string name="game_book_notes_seal_title">Seal text</string>
+    <string name="game_book_notes_seal_hint">Up to 4 characters; leave blank to use “%s”.</string>
     <string name="game_book_notes_seal_text">Seal text (up to 4, blank = “%s”)</string>
     <string name="game_book_notes_share_image">Share</string>
     <string name="game_book_notes_save">Save</string>

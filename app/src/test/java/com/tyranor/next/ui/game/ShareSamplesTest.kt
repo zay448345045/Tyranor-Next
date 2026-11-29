@@ -129,4 +129,15 @@ class ShareSamplesTest {
         assertFalse(play.heatmap)
         assertFalse(play.details)
     }
+
+    @Test
+    fun shareTwoPaneActivatesOnTabletWidthsAndWideLandscape() {
+        assertFalse(isShareTwoPane(390f, 844f))
+        assertFalse(isShareTwoPane(600f, 960f))
+        assertTrue(isShareTwoPane(720f, 1024f))
+        assertTrue(isShareTwoPane(800f, 1280f))
+        assertTrue(isShareTwoPane(1280f, 800f))
+        assertTrue(isShareTwoPane(680f, 360f))
+        assertFalse(isShareTwoPane(620f, 360f))
+    }
 }

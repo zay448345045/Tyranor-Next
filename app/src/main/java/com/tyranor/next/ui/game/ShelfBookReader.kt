@@ -36,10 +36,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -48,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,7 +134,6 @@ import com.tyranor.next.theme.ShelfBookMarker
 import com.tyranor.next.theme.ShelfBookTabIndicator
 import com.tyranor.next.theme.TextColor
 import com.tyranor.next.ui.common.ByteFormats
-import com.tyranor.next.ui.common.TimeFormats
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.BlurVisibility
 import com.tyranor.next.ui.common.motion.CoverSurface
@@ -156,7 +157,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.time.format.DateTimeFormatter
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 // ============================================================================================
 // 取数状态
@@ -762,12 +767,12 @@ internal fun ReaderFailure(error: GuideErrorCode, onRetry: () -> Unit, enabled: 
 /** 远程小图下载到读本专用目录，复用封面的下载与缩略图解码。 */
 @Composable
 internal fun rememberGuideImage(url: String?, aspect: Float, tier: CoverDecodeTier = CoverDecodeTier.GRID): State<ImageBitmap?> {
+    val remote = url?.takeIf { it.isNotBlank() } ?: return emptyGuideImage
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val targetAspect = quantizedCoverAspect(aspect)
-    return key(url, tier, targetAspect) {
+    return key(remote, tier, targetAspect) {
         produceState<ImageBitmap?>(initialValue = null, context, lifecycle) {
-            val remote = url?.takeIf { it.isNotBlank() } ?: return@produceState
             if (value != null) return@produceState
             val wakeups = Channel<Unit>(Channel.CONFLATED)
             var observing = false
@@ -803,6 +808,10 @@ internal fun rememberGuideImage(url: String?, aspect: Float, tier: CoverDecodeTi
     }
 }
 
+private val emptyGuideImage: State<ImageBitmap?> = object : State<ImageBitmap?> {
+    override val value: ImageBitmap? get() = null
+}
+
 /** 带细框的小图：没取到时是一块淡墨底，取到后从模糊里浮现。 */
 @Composable
 internal fun ReaderPicture(
@@ -814,6 +823,11 @@ internal fun ReaderPicture(
 ) {
     val bitmap by rememberGuideImage(url, aspect, tier)
     ReaderPicture(bitmap = bitmap, modifier = modifier, placeholder = placeholder)
+}
+
+@Composable
+internal fun ReaderPicture(bitmap: State<ImageBitmap?>, modifier: Modifier = Modifier) {
+    ReaderPicture(bitmap = bitmap.value, modifier = modifier)
 }
 
 @Composable
@@ -1487,7 +1501,7 @@ internal fun ReaderSourceFooter(
     attribution: String? = null,
 ) {
     val separator = stringResource(R.string.game_book_list_separator)
-    val date = TimeFormats.formatDate(fetchedAt)
+    val date = formatShelfBookDate(fetchedAt)
     val sourceText = if (sources.isEmpty()) {
         stringResource(R.string.game_book_reader_source_nextmoe, date)
     } else {
@@ -1824,8 +1838,10 @@ private fun GuideContent(
     val groups = remember(walkthrough) { walkthrough.routeGroups() }
     val reachedCount = remember(walkthrough, reached) { walkthrough.endings.count { it.key in reached } }
     // 每条路线展开与否（「全部展开 / 全部收起」一次改全部）；换一篇攻略就重来
-    val expanded = remember(summary.id) { mutableStateMapOf<String, Boolean>() }
-    val allExpanded = walkthrough.segments.isNotEmpty() && walkthrough.segments.all { expanded[it.key] == true }
+    val expansionByKey = remember(summary.id) { mutableMapOf<String, MutableState<Boolean>>() }
+    val expanded = remember(expansionByKey, walkthrough) {
+        walkthrough.segments.map { segment -> expansionByKey.getOrPut(segment.key) { mutableStateOf(false) } }
+    }
     ReaderColumn(compact) {
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp).readerBlock(tabMotion, tabRole, 0),
@@ -1869,14 +1885,9 @@ private fun GuideContent(
             summary.releaseTitle?.let { ReaderNote(stringResource(R.string.game_book_guide_release, it)) }
             walkthrough.legend.forEach { line -> ReaderNote(line.pick(langs).value) }
             if (walkthrough.segments.size > 1) {
-                ReaderLink(
-                    stringResource(if (allExpanded) R.string.game_book_guide_collapse_all else R.string.game_book_guide_expand_all),
-                    onClick = {
-                        val target = !allExpanded
-                        walkthrough.segments.forEach { expanded[it.key] = target }
-                    },
-                    enabled = enabled,
-                    chevron = false,
+                GuideRouteExpandAll(
+                    expanded,
+                    enabled,
                     modifier = Modifier.align(Alignment.End),
                 )
             }
@@ -1912,15 +1923,13 @@ private fun GuideContent(
                     }
                 }
                 group.segmentIndices.forEach { index ->
-                    val segmentKey = walkthrough.segments[index].key
                     GuideRouteCard(
                         walkthrough = walkthrough,
                         index = index,
                         reached = reached,
                         langs = langs,
                         enabled = enabled,
-                        expanded = expanded[segmentKey] == true,
-                        onToggle = { expanded[segmentKey] = expanded[segmentKey] != true },
+                        expanded = expanded[index],
                         onToggleEnding = { key ->
                             MotionHaptics.perform(MotionHaptics.Kind.Confirm)
                             GameNotesStore.toggleEnding(context, gameUri, summary.id, key)
@@ -2053,7 +2062,7 @@ private fun GuideLocalContent(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
             Text(
-                stringResource(R.string.game_book_local_imported_on, TimeFormats.formatDate(guide.importedAt), localGuideCharsetLabel(guide.charset)),
+                stringResource(R.string.game_book_local_imported_on, formatShelfBookDate(guide.importedAt), localGuideCharsetLabel(guide.charset)),
                 style = ReaderBody,
                 color = SecondaryTextColor.copy(alpha = 0.75f),
                 textAlign = TextAlign.Center,
@@ -2179,6 +2188,25 @@ private fun GuideSourceChip(label: String, selected: Boolean, enabled: Boolean, 
     )
 }
 
+@Composable
+private fun GuideRouteExpandAll(
+    expanded: List<MutableState<Boolean>>,
+    enabled: Boolean,
+    modifier: Modifier,
+) {
+    val allExpanded by remember(expanded) { derivedStateOf(structuralEqualityPolicy()) { expanded.all { it.value } } }
+    ReaderLink(
+        stringResource(if (allExpanded) R.string.game_book_guide_collapse_all else R.string.game_book_guide_expand_all),
+        onClick = {
+            val target = !allExpanded
+            expanded.forEach { it.value = target }
+        },
+        enabled = enabled,
+        chevron = false,
+        modifier = modifier,
+    )
+}
+
 /**
  * 一条路线：「01  ユカリ END  HE  [已达成]」/「读取『存档 2』· 存于第 1 条第 7 步后」。轻点展开这条路线的选项
  * （默认收起，免得一翻开就被剧透结局以外的东西）；右侧的印记轻点即盖上 / 揭掉「已达成」朱印。
@@ -2190,8 +2218,7 @@ private fun GuideRouteCard(
     reached: Set<String>,
     langs: List<String>,
     enabled: Boolean,
-    expanded: Boolean,
-    onToggle: () -> Unit,
+    expanded: MutableState<Boolean>,
     onToggleEnding: (String) -> Unit,
 ) {
     val segment = walkthrough.segments[index]
@@ -2203,7 +2230,7 @@ private fun GuideRouteCard(
         else -> stringResource(R.string.game_book_guide_to_open)
     }
     val origin = routeOrigin(walkthrough, index, langs)
-    val steps = segment.steps.count { it.type == WalkthroughStep.CHOICE || it.type == WalkthroughStep.ACTION }
+    val steps = remember(segment) { segment.steps.count { it.type == WalkthroughStep.CHOICE || it.type == WalkthroughStep.ACTION } }
     val interaction = remember { MutableInteractionSource() }
     val stepsText = stringResource(R.string.game_book_guide_steps, steps)
     val badge = ending?.let { endingBadge(it) }
@@ -2224,13 +2251,15 @@ private fun GuideRouteCard(
                     .weight(1f)
                     .heightIn(min = 44.dp)
                     .shelfBookMarker(interaction, ShelfBookMarker)
-                    .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onToggle)
+                    .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
+                        expanded.value = !expanded.value
+                    }
                     .padding(vertical = 5.dp)
                     .semantics(mergeDescendants = true) { stateDescription = stepsText },
                 verticalAlignment = Alignment.Top,
             ) {
                 Text(
-                    String.format(Locale.ROOT, "%02d", index + 1),
+                    remember(index) { String.format(Locale.ROOT, "%02d", index + 1) },
                     style = ReaderStrong,
                     color = SecondaryTextColor,
                     modifier = Modifier.width(READER_NUMBER_WIDTH),
@@ -2255,9 +2284,7 @@ private fun GuideRouteCard(
                 )
             }
         }
-        ExpandVisibility(visible = expanded) {
-            GuideSteps(walkthrough, index, langs, Modifier.padding(start = READER_NUMBER_WIDTH, bottom = 8.dp))
-        }
+        GuideRouteSteps(walkthrough, index, langs, expanded)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -2265,6 +2292,13 @@ private fun GuideRouteCard(
                 .height(0.6.dp)
                 .background(TextColor.copy(alpha = 0.08f)),
         )
+    }
+}
+
+@Composable
+private fun GuideRouteSteps(walkthrough: Walkthrough, index: Int, langs: List<String>, expanded: State<Boolean>) {
+    ExpandVisibility(visible = expanded.value) {
+        GuideSteps(walkthrough, index, langs, Modifier.padding(start = READER_NUMBER_WIDTH, bottom = 8.dp))
     }
 }
 
@@ -2460,59 +2494,42 @@ internal fun ShelfBookNotesTab(
 ) {
     val game = reader.game
     val context = LocalContext.current.applicationContext
-    val notes by remember(game.uri) { GameNotesStore.observe(context, game.uri) }
+    val notes = remember(game.uri) { GameNotesStore.observe(context, game.uri) }
         .collectAsStateWithLifecycle(initialValue = null)
-    val loaded = notes
     // 本地编辑稿：没动过笔时直接显示存档里的字；一旦输入就以编辑稿为准（流里的回写不打断光标）
-    var draft by rememberSaveable(game.uri) { mutableStateOf<String?>(null) }
-    val text = draft ?: loaded?.text
-    val latestDraft by rememberUpdatedState(draft)
-    // 停笔一会儿再存；退出组合（切栏 / 合上书）时立刻把最后一笔交出去
-    LaunchedEffect(draft) {
-        val value = draft ?: return@LaunchedEffect
-        delay(NOTES_SAVE_DEBOUNCE_MILLIS)
-        GameNotesStore.submitText(context, game.uri, value)
-    }
+    val draft = rememberSaveable(game.uri) { mutableStateOf<String?>(null) }
+    val text = { draft.value ?: notes.value?.text }
+    NotesDraftSave(game.uri, draft)
     val focus = LocalFocusManager.current
     DisposableEffect(game.uri) {
         onDispose {
-            latestDraft?.let { GameNotesStore.submitText(context, game.uri, it) }
+            draft.value?.let { GameNotesStore.submitText(context, game.uri, it) }
             focus.clearFocus(force = true)
         }
     }
     val column: @Composable ColumnScope.() -> Unit = {
-        NotesHeader(loaded, Modifier.readerBlock(tabMotion, tabRole, 0))
+        NotesHeader(notes, Modifier.readerBlock(tabMotion, tabRole, 0))
         NotesPaper(
-            value = text.orEmpty(),
-            onValueChange = { draft = it.take(GameNotesStore.MAX_TEXT_CHARS) },
-            enabled = enabled && text != null,
+            text = text,
+            onValueChange = { draft.value = it.take(GameNotesStore.MAX_TEXT_CHARS) },
+            enabled = enabled,
             minHeight = if (compact) NOTES_COMPACT_MIN_HEIGHT else 0.dp,
             modifier = (if (compact) Modifier else Modifier.weight(1f)).readerBlock(tabMotion, tabRole, 1),
         )
-        val body = text.orEmpty()
         // 分享：推入单独的分享页（书笺图片 / 游玩数据，复制全文也在那里），每次进入固定停在书笺第一个模板
         Box(Modifier.fillMaxWidth().padding(top = 4.dp).readerBlock(tabMotion, tabRole, 2), contentAlignment = Alignment.Center) {
             ReaderLink(
                 stringResource(R.string.game_book_share),
                 onClick = {
                     // 先把还在防抖里的最后几笔交出去，分享页读到的就是屏幕上的字
-                    draft?.let { GameNotesStore.submitText(context, game.uri, it) }
+                    draft.value?.let { GameNotesStore.submitText(context, game.uri, it) }
                     focus.clearFocus(force = true)
                     onOpenShare()
                 },
                 enabled = enabled,
             )
         }
-        Text(
-            stringResource(R.string.game_book_notes_count, body.codePointCount(0, body.length)) + " · " +
-                stringResource(R.string.game_book_notes_local),
-            style = ReaderBody,
-            color = SecondaryTextColor.copy(alpha = 0.7f),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().readerBlock(tabMotion, tabRole, 3),
-        )
+        NotesCount(text, Modifier.fillMaxWidth().readerBlock(tabMotion, tabRole, 3))
     }
     if (compact) {
         Column(Modifier.fillMaxWidth(), content = column)
@@ -2522,7 +2539,35 @@ internal fun ShelfBookNotesTab(
 }
 
 @Composable
-private fun NotesHeader(notes: GameNotes?, modifier: Modifier = Modifier) {
+private fun NotesDraftSave(uri: String, draft: State<String?>) {
+    val context = LocalContext.current.applicationContext
+    val text = draft.value
+    // 停笔一会儿再存；退出组合由外层立刻提交最后一笔。
+    LaunchedEffect(uri, text) {
+        if (text == null) return@LaunchedEffect
+        delay(NOTES_SAVE_DEBOUNCE_MILLIS)
+        GameNotesStore.submitText(context, uri, text)
+    }
+}
+
+@Composable
+private fun NotesCount(text: () -> String?, modifier: Modifier) {
+    val body = text().orEmpty()
+    Text(
+        stringResource(R.string.game_book_notes_count, body.codePointCount(0, body.length)) + " · " +
+            stringResource(R.string.game_book_notes_local),
+        style = ReaderBody,
+        color = SecondaryTextColor.copy(alpha = 0.7f),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun NotesHeader(state: State<GameNotes?>, modifier: Modifier = Modifier) {
+    val notes = state.value
     val edited = notes?.updatedAt?.takeIf { it > 0L }
     val reached = notes?.reachedEndings?.values?.sumOf { it.size } ?: 0
     Row(modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2547,13 +2592,37 @@ private fun NotesHeader(notes: GameNotes?, modifier: Modifier = Modifier) {
     }
 }
 
+private data class ShelfBookDateFormat(val locale: Locale, val zone: TimeZone, val formatter: SimpleDateFormat)
+
+private val shelfBookDateFormat = ThreadLocal<ShelfBookDateFormat>()
+private val noteShortTimeFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+private val noteLongTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
+
+internal fun formatShelfBookDate(
+    timestamp: Long,
+    locale: Locale = Locale.getDefault(),
+    zone: TimeZone = TimeZone.getDefault(),
+): String {
+    if (timestamp <= 0L) return ""
+    return runCatching {
+        val cached = shelfBookDateFormat.get()
+        val formatter = if (cached != null && cached.locale == locale && cached.zone == zone) {
+            cached.formatter
+        } else {
+            SimpleDateFormat("yyyy-MM-dd", locale).apply { timeZone = zone }.also {
+                shelfBookDateFormat.set(ShelfBookDateFormat(locale, zone, it))
+            }
+        }
+        formatter.format(Date(timestamp))
+    }.getOrDefault("")
+}
+
 /** 手记的编辑时间：今年内印「11-28 01:29」，跨年印完整日期。 */
 internal fun formatNoteTime(timestamp: Long, now: Long = System.currentTimeMillis()): String {
     val zone = java.time.ZoneId.systemDefault()
     val at = java.time.Instant.ofEpochMilli(timestamp).atZone(zone)
     val sameYear = at.year == java.time.Instant.ofEpochMilli(now).atZone(zone).year
-    val pattern = if (sameYear) "MM-dd HH:mm" else "yyyy-MM-dd"
-    return java.time.format.DateTimeFormatter.ofPattern(pattern, Locale.ROOT).format(at)
+    return (if (sameYear) noteShortTimeFormat else noteLongTimeFormat).format(at)
 }
 
 /**
@@ -2563,7 +2632,7 @@ internal fun formatNoteTime(timestamp: Long, now: Long = System.currentTimeMilli
  */
 @Composable
 private fun NotesPaper(
-    value: String,
+    text: () -> String?,
     onValueChange: (String) -> Unit,
     enabled: Boolean,
     minHeight: Dp,
@@ -2594,11 +2663,12 @@ private fun NotesPaper(
                 }
             },
     ) {
+        val value = text()
         val paperHeight = if (growing) minHeight else maxHeight
         BasicTextField(
-            value = value,
+            value = value.orEmpty(),
             onValueChange = onValueChange,
-            enabled = enabled,
+            enabled = enabled && value != null,
             textStyle = style,
             cursorBrush = SolidColor(ReaderLink),
             onTextLayout = { layout = it },
@@ -2608,7 +2678,7 @@ private fun NotesPaper(
                 .semantics { contentDescription = label },
             decorationBox = { field ->
                 Box(Modifier.fillMaxWidth().heightIn(min = paperHeight).padding(start = 14.dp, end = 4.dp)) {
-                    if (value.isEmpty()) {
+                    if (value.isNullOrEmpty()) {
                         Text(placeholder, style = style.copy(color = SecondaryTextColor.copy(alpha = 0.6f)))
                     }
                     field()

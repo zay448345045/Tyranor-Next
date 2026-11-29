@@ -55,9 +55,11 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.AlignmentLine
@@ -65,7 +67,6 @@ import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -96,6 +97,7 @@ import com.tyranor.next.ui.common.motion.passThroughTouches
 import com.tyranor.next.ui.common.motion.passTouchesThrough
 import com.tyranor.next.ui.common.motion.restoreTouches
 import com.tyranor.next.ui.common.motion.releaseDialogDim
+import com.tyranor.next.ui.common.motion.skipDrawWhenHidden
 import com.tyranor.next.ui.common.motion.syncDialogWindow
 import kotlin.math.PI
 import kotlin.math.abs
@@ -698,6 +700,7 @@ internal class ShelfBookLeaf(spec: AppDialogSpec?) {
     /** 这一页最近一次画出来的样子：调用方直接撤掉弹窗时，翻回来的那一页底下还要画着它，直到被盖住。 */
     internal var snapshot: GraphicsLayer? = null
     internal var graphics: GraphicsContext? = null
+    private var snapshotAttached = false
 
     /** 快照已释放：这一页离开组合前的最后几帧不再新建图层（新建的没人释放）。 */
     internal var released = false
@@ -711,8 +714,22 @@ internal class ShelfBookLeaf(spec: AppDialogSpec?) {
 
     internal fun release() {
         released = true
+        if (!snapshotAttached) releaseSnapshot()
+    }
+
+    internal fun attachSnapshot() {
+        snapshotAttached = true
+    }
+
+    internal fun detachSnapshot() {
+        snapshotAttached = false
+        if (released) releaseSnapshot()
+    }
+
+    private fun releaseSnapshot() {
         snapshot?.let { layer -> graphics?.releaseGraphicsLayer(layer) }
         snapshot = null
+        graphics = null
     }
 }
 
@@ -780,6 +797,25 @@ internal class ShelfBookPages(
 
     fun dismissOrClose(closeBook: () -> Unit) {
         if (turned) dismissTop() else closeBook()
+    }
+
+    /**
+     * 点书外空白直接合上收起整本书：若存在禁止关闭的书页（如正在保存 / 删除）则拒绝；
+     * 若存在未保存等返回拦截则先交由该页处理；其余情况直接合上整本书。
+     */
+    fun closeBook(closeBook: () -> Unit) {
+        if (leaves.any { it.spec?.dismissEnabled == false }) {
+            MotionHaptics.perform(MotionHaptics.Kind.Reject)
+            return
+        }
+        val blocker = leaves.lastOrNull { it.onBack != null }
+        if (blocker != null) {
+            if (blocker === leaves.lastOrNull()) blocker.onBack?.invoke() else dismissTop()
+            return
+        }
+        drag = null
+        pendingClose = null
+        closeBook()
     }
 
     /** 第 [level] 页（0 = 目录）被翻过去的程度。 */
@@ -877,6 +913,22 @@ internal class ShelfBookPages(
         departure?.takeIf { it.above === leaf }?.let { return it.leaf.turn.value }
         val index = leaves.indexOf(leaf)
         return if (index < 0) leaf.removedCover else turnOf(index).value
+    }
+
+    /**
+     * 这一页背面（翻到书脊左边后）还能露出多少：1 = 我是左侧最顶层或上一页还没盖平，0 = 下一层纸页已翻过来盖平我。
+     * 用于玻璃等半透明纸底在左侧叠页贴合末段淡出底层背面，避免重影变深。[leaf] 为 null 表示主书页（第 0 页）。
+     */
+    fun backRevealOf(leaf: ShelfBookLeaf?): Float {
+        val next = if (leaf == null) {
+            leaves.firstOrNull()
+        } else {
+            val index = leaves.indexOf(leaf)
+            if (index < 0) return 0f
+            leaves.getOrNull(index + 1)
+        } ?: return 1f
+        val departing = departure?.takeIf { it.above === next }?.leaf?.turn?.value ?: 0f
+        return (1f - maxOf(next.turn.value, departing)).coerceIn(0f, 1f)
     }
 
     internal fun remove(leaf: ShelfBookLeaf) {
@@ -1145,11 +1197,26 @@ internal fun Modifier.shelfBookLeafBackClip(
     }
 }
 
-/** 正背两面在实际转角过 90° 时交接，单双页形变期间也使用同一根转轴。 */
-internal fun Modifier.shelfBookLeafSide(turn: () -> Float, morph: ShelfBookLayoutMorph, back: Boolean): Modifier =
+/**
+ * 书页的真实物理层级：未翻过中缝（右侧）时页码越小越靠上（-level）；翻过中缝（左侧）后页码越大越靠上（+level）。
+ * 这样第 2 层以上的子页翻到左边时会自然盖在旧左页上方，而不会钻到扉页底下。
+ */
+internal fun shelfBookSheetZIndex(level: Float, flipped: Boolean): Float = if (flipped) level else -level
+
+/** 正背两面在实际转角过 90° 时交接，单双页形变期间也使用同一根转轴；背面在被上层左页盖平时同步淡出。 */
+internal fun Modifier.shelfBookLeafSide(
+    turn: () -> Float,
+    morph: ShelfBookLayoutMorph,
+    back: Boolean,
+    backReveal: () -> Float = { 1f },
+): Modifier =
     graphicsLayer {
         val angle = shelfBookRigidTurnDegrees(turn(), morph.hingeAngle)
-        alpha = if ((angle < -90f) == back) 1f else 0f
+        alpha = when {
+            (angle < -90f) != back -> 0f
+            back -> (backReveal() / BOOK_UNDER_FADE).coerceIn(0f, 1f)
+            else -> 1f
+        }
     }
 
 private fun shelfBookLeafLift(turn: Float): Float =
@@ -1171,68 +1238,95 @@ internal fun Modifier.shelfBookLeafShade(
     shade: Color,
     morph: ShelfBookLayoutMorph,
     back: Boolean = false,
-): Modifier = drawWithContent {
-    drawContent()
-    val alpha = shelfBookLeafShadeAlpha(turn(), fadingBack = back && morph.currentMode != ShelfBookLayoutMode.Spread)
-    if (alpha > 0f) {
-        drawRect(
-            Brush.horizontalGradient(
-                0f to shade.copy(alpha = alpha * BOOK_LEAF_SHADE_NEAR),
-                1f to shade.copy(alpha = alpha),
-            ),
-        )
+): Modifier = drawWithCache {
+    val brushes = android.util.SparseArray<Brush>()
+    onDrawWithContent {
+        drawContent()
+        val alpha = shelfBookLeafShadeAlpha(turn(), fadingBack = back && morph.currentMode != ShelfBookLayoutMode.Spread)
+        if (alpha > 0f) {
+            val near = shade.copy(alpha = alpha * BOOK_LEAF_SHADE_NEAR)
+            val far = shade.copy(alpha = alpha)
+            // Android 渐变使用 ARGB8 色标。用两个色标的透明度做键，保留原来的舍入。
+            val key = ((near.toArgb() ushr 24) shl 8) or (far.toArgb() ushr 24)
+            val brush = brushes[key] ?: Brush.horizontalGradient(listOf(near, far)).also { brushes.put(key, it) }
+            drawRect(brush)
+        }
     }
 }
 
 /** 下页的软影随外缘收向书脊，翻过中缝后留下一道渐淡的缝边影。 */
 internal class ShelfBookCastShadow(val edge: Float, val penumbra: Float, val strength: Float)
 
-internal fun shelfBookCastShadow(cover: Float): ShelfBookCastShadow {
+internal fun shelfBookCastShadow(cover: Float): ShelfBookCastShadow =
+    withShelfBookCastShadow(cover, ::ShelfBookCastShadow)
+
+private inline fun <T> withShelfBookCastShadow(
+    cover: Float,
+    draw: (edge: Float, penumbra: Float, strength: Float) -> T,
+): T {
     val t = cover.coerceIn(0f, 1f)
     val lift = shelfBookLeafLift(t)
-    return ShelfBookCastShadow(
-        edge = cos(PI.toFloat() * t).coerceAtLeast(0f),
-        penumbra = BOOK_CAST_PENUMBRA_MIN + BOOK_CAST_PENUMBRA_SPREAD * lift,
-        strength = BOOK_CAST_SHADE * lift,
+    return draw(
+        cos(PI.toFloat() * t).coerceAtLeast(0f),
+        BOOK_CAST_PENUMBRA_MIN + BOOK_CAST_PENUMBRA_SPREAD * lift,
+        BOOK_CAST_SHADE * lift,
     )
 }
 
 /** 被盖住的下页轻微压暗，翻开时只沿上页的外缘留一道软影。 */
-internal fun Modifier.shelfBookUnderShade(cover: () -> Float, shade: Color): Modifier = drawWithContent {
-    drawContent()
-    val t = cover().coerceIn(0f, 1f)
-    val closed = 1f - t
-    val ambient = BOOK_LEAF_UNDER_AMBIENT * closed * closed
-    if (ambient > 0f) drawRect(shade.copy(alpha = ambient))
-    val cast = shelfBookCastShadow(t)
-    if (cast.strength > 0f) {
-        val width = size.width
-        drawRect(
-            Brush.horizontalGradient(
-                0f to shade.copy(alpha = cast.strength),
-                1f to shade.copy(alpha = 0f),
-                startX = cast.edge * width,
-                endX = (cast.edge + cast.penumbra) * width,
-            ),
-        )
+internal fun Modifier.shelfBookUnderShade(cover: () -> Float, shade: Color): Modifier = drawWithCache {
+    val brushes = android.util.SparseArray<Brush>()
+    val clear = shade.copy(alpha = 0f)
+    onDrawWithContent {
+        drawContent()
+        val t = cover().coerceIn(0f, 1f)
+        val closed = 1f - t
+        val ambient = BOOK_LEAF_UNDER_AMBIENT * closed * closed
+        if (ambient > 0f) drawRect(shade.copy(alpha = ambient))
+        if (t <= 0f || t >= 1f || size.width <= 0f) return@onDrawWithContent
+        withShelfBookCastShadow(t) { edge, penumbra, strength ->
+            if (strength > 0f) {
+                val ink = shade.copy(alpha = strength)
+                val key = ink.toArgb() ushr 24
+                val brush = brushes[key] ?: Brush.horizontalGradient(
+                    listOf(ink, clear), startX = 0f, endX = 1f,
+                ).also { brushes.put(key, it) }
+                val start = edge * size.width
+                val span = (edge + penumbra) * size.width - start
+                val bounds = Size(size.width / span, size.height)
+                withTransform({
+                    translate(left = start)
+                    scale(scaleX = span, scaleY = 1f, pivot = Offset.Zero)
+                }) {
+                    drawRect(brush, topLeft = Offset(-start / span, 0f), size = bounds)
+                }
+            }
+        }
     }
 }
 
-/** 把这一页每一帧的样子记下来（[ShelfBookLeaf.snapshot]），调用方直接撤掉时还能垫在底下。 */
+/** 用这一页正常绘制的显示列表做快照，离开布局后由 ghost / departure 继续持有。 */
 @Composable
 internal fun Modifier.shelfBookLeafSnapshot(leaf: ShelfBookLeaf): Modifier {
     val graphics = LocalGraphicsContext.current
-    return drawWithContent {
-        if (leaf.released) {
-            drawContent()
-            return@drawWithContent
+    DisposableEffect(leaf) {
+        leaf.attachSnapshot()
+        onDispose { leaf.detachSnapshot() }
+    }
+    return layout { measurable, constraints ->
+        val page = measurable.measure(constraints)
+        layout(page.width, page.height) {
+            if (leaf.released) {
+                page.place(0, 0)
+            } else {
+                // 外部提供的图层随绘制失效由 Compose 重录，离开布局时仍归 leaf 所有。
+                val layer = leaf.snapshot ?: graphics.createGraphicsLayer().also {
+                    leaf.snapshot = it
+                    leaf.graphics = graphics
+                }
+                page.placeWithLayer(0, 0, layer)
+            }
         }
-        val layer = leaf.snapshot ?: graphics.createGraphicsLayer().also {
-            leaf.snapshot = it
-            leaf.graphics = graphics
-        }
-        layer.record { this@drawWithContent.drawContent() }
-        drawLayer(layer)
     }
 }
 
@@ -1523,6 +1617,9 @@ private const val BOOK_CAST_PENUMBRA_SPREAD = 0.12f
 
 /** 借鉴 Apple Books Fast Fade，窄版背面的额外明暗在过中缝后的约 30° 内退去。 */
 private const val BOOK_LEAF_BACK_SHADE_SPAN = 0.17f
+
+/** 上面那一页翻到只剩这么一点（× 整页翻开）时，下面被盖住的那一页淡出。 */
+internal const val BOOK_UNDER_FADE = 0.08f
 
 /** 翻开 / 合上：书离开书架、封面掀开与盖回的弹簧；封面晚书一拍起翻，盖到一半时书开始往回飞；落稳后交接淡出。 */
 private val BOOK_FLIGHT_OPEN = MotionSprings.response<Float>(0.5f, 0.86f, 0.0005f)
@@ -1883,6 +1980,10 @@ internal fun ShelfBookTabSwitchStack(
     Box(size) {
         motion.layers.forEach { layer ->
             key(layer.tab) {
+                // 新页透明时也提前画好；已完全淡出的旧页让出显示列表。
+                val visible by remember(layer, motion) {
+                    derivedStateOf { layer.opacity > 0f || layer.tab == motion.selected }
+                }
                 val interaction = if (layer.tab == motion.selected) {
                     Modifier
                 } else {
@@ -1892,7 +1993,10 @@ internal fun ShelfBookTabSwitchStack(
                     size.graphicsLayer {
                         alpha = layer.opacity
                         translationX = layer.offset.toPx()
-                    }.onGloballyPositioned { layer.laidOut.complete(Unit) }.then(interaction),
+                    }
+                        .skipDrawWhenHidden { visible }
+                        .onPlaced { if (!layer.laidOut.isCompleted) layer.laidOut.complete(Unit) }
+                        .then(interaction),
                 ) {
                     content(layer)
                 }
@@ -1941,9 +2045,12 @@ internal fun Modifier.shelfBookTabLabelFade(
 
 /** 常规行、分隔线和页脚按钮共用的散墨。 */
 private fun GraphicsLayerScope.applyExitingRowEffect(motion: ShelfBookTabLayer, order: Int) {
-    if (!motion.enhanced) return
+    if (!motion.isTransitioning) {
+        alpha = 0f
+        return
+    }
     val p = motion.progress
-    val a = shelfBookTabExitingRowAlpha(p, order, motion.isTransitioning)
+    val a = shelfBookTabExitingRowAlpha(p, order, isTransitioning = true)
     if (a <= 0.001f) {
         alpha = 0f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) renderEffect = null
@@ -1962,13 +2069,13 @@ private fun GraphicsLayerScope.applyExitingRowEffect(motion: ShelfBookTabLayer, 
 
 private fun GraphicsLayerScope.applyEnteringRowEffect(t: Float) {
     if (t >= 1f) return
-    val inv = 1f - t
     alpha = t
+    val inv = 1f - t
     val scale = 1f - BOOK_TAB_BLOCK_SCALE_DROP * inv
     scaleX = scale
     scaleY = scale
     translationY = BOOK_TAB_BLOCK_SHIFT_Y.toPx() * inv
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (t > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         renderEffect = cachedDecalBlur(BOOK_TAB_BLOCK_BLUR.toPx() * inv)
     }
 }
@@ -1979,12 +2086,12 @@ internal fun Modifier.shelfBookTabItem(
     role: ShelfBookTabRole,
     order: Int,
     subDelay: Float = 0f,
-): Modifier = graphicsLayer {
+): Modifier = if (!motion.enhanced) this else graphicsLayer {
     if (role == ShelfBookTabRole.Exiting) {
         applyExitingRowEffect(motion, order)
         return@graphicsLayer
     }
-    if (motion.enhanced && motion.isTransitioning) {
+    if (motion.isTransitioning) {
         applyEnteringRowEffect(shelfBookTabRevealPhase(motion.progress, order, subDelay))
     }
 }
@@ -1994,11 +2101,13 @@ internal fun Modifier.shelfBookTabRuleReveal(
     motion: ShelfBookTabLayer,
     role: ShelfBookTabRole,
     order: Int,
-): Modifier = if (role == ShelfBookTabRole.Exiting) {
+): Modifier = if (!motion.enhanced) {
+    this
+} else if (role == ShelfBookTabRole.Exiting) {
     shelfBookTabItem(motion, role, order)
 } else {
     graphicsLayer {
-        if (!motion.enhanced || !motion.isTransitioning) return@graphicsLayer
+        if (!motion.isTransitioning) return@graphicsLayer
         val t = shelfBookTabRevealPhase(motion.progress, order, BOOK_TAB_RULE_SUB_DELAY)
         transformOrigin = TransformOrigin(0f, 0.5f)
         scaleX = t
@@ -2011,21 +2120,21 @@ internal fun Modifier.shelfBookTabFooterReveal(
     motion: ShelfBookTabLayer,
     role: ShelfBookTabRole,
     order: Int,
-): Modifier = graphicsLayer {
+): Modifier = if (!motion.enhanced) this else graphicsLayer {
     if (role == ShelfBookTabRole.Exiting) {
         applyExitingRowEffect(motion, order)
         return@graphicsLayer
     }
-    if (!motion.enhanced || !motion.isTransitioning) return@graphicsLayer
+    if (!motion.isTransitioning) return@graphicsLayer
     val t = shelfBookTabRevealPhase(motion.progress, order)
     if (t >= 1f) return@graphicsLayer
-    val inv = 1f - t
     alpha = t
+    val inv = 1f - t
     val scale = 1f - BOOK_TAB_FOOTER_SCALE_DROP * inv
     scaleX = scale
     scaleY = scale
     translationY = BOOK_TAB_FOOTER_SHIFT_Y.toPx() * inv
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (t > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         renderEffect = cachedDecalBlur(BOOK_TAB_FOOTER_BLUR.toPx() * inv)
     }
 }
@@ -2084,13 +2193,14 @@ internal fun ShelfBookInkText(
                 modifier = Modifier.clearAndSetSemantics { }.graphicsLayer {
                     val p = tabMotion.progress
                     val t = shelfBookTabCharPhase(p, order, idx, segments.size, subDelay)
-                    val inv = 1f - t
                     alpha = t * shelfBookTabSegmentInkAlpha(p)
+                    if (t >= 1f) return@graphicsLayer
+                    val inv = 1f - t
                     translationY = BOOK_TAB_CHAR_SHIFT_Y.toPx() * inv
                     val scale = 1f - BOOK_TAB_CHAR_SCALE_DROP * inv
                     scaleX = scale
                     scaleY = scale
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (alpha > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         renderEffect = cachedDecalBlur(BOOK_TAB_CHAR_BLUR.toPx() * inv)
                     }
                 },
@@ -2677,31 +2787,24 @@ internal fun Modifier.shelfBookMorphSpineShadow(
     morph: ShelfBookLayoutMorph,
     shade: Color,
     gutterAtStart: Boolean,
-): Modifier = drawWithContent {
-    drawContent()
-    val angle = morph.hingeAngle
-    if (angle <= 0.1f || size.width <= 0f) return@drawWithContent
-    val strength = (angle / BOOK_MORPH_HINGE_LARGE_DEG).coerceIn(0f, 1f)
+): Modifier = drawWithCache {
     val span = minOf(size.width * 0.32f, 26.dp.toPx())
-    val alpha = 0.16f * strength
-    if (gutterAtStart) {
-        drawRect(
-            Brush.horizontalGradient(
-                0f to shade.copy(alpha = alpha),
-                1f to Color.Transparent,
-                startX = 0f,
-                endX = span,
-            ),
-        )
-    } else {
-        drawRect(
-            Brush.horizontalGradient(
-                0f to Color.Transparent,
-                1f to shade.copy(alpha = alpha),
-                startX = size.width - span,
-                endX = size.width,
-            ),
-        )
+    val start = if (gutterAtStart) 0f else size.width - span
+    val end = if (gutterAtStart) span else size.width
+    val brushes = android.util.SparseArray<Brush>()
+    onDrawWithContent {
+        drawContent()
+        val angle = morph.hingeAngle
+        if (angle <= 0.1f || span <= 0f) return@onDrawWithContent
+        val strength = (angle / BOOK_MORPH_HINGE_LARGE_DEG).coerceIn(0f, 1f)
+        val ink = shade.copy(alpha = 0.16f * strength)
+        val key = ink.toArgb() ushr 24
+        val brush = brushes[key] ?: Brush.horizontalGradient(
+            colors = if (gutterAtStart) listOf(ink, Color.Transparent) else listOf(Color.Transparent, ink),
+            startX = start,
+            endX = end,
+        ).also { brushes.put(key, it) }
+        drawRect(brush)
     }
 }
 

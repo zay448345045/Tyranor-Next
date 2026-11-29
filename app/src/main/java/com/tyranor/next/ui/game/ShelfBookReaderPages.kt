@@ -545,7 +545,7 @@ private fun ScreensPage(images: List<GuideImage>, start: Int) {
     BlurCrossfade(current, Modifier.fillMaxWidth()) { i ->
         val image = images[i]
         val aspect = screenAspect(image)
-        val bitmap by rememberGuideImage(image.url, aspect, CoverDecodeTier.FLOW_LARGE)
+        val bitmap = rememberGuideImage(image.url, aspect, CoverDecodeTier.FLOW_LARGE)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -554,7 +554,7 @@ private fun ScreensPage(images: List<GuideImage>, start: Int) {
                     if (i == current && viewer != null && leaf != null) {
                         Modifier.pressSquish()
                             .clickable(interactionSource = null, indication = null, role = Role.Button) {
-                                viewer.open(leaf, ShelfScreenshotSession(images, i, bitmap) { index = it })
+                                viewer.open(leaf, ShelfScreenshotSession(images, i, bitmap.value) { index = it })
                             }
                             .semantics { contentDescription = viewDescription }
                     } else Modifier,
@@ -771,6 +771,9 @@ private fun CharacterContent(character: CharacterGuide, reader: ShelfBookReader)
 private fun CharacterProfile(character: CharacterGuide) {
     val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
     val birthdayPattern = stringResource(R.string.game_book_char_birthday_pattern)
+    val birthday = remember(character.birthday, locale, birthdayPattern) {
+        character.birthday?.let { formatBirthday(it, locale, birthdayPattern) }
+    }
     val rows = buildList {
         when (character.gender) {
             "female" -> R.string.game_book_char_female
@@ -778,7 +781,7 @@ private fun CharacterProfile(character: CharacterGuide) {
             "other" -> R.string.game_book_char_other
             else -> null
         }?.let { add(stringResource(R.string.game_book_char_gender) to stringResource(it)) }
-        character.birthday?.let { formatBirthday(it, locale, birthdayPattern) }?.let { add(stringResource(R.string.game_book_char_birthday) to it) }
+        birthday?.let { add(stringResource(R.string.game_book_char_birthday) to it) }
         character.heightCm?.let { add(stringResource(R.string.game_book_char_height) to stringResource(R.string.game_book_char_height_value, it)) }
         character.bloodType?.let {
             add(stringResource(R.string.game_book_char_blood) to stringResource(R.string.game_book_char_blood_value, it.uppercase(Locale.ROOT)))
