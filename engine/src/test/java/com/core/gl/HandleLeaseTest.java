@@ -174,14 +174,16 @@ public final class HandleLeaseTest {
     @Test
     public void cleanupRunsOutsideTheMonitor() throws Exception {
         // 清理动作在锁外执行：清理里再读 references() 不会死锁（synchronized 可重入，
-        // 死锁不会发生；这里验证的是「锁已释放」这一语义，用另一线程拿锁判定）。
+        // 死锁不会发生；这里验证的是「锁已释放」这一语义）。直接在清理回调内用
+        // Thread.holdsLock 记录，不依赖观察者线程的调度时序——否则观察者若在清理
+        // 结束之后才被调度，测试仍会通过，持锁实现就漏检了。
         CountDownLatch cleanupEntered = new CountDownLatch(1);
         CountDownLatch allowCleanup = new CountDownLatch(1);
         java.util.concurrent.atomic.AtomicReference<HandleLease> leaseRef = new java.util.concurrent.atomic.AtomicReference<>();
-        java.util.concurrent.atomic.AtomicBoolean heldMonitorInCleanup = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicBoolean heldMonitorInCleanup = new java.util.concurrent.atomic.AtomicBoolean(false);
         HandleLease lease = new HandleLease(() -> {
             HandleLease target = leaseRef.get();
-            heldMonitorInCleanup.set(target == null || Thread.holdsLock(target));
+            heldMonitorInCleanup.set(target != null && Thread.holdsLock(target));
             cleanupEntered.countDown();
             try {
                 allowCleanup.await(2, TimeUnit.SECONDS);

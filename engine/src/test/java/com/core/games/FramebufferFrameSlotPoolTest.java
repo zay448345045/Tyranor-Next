@@ -312,6 +312,69 @@ public final class FramebufferFrameSlotPoolTest {
         assertEquals(2, attemptsForA.get());
     }
 
+    /**
+     * 退后台发起的预热在 onResume 复位之后才失败：只能清理槽位，不得重新建立同尺寸闩锁。
+     *
+     * <p>这里用两个线程复现真实时序——分配器在 {@code allocateDirect} 处阻塞，主线程在这段
+     * 区间内调用 {@link FramebufferGraphicsProxy.FrameSlotPool#resetOomLatch()}，随后放行让
+     * 旧分配以 OOM 收场。</p>
+     */
+    @Test
+    public void staleWarmFailureAfterResetDoesNotRelatchAndLeavesSlotReusable() throws Exception {
+        CountDownLatch allocationStarted = new CountDownLatch(1);
+        CountDownLatch allowFailure = new CountDownLatch(1);
+        AtomicInteger allocations = new AtomicInteger();
+        FramebufferGraphicsProxy.FrameSlotPool pool = new FramebufferGraphicsProxy.FrameSlotPool(size -> {
+            int call = allocations.incrementAndGet();
+            if (call == 1) {
+                allocationStarted.countDown();
+                try {
+                    assertTrue(allowFailure.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new OutOfMemoryError("stale foreground-session OOM");
+            }
+            return ByteBuffer.allocateDirect(size);
+        });
+
+        Thread staleWarm = new Thread(() -> pool.warm(640, 480), "stale-warm");
+        staleWarm.start();
+        assertTrue(allocationStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+        // 回前台：清闩锁并推进复位代次，此时旧分配仍在锁外执行。
+        pool.resetOomLatch();
+        allowFailure.countDown();
+        staleWarm.join(5000);
+        assertFalse(staleWarm.isAlive());
+
+        // 旧代次失败不得建立闩锁：同尺寸仍可再次登记预热，槽位也未卡在预热中。
+        assertTrue("旧代次失败不得重新建立同尺寸闩锁", pool.requestWarm(640, 480));
+        FramebufferGraphicsProxy.Slot slot = pool.acquire(640, 480);
+        assertNotNull("旧代次失败后槽位必须可重新分配", slot);
+        assertEquals(2, allocations.get());
+        pool.recycle(slotIndex(slot));
+    }
+
+    /** 当前代次的失败仍须建立闩锁，阻止同尺寸逐帧重试。 */
+    @Test
+    public void currentGenerationFailureStillLatches() {
+        AtomicInteger allocations = new AtomicInteger();
+        FramebufferGraphicsProxy.FrameSlotPool pool = new FramebufferGraphicsProxy.FrameSlotPool(size -> {
+            allocations.incrementAndGet();
+            throw new OutOfMemoryError("current-generation OOM");
+        });
+
+        assertNull(pool.acquire(640, 480));
+        assertEquals(1, allocations.get());
+        assertNull(pool.acquire(640, 480));
+        assertEquals(1, allocations.get());
+        // 复位后推进代次，闩锁解除但旧槽位不残留。
+        pool.resetOomLatch();
+        assertNull(pool.acquire(640, 480));
+        assertEquals(2, allocations.get());
+    }
+
     private static int slotIndex(FramebufferGraphicsProxy.Slot slot) {
         try {
             java.lang.reflect.Field indexField = FramebufferGraphicsProxy.Slot.class.getDeclaredField("index");

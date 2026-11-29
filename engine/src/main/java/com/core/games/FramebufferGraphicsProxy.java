@@ -156,6 +156,10 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
         // 槽级「预热中」状态位：warm() 把 allocateDirect 放在锁外执行，靠它防止
         // 两个预热选中同一槽、也防止 tryAcquire 在回填前读到半成品槽。
         private final boolean[] warming = new boolean[FRAME_SLOT_COUNT];
+        // 预热代次：选槽时在锁内记下当时的复位代次并随结果带回，回填时只有代次仍是当前
+        // 代次才允许建立 OOM 闩锁。否则「退后台时发起、回前台复位后才失败」的旧分配会
+        // 把 onResume 已清掉的闩锁重新钉死，同尺寸再也无法预热。
+        private int oomResetGeneration;
 
         FrameSlotPool() {
             this(ByteBuffer::allocateDirect);
@@ -253,8 +257,10 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
          */
         void warm(int width, int height) {
             if (width <= 0 || height <= 0 || !frameWithinBudget(width, height)) return;
-            int target = reserveWarmSlot(width, height);
-            if (target < 0) return;
+            int[] reserved = reserveWarmSlot(width, height);
+            if (reserved == null) return;
+            int target = reserved[0];
+            int generation = reserved[1];
             ByteBuffer allocated = null;
             OutOfMemoryError failure = null;
             try {
@@ -262,11 +268,16 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
             } catch (OutOfMemoryError oom) {
                 failure = oom;
             }
-            finishWarmSlot(target, width, height, allocated, failure);
+            finishWarmSlot(target, generation, width, height, allocated, failure);
         }
 
-        /** 锁内第一步：选定一个空闲槽并标记预热中（同时摘掉旧缓冲）；无需分配时返回 -1。 */
-        private synchronized int reserveWarmSlot(int width, int height) {
+        /**
+         * 锁内第一步：选定一个空闲槽并标记预热中（同时摘掉旧缓冲）；无需分配时返回 null。
+         *
+         * @return {@code {槽号, 选槽时的复位代次}}，供 {@link #finishWarmSlot} 判定失败结果是否仍然有效
+         */
+        @Nullable
+        private synchronized int[] reserveWarmSlot(int width, int height) {
             if ((oomFailedWidth != 0 || oomFailedHeight != 0)
                     && (width != oomFailedWidth || height != oomFailedHeight)) {
                 oomFailedWidth = 0;
@@ -275,14 +286,14 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
             for (int i = 0; i < FRAME_SLOT_COUNT; i++) {
                 if (warming[i]) {
                     // 同尺寸预热已在途，等它回填即可；其它尺寸的在途预热不占本槽。
-                    if (widths[i] == width && heights[i] == height) return -1;
+                    if (widths[i] == width && heights[i] == height) return null;
                     continue;
                 }
                 if (!inFlight[i] && buffers[i] != null && widths[i] == width && heights[i] == height) {
-                    return -1;
+                    return null;
                 }
             }
-            if (oomFailedWidth == width && oomFailedHeight == height) return -1;
+            if (oomFailedWidth == width && oomFailedHeight == height) return null;
             for (int i = 0; i < FRAME_SLOT_COUNT; i++) {
                 if (inFlight[i] || warming[i]) continue;
                 // 先清空旧缓冲再分配（R17-23）：失败时槽位不能残留旧尺寸的半成品。
@@ -290,20 +301,32 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
                 buffers[i] = null;
                 widths[i] = width;
                 heights[i] = height;
-                return i;
+                // 与选槽同一把锁记录复位代次：分配在锁外，期间 resetOomLatch() 可能推进代次。
+                return new int[]{i, oomResetGeneration};
             }
-            return -1;
+            return null;
         }
 
-        /** 锁内第三步：回填分配结果并解除预热标记；OOM 时按尺寸闩锁、槽位回到空态。 */
-        private synchronized void finishWarmSlot(int index, int width, int height,
+        /**
+         * 锁内第三步：回填分配结果并解除预热标记；OOM 时按尺寸闩锁、槽位回到空态。
+         *
+         * <p>失败只有落在<strong>当前</strong>复位代次上才写 OOM 闩锁——退后台时发起、回前台
+         * {@link #resetOomLatch()} 之后才回来的旧失败结果，只能把槽位清理回空态，不得重新
+         * 钉死已由 {@code onResume()} 清除的同尺寸闩锁。无论代次是否匹配，槽的 warming 标记
+         * 与尺寸都要清回零，否则该槽会永久停留在预热中。</p>
+         */
+        private synchronized void finishWarmSlot(int index, int generation, int width, int height,
                                                  @Nullable ByteBuffer allocated,
                                                  @Nullable OutOfMemoryError failure) {
             warming[index] = false;
             if (failure != null) {
-                Log.w(TAG, "Frame buffer allocation failed; latching until the size changes", failure);
-                oomFailedWidth = width;
-                oomFailedHeight = height;
+                if (generation == oomResetGeneration) {
+                    Log.w(TAG, "Frame buffer allocation failed; latching until the size changes", failure);
+                    oomFailedWidth = width;
+                    oomFailedHeight = height;
+                } else {
+                    Log.i(TAG, "Stale warmup failure after foreground reset; not re-latching");
+                }
                 widths[index] = 0;
                 heights[index] = 0;
                 return;
@@ -334,6 +357,8 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
         synchronized void resetOomLatch() {
             oomFailedWidth = 0;
             oomFailedHeight = 0;
+            // 推进复位代次：此前发起的在途预热若随后失败，不得把闩锁重新建立。
+            oomResetGeneration++;
         }
     }
 

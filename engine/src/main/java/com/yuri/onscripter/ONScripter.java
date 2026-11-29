@@ -1349,6 +1349,16 @@ public class ONScripter extends SDLActivity {
                         if (surface != null) {
                             surface.mIsSurfaceReady = false;
                         }
+                        // 确认暂停已落到 SDL 状态机：handleNativeState() 先同步调用 nativePause()，
+                        // 再由 SDL 在销毁窗口时（onNativeSurfaceDestroyed → SDL_WaitForBackup）有界
+                        // 等待渲染线程释放旧 EGL 上下文。这里只在它没有推进到 PAUSED（例如
+                        // mSurface 为空导致提前返回）时留痕，绝不在 UI 线程 sleep 轮询——渲染
+                        // 线程的上下文释放由 SDL 自己的有界等待保证。
+                        if (wasResumed
+                                && SDLActivity.mCurrentNativeState != SDLActivity.NativeState.PAUSED) {
+                            Log.w(TAG, "SDL native state not PAUSED after pause request; "
+                                    + "surface teardown will rely on SDL's bounded backup wait");
+                        }
                     } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
                         Log.w(TAG, "Failed to pause SDL native thread before fallback teardown", t);
                     }
@@ -1388,6 +1398,15 @@ public class ONScripter extends SDLActivity {
                 public void onNativeSurfaceChanged() {
                     try {
                         SDLActivity.onNativeSurfaceChanged();
+                        // 直出 Surface 重建成功即独立恢复就绪标志：SDL 回退前已暂停时
+                        // resumeNativeAfterFallback() 不会被调用，若只由它置位，标志会一直
+                        // 停在 pauseNativeForTeardown() 写入的 false，此后 handleNativeState()
+                        // 永远不会把原生线程拉回来。Surface 无效时保持未就绪。
+                        Surface direct = SDLActivity.getNativeSurface();
+                        SDLSurface surface = mSurface;
+                        if (surface != null && direct != null && direct.isValid()) {
+                            surface.mIsSurfaceReady = true;
+                        }
                     } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
                         Log.w(TAG, "Failed to notify SDL of direct surface fallback", t);
                     }
@@ -1396,10 +1415,8 @@ public class ONScripter extends SDLActivity {
                 @Override
                 public void resumeNativeAfterFallback() {
                     try {
-                        SDLSurface surface = mSurface;
-                        if (surface != null) {
-                            surface.mIsSurfaceReady = true;
-                        }
+                        // 就绪标志已由 onNativeSurfaceChanged() 按直出 Surface 是否有效
+                        // 独立恢复；这里只负责运行态（不重复按「是否暂停过」写标志）。
                         if (uiResumed && !isFinishing() && !isDestroyed()) {
                             SDLActivity.mNextNativeState = SDLActivity.NativeState.RESUMED;
                             SDLActivity.handleNativeState();

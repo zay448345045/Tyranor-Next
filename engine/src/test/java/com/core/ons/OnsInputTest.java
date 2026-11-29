@@ -19,7 +19,7 @@ public final class OnsInputTest {
     public void touchscreenIsNotMisidentifiedAsMouse() {
         int touchscreenSource = InputDevice.SOURCE_TOUCHSCREEN; // 4098 (0x1002)
         int mouseSource = InputDevice.SOURCE_MOUSE;             // 8194 (0x2002)
-        int mouseRelativeSource = 12290;                        // 0x3002
+        int legacyRelativeSource = 12290;                       // 0x3002（历史注释值）
 
         // The historical buggy condition bit-tested SOURCE_MOUSE against a touchscreen source.
         boolean buggyCondition = (touchscreenSource & InputDevice.SOURCE_CLASS_POINTER) != 0
@@ -28,11 +28,25 @@ public final class OnsInputTest {
 
         assertFalse(OnsInput.isMouseSource(touchscreenSource, MotionEvent.TOOL_TYPE_FINGER));
         assertTrue(OnsInput.isMouseSource(mouseSource, MotionEvent.TOOL_TYPE_MOUSE));
-        assertTrue(OnsInput.isMouseSource(mouseRelativeSource, MotionEvent.TOOL_TYPE_MOUSE));
-        assertTrue(OnsInput.isMouseSource(InputDevice.SOURCE_MOUSE_RELATIVE, MotionEvent.TOOL_TYPE_UNKNOWN));
+        assertTrue(OnsInput.isMouseSource(legacyRelativeSource, MotionEvent.TOOL_TYPE_MOUSE));
         // Tool-type fallback: a mouse that reports a generic source still routes to onNativeMouse.
         assertTrue(OnsInput.isMouseSource(InputDevice.SOURCE_UNKNOWN, MotionEvent.TOOL_TYPE_MOUSE));
         assertFalse(OnsInput.isMouseSource(InputDevice.SOURCE_UNKNOWN, MotionEvent.TOOL_TYPE_FINGER));
+    }
+
+    /**
+     * 相对鼠标（`SOURCE_MOUSE_RELATIVE` = 0x00020004）不含 `SOURCE_MOUSE` 位，且真实设备上报的
+     * tool type 为 `TOOL_TYPE_UNKNOWN`：必须按来源常量显式识别，否则整段鼠标事件被当触控丢掉。
+     */
+    @Test
+    public void relativeMouseSourceWithUnknownToolTypeIsAMouse() {
+        assertEquals(0x00020004, InputDevice.SOURCE_MOUSE_RELATIVE);
+        assertTrue(OnsInput.isMouseSource(InputDevice.SOURCE_MOUSE_RELATIVE, MotionEvent.TOOL_TYPE_UNKNOWN));
+        assertTrue(OnsInput.isMouseSource(
+                InputDevice.SOURCE_MOUSE_RELATIVE | InputDevice.SOURCE_CLASS_POINTER,
+                MotionEvent.TOOL_TYPE_UNKNOWN));
+        // 反例：触摸屏 + 手指仍不得判成鼠标。
+        assertFalse(OnsInput.isMouseSource(InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.TOOL_TYPE_FINGER));
     }
 
     @Test

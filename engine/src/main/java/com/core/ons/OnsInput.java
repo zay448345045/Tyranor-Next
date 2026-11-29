@@ -30,9 +30,12 @@ public final class OnsInput {
 
     /** 与 {@link #isMouseDevice} 同源的纯判定，便于在 JVM 上直接回归。 */
     static boolean isMouseSource(int source, int toolType) {
+        // 真实设备上报的相对鼠标来源：SOURCE_MOUSE_RELATIVE = 0x00020004（不含
+        // SOURCE_MOUSE 位），tool type 常为 TOOL_TYPE_UNKNOWN，必须按来源常量显式识别。
+        // 兼容历史注释里的 12290（0x3002，旧常量值），也一并接受。
         if (source == SOURCE_MOUSE_ABSOLUTE_LEGACY || source == SOURCE_MOUSE_RELATIVE_LEGACY) return true;
-        if ((source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) return true;
         if ((source & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE) return true;
+        if ((source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) return true;
         return toolType == MotionEvent.TOOL_TYPE_MOUSE;
     }
 
