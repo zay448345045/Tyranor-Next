@@ -2,6 +2,7 @@ package com.tyranor.next.core.engine.graphics
 
 import com.core.engine.LaunchContract
 import com.core.gl.GraphicsFilterChain
+import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.settings.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -40,6 +41,34 @@ class GraphicsLaunchPolicyTest {
         val capability = GraphicsCapabilities.forRuntime(GraphicsFamily.SIGLUS)
         val extras = GraphicsLaunchPolicy.extras(saved, capability)
         assertTrue(capability.supported)
+        assertEquals("v1:m,!deblur,lanczos", extras[LaunchContract.GRAPHICS_FILTER_CHAIN])
+        assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ENABLED])
+        assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ANALYZER])
+        val disabled = GraphicsLaunchPolicy.extras(saved.copy(enabled = false), capability)
+        assertEquals(false, disabled[LaunchContract.GRAPHICS_FILTER_ENABLED])
+        assertEquals(false, disabled[LaunchContract.GRAPHICS_FILTER_ANALYZER])
+    }
+
+    @Test fun framebufferModesShareTheSiglusFamilyChain() {
+        // RealLive / AVG32 / UK2 与 Siglus 共用 libsiglus.so，滤镜设置同属 SIGLUS 族：
+        // 不新增加载族，启动仍走 siglusGraphics 解析值。
+        val capability = GraphicsCapabilities.forRuntime(GraphicsFamily.SIGLUS)
+        val extras = GraphicsLaunchPolicy.extras(saved, capability)
+        assertTrue(capability.supported)
+        assertFalse(capability.runtimeDependent)
+        assertEquals("v1:m,!deblur,lanczos", extras[LaunchContract.GRAPHICS_FILTER_CHAIN])
+        assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ENABLED])
+        assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ANALYZER])
+        val disabled = GraphicsLaunchPolicy.extras(saved.copy(enabled = false), capability)
+        assertEquals(false, disabled[LaunchContract.GRAPHICS_FILTER_ENABLED])
+        assertEquals(false, disabled[LaunchContract.GRAPHICS_FILTER_ANALYZER])
+    }
+
+    @Test fun onsEngineSharesTheOrderedChainWithoutRuntimeGating() {
+        val capability = GraphicsCapabilities.forRuntime(GraphicsFamily.ONS)
+        val extras = GraphicsLaunchPolicy.extras(saved, capability)
+        assertTrue(capability.supported)
+        assertFalse(capability.runtimeDependent)
         assertEquals("v1:m,!deblur,lanczos", extras[LaunchContract.GRAPHICS_FILTER_CHAIN])
         assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ENABLED])
         assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ANALYZER])
@@ -187,6 +216,60 @@ class GraphicsLaunchPolicyTest {
             assertEquals(true, request[LaunchContract.ARTEMIS_GRAPHICS_REQUESTED_ENABLED])
             assertEquals(true, request[LaunchContract.ARTEMIS_GRAPHICS_REQUESTED_ANALYZER])
             assertEquals(GraphicsSettingsCodec.encodeChain(saved.chain), request[LaunchContract.GRAPHICS_FILTER_CHAIN])
+        }
+    }
+
+    /**
+     * 内置宿主的「引擎 → 消费哪个族的设置」接线（R18-17）：
+     * RealLive / AVG32 / UK2 走 `siglus_graphics_v1`，ONS 走 `ons_graphics_v1`，
+     * 其余引擎没有内置滤镜宿主。这里的两个设置故意用不同的链，接线串了会立刻暴露。
+     */
+    @Test fun launchedEnginesConsumeTheirOwnFamilySettings() {
+        val siglus = saved.copy(chain = listOf(GraphicsNode("lanczos")))
+        val ons = saved.copy(chain = listOf(GraphicsNode("s")))
+        val siglusChain = GraphicsSettingsCodec.encodeChain(siglus.chain)
+        val onsChain = GraphicsSettingsCodec.encodeChain(ons.chain)
+
+        for (engine in listOf(EngineType.SIGLUS, EngineType.REALLIVE, EngineType.AVG32, EngineType.UK2)) {
+            val extras = GraphicsLaunchPolicy.launchedExtras(engine, siglus, ons)!!
+            assertEquals("$engine must consume siglusGraphics", siglusChain,
+                extras[LaunchContract.GRAPHICS_FILTER_CHAIN])
+            assertEquals(true, extras[LaunchContract.GRAPHICS_FILTER_ENABLED])
+            assertEquals(GraphicsFamily.SIGLUS, GraphicsLaunchPolicy.launchedFamily(engine))
+        }
+
+        val onsExtras = GraphicsLaunchPolicy.launchedExtras(EngineType.ONS, siglus, ons)!!
+        assertEquals(onsChain, onsExtras[LaunchContract.GRAPHICS_FILTER_CHAIN])
+        assertEquals(true, onsExtras[LaunchContract.GRAPHICS_FILTER_ENABLED])
+        assertEquals(GraphicsFamily.ONS, GraphicsLaunchPolicy.launchedFamily(EngineType.ONS))
+
+        // 没有内置滤镜宿主的引擎：既没有族，也不生成 extras（不静默借用别人的设置）。
+        for (engine in listOf(EngineType.KIRIKIRI, EngineType.ARTEMIS, EngineType.TYRANO,
+                EngineType.XSYS35, EngineType.UNKNOWN)) {
+            assertNull(engine.toString(), GraphicsLaunchPolicy.launchedFamily(engine))
+            assertNull(engine.toString(), GraphicsLaunchPolicy.launchedExtras(engine, siglus, ons))
+        }
+    }
+
+    /** 内置宿主下发的键集与族能力无关：SIGLUS / ONS 都是可运行时直接支持的族。 */
+    @Test fun launchedExtrasCarryTheFullGraphicsContract() {
+        val keys = setOf(LaunchContract.GRAPHICS_FILTER_CHAIN, LaunchContract.GRAPHICS_FILTER_ENABLED,
+            LaunchContract.GRAPHICS_FILTER_ANALYZER, LaunchContract.GRAPHICS_FILTER_ANALYZER_POSITION,
+            LaunchContract.GRAPHICS_FILTER_REFRESH_INTERVAL_MS)
+        for (engine in listOf(EngineType.SIGLUS, EngineType.REALLIVE, EngineType.AVG32,
+                EngineType.UK2, EngineType.ONS)) {
+            assertEquals(engine.toString(), keys,
+                GraphicsLaunchPolicy.launchedExtras(engine, saved, saved)!!.keys)
+        }
+    }
+
+    /** 主开关关闭时，即使链有效也不得请求滤镜——两个内置族一致。 */
+    @Test fun launchedExtrasRespectTheMasterSwitch() {
+        for (engine in listOf(EngineType.REALLIVE, EngineType.ONS)) {
+            val off = saved.copy(enabled = false)
+            val extras = GraphicsLaunchPolicy.launchedExtras(engine, off, off)!!
+            assertEquals(false, extras[LaunchContract.GRAPHICS_FILTER_ENABLED])
+            assertEquals(false, extras[LaunchContract.GRAPHICS_FILTER_ANALYZER])
         }
     }
 

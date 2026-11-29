@@ -30,7 +30,7 @@
 
 ### krkrsdl3（OpenGL）
 
-只支持当前固定 OpenGL 库；软件渲染和未知库身份保留原路径。适配器不替换 Live2D 使用的呈现 Hook，也不读取渲染后端的私有纹理句柄；在完整舞台合成期间，将默认帧缓冲重定向到按游戏逻辑像素尺度建立的画布。
+只支持当前固定 OpenGL 库；软件渲染和未知库身份保留原路径。OpenGL 模式下适配器不替换 Live2D 使用的呈现 Hook，也不读取渲染后端的私有纹理句柄；在完整舞台合成期间，将默认帧缓冲重定向到按游戏逻辑像素尺度建立的画布。
 
 画布保留物理窗口中可能出现的全部叠加内容，包括帧内新增或改变显隐的叠加层。内容均位于主舞台内时，滤镜输入通过整数裁剪恢复为主舞台尺寸；叠加内容延伸到主舞台外时，处理完整逻辑画布，分析器显示实际画布尺寸。两种路径均保留引擎原有的物理输入映射。
 
@@ -94,6 +94,38 @@ owner 确认断开显示，再由 engine owner 确认替换私有 producer，最
 
 自研 Artemis 的画质增强接入等待 [artemis-compat PR #11](https://github.com/Weiss-UltimateSavior/artemis-compat/pull/11) 合并。
 
+### RealLive / AVG32 / UK2（CPU 帧缓冲模式）
+
+这三个引擎不是独立引擎族：它们与 Siglus 共用同一 `libsiglus.so`（`game_launcher` 运行库），只是前端 API 不同——Siglus 走 wgpu 舞台，它们走 `game_fb_*` C ABI 逐帧输出 CPU RGBA8 帧。因此**滤镜设置与单游戏覆盖沿用 Siglus 的滤镜族（`GraphicsFamily.SIGLUS`）**，不另立偏好键。
+
+滤镜模式下宿主把 CPU 帧拷进复用的直接缓冲（3 槽轮转，latest-wins），交给 `FramebufferGraphicsProxy` 在独立 GLES 线程执行共用滤镜链，`TextureView` 承接呈现。与 Siglus 舞台路线的差异由数据流决定：
+
+- **无 producer Surface**：引擎不持有任何显示窗口，输入纹理用 `glTexImage2D` 直接上传。引擎帧自顶向下，上传后是顶左行序纹理，滤镜链经 `renderCroppedTexture(..., topLeft=true)` 保持物理行序，呈现着色器做一次 V 翻转；方向约定同[公共方向接口](graphics-filter-coordinates.md)。
+- **启动期一次决定**：与 Siglus 宿主策略一致，严格解析 wire 协议，禁用、空链、无活跃节点或解析失败都保留经典 Bitmap 路径；链配置在启动后不迁移。
+- **失败回退而非暂停**：Siglus 滤镜路径失败时保持私有 producer 暂停呈现；这三者的经典 Bitmap 路径不依赖任何外部资源，因此终端失败（EGL/GLES3 初始化、上下文丢失、交换失败、开始产帧后仍无任何帧呈现的看门狗超时）回退经典 Bitmap 呈现并释放滤镜资源；attach 良性失败（窗口销毁竞态）由宿主按 1Hz 重挂自愈，不升级为回退。看门狗判据是「最近一次成功 `eglSwapBuffers` 的时间戳」而不是「输出面还在」：接上了却一帧不出（帧被池门拒绝、同尺寸 OOM 闩锁、引擎停摆）同样会超时回退。另有 60s 启动最终期限兜底「引擎始终不产帧」；看门狗在首次观察到引擎有效产帧尺寸时武装（引擎开始产帧、尚未申请槽位），暂停期间撤销；判活同时要求「输出面仍在」，输出面丢失后立即视为非健康态起表（1Hz 重挂自愈救回、超时则回退），不会因「最近呈现过」而在健康窗口内被误判成健康。健康态按 5s 低频巡检（与 ONS 宿主同口径，不复用 10s 超时窗自轮询）、非健康期按剩余窗口采样，超时窗本身（10s）不变；断流回退时延按形态分别量化（推导口径：断流至下一巡检点才被观测到，非健康基线自观测点起算、计满完整窗口才回退）：输出面丢失（判活即刻非健康、无呈现窗前置）≈ 窗口 + 至多一次巡检间隔（约 10-15s）；呈现断流（含持续被池门拒绝、始终未呈现）须先耗尽 10s 呈现窗再加自观测点计满的完整窗口，≈ 2×窗口（约 20-25s）。滤镜节点级失败沿用共享执行器语义：按预算/分块降级为未滤镜呈现并在分析器如实上报（`SIZE_UNAVAILABLE`），不整体回退。
+- **视口为纯等比 fit**：经典路径的「接近整数倍取整」不进入滤镜路径；呈现视口与触摸映射共用同一 `FramebufferViewport`，口径单一。
+- **不改动运行库**：`libsiglus.so`、`games_bridge.cpp`、`NativeGames.java` 均保持原样；不涉及 PLT/vtable hook 与内核身份校验。
+- 能力在设置与启动侧恒可配置（与 Siglus 共用 `GraphicsFamily.SIGLUS`）；GLES 3.0 不可用不是独立预判，而是 EGL/GLES3 上下文创建失败在宿主侧涌现为经典路径回退。EGL 清理共享 `EglTeardown` 不变式，重试按有界指数退避执行共 5 次尝试（4 次退避间隔：1s / 2s / 4s / 8s）；重试耗尽时按 `GraphicsProxyResourceSlots` 契约一律保留驱动句柄与资源名额至进程退出（绝不跨线程析构仍在被驱动引用的 `ANativeWindow`，也不提前归还名额）。进程容量为 2，即同进程最多两次永久清理失败耗尽名额，满额后后续会话直接降级直出，保留表天然以进程容量为上界、不会无界增长；`FramebufferGraphicsProxy` / `OnsGraphicsProxy` / `SiglusGraphicsProxy` 三份代理共用 `EglTeardown` 的不变式（解绑门禁、只在销毁成功时置空句柄、确认销毁上下文后清理 GL 名、有界指数退避与按需 `eglTerminate`），`ArtemisOfficialSurfaceProxy` 保留一份**等价但未迁移**的既有实现（自身 `eglReleaseThread` + 直调 `EGL14`，退避式 `RELEASE_RETRY_MS << (attempt-1)` 在 `MAX_RELEASE_ATTEMPTS=5` 内与 `EglTeardown.retryDelayMs` 数值相同），待单独提交迁移。
+- **启动期限与看门狗口径收为纯状态机**：`FilterStartupBudget`（60s 最终期限、暂停按**剩余**期限继续、OP 播片冻结且播完重置完整窗口）与 `FilterOutputWatchdog`（`RECENT_PRESENTATION` / `PERSISTENT_OUTPUT` 两种判活）下沉到 `com.core.gl`，Framebuffer 与 ONScripter 两个宿主只负责投递 `Handler` 消息；两者的判定与计时可在 JVM 上按固定时间戳验证（`FilterStartupBudgetTest` / `FilterOutputWatchdogTest`），不必靠真机复现。反复前后台切换不再把最终期限一路顺延（此前每回前台都重投完整 60s）。
+- **纹理所有权交接不再依赖「detach 同步派发」**：两个宿主的 `TextureView` 拆视图路径不再摘 `SurfaceTextureListener`，改由粘性 `leaseOwnedTexture` 标志表达「这块纹理归显示租约」；销毁回调恒按标志返回 `!owned`，即使 detach 被推迟到调用返回之后也不会出现「框架自行释放 + 租约再释放一次」的双重释放。
+- **producer 索取超时不再是终端失败**：`OnsGraphicsProxy.getProducerSurface(width, height, waitMs)` 的等待预算显式可传（默认 5s，ONScripter 首次索取用与 60s 启动期限同源的 15s 并在预算内重试），超时只放弃**本轮**返回；worker 随后完成配置后下一次请求会命中已发布的舞台，一次慢初始化不再永久失去本会话滤镜。
+- **滤镜 → 经典回退首帧不再在 UI 线程全量分配**：`FrameSlotPool.acquire()`（同步两步取槽）拆成 UI 侧的 `tryAcquire`（只命中已分配同尺寸空闲槽）与 GL worker 侧的 `warm`（真正的 `allocateDirect`），代理侧的生产入口 `FramebufferGraphicsProxy.acquireSlot` 只在 UI 线程做 `tryAcquire`，未命中则把 `warm` 投递到 GL worker；首次出现尺寸 / 中途改尺寸期间丢帧按 latest-wins 处理；经典 Bitmap 路径同样改为后台线程预热后再逐帧呈现。
+- **`SiglusGraphicsProxy.detach()` 隔离租约释放异常**（与 `dispose()` 对齐），`FramebufferGameActivity.onSurfaceTextureAvailable` 在建租约失败时清空 `displayTexture`，`EngineSurfaceStartupController.onPause()/onWindowFocusChanged()` 补齐 `disposed` 守卫。
+
+验证边界：完成 JVM 回归（app 侧滤镜策略 / 能力 / 编解码 / 引擎↔滤镜族交叉校验 + engine 侧宿主策略 / 视口 / 帧槽池 / 代理租约 / 启动期限与看门狗状态机用例）、Debug 应用构建、`:engine:lintDebug` 与 `:app:lintDebug`（全量任务因 untouched `org.libsdl.app32` 与本机 `local.properties` 以非零状态退出，按改动文件过滤结果为 **0 errors**，改动行仅余 5 条已登记的 `ClickableViewAccessibility` 警告与 `EngineStartupOverlay` 原声明行 `ViewConstructor` 警告，非全量 Lint 通过）与多轮静态审查；`:app:assembleRelease` 未执行（无命令、结果、版本与设备记录），Release 构建未验证；审查修复前曾通过 ADB 在连接设备 `Samsung SM-X710`（Android 15 / API 35、`Qualcomm Adreno (TM) 740`、`OpenGL ES 3.2 V@0676.71`、2560×1600，`com.tyranor.next.test` `1.73`）上完成短实机测试：**AVG32《Kanon》**（输入 `640×480` → `VN-SR C16 × 2` + `Resize 0.83X` → 输出 `2133×1600`，`90 FPS` / `GPU 10.4ms`，首帧揭层并触控推至标题画面，无 `FATAL`）与 **RealLive《Little Busters! EX》**（输入 `800×600` → `VN-SR C16` + `Resize 1.33X` → 输出 `2133×1600`，`51–80 FPS` / `GPU 6.4–10.4ms`，首帧揭层并稳定进入首屏选择界面，无 `FATAL`）；**设备端无 UK2 样本，UK2 未实测**（运行库 `libsiglus.so` 与 `games_bridge.cpp` 未改动）。该批记录采集于审查修复之前，仅作历史实机参考，不构成本轮审查修改后的实机回归验收，也不替代全量 RealLive / AVG32 / UK2 样本兼容性、长时间游玩或各分支回退路径的独立专项覆盖。TextureView 销毁回调时序已按 AOSP `frameworks/base` `main` 分支 `core/java/android/view/ViewGroup.java` 与 `core/java/android/view/TextureView.java` 源码确认（`ViewGroup.removeViewInternal` 对子 View 同步派发 detach；`TextureView.onDetachedFromWindowInternal → releaseSurfaceTexture` 同步回调 listener，返回 `false` 时框架不释放 SurfaceTexture，所有权移交客户端，与显示租约契约一致），但两个宿主已不再**依赖**该时序：纹理所有权改由粘性 `leaseOwnedTexture` 标志表达（销毁回调恒按标志返回 `!owned`，宿主拆视图时不摘 `SurfaceTextureListener`），因此自定义转场、布局期移除或 OEM 差异导致的延迟 detach 也不会走到「框架自行释放 + 租约再释放一次」的双重释放路径。
+
+### ONScripter
+
+采用**方案 B（vendored SDL2 胶水代理路线）**接入共用画质滤镜链：
+
+- **无 native hook 与重编**：不改动 `libonsyuri.so`、`libSDL2.so` 及其它依赖库；借助仓库内 vendored SDL2 Java 胶水层（`org.libsdl.app`），通过重写 `ONScripter.createSDLSurface()` 返回扩展类 `OnsSurface`。
+- **1:1 舞台缓冲供给**：SDL2 在 `initSDL()` 读取脚本后调用 `SDL_CreateWindow()`，底层经 JNI `Android_JNI_GetNativeWindow()` 触发 `SDLActivity.getNativeSurface()` → `OnsSurface.getNativeSurface()` → `ONScripter.provideProxySurface()`，由 `ONScripter` 调用 `nativeGetWidth()` / `nativeGetHeight()`（未就绪时回退 `getLogicalWidth()` / `getLogicalHeight()`）取得脚本实际逻辑尺寸（例如 640×480 或 800×600）；`OnsSurface` 仅通过 `SurfaceProvider` 接口回调宿主，本身不调用 native 方法。代理 `SurfaceTexture` 以该尺寸为默认缓冲大小，SDL2 内部 render rect 完全充满缓冲（`x=0, y=0, w=width, h=height`），实现 1:1 无黑边渲染。
+- **消费与滤镜管线**：`OnsGraphicsProxy` 在专用 GLES 线程（`ONS-GLES`）监听 `SurfaceTexture` 帧可用信号，将 OES 外部纹理标准化采样到 2D 纹理，执行共用画质滤镜链（`GraphicsFilterPipeline`），并通过 `TextureView`（`TextureDisplayWindow`）完成等比 fit 呈现。
+- **触点映射**：`TextureView` 拦截触控事件，通过 `OnsViewport` 将物理触点精确换算为 `[0.0, 1.0]` 归一化舞台坐标，再派发给 `SDLActivity.onNativeTouch()`，保证在任意屏幕比例与黑边填充下触控点与画面元素像素级对齐。
+- **回退与输入边界**：全局与单游戏 ONS 画质设置直接复用既有超分前后端，保留引擎原有 `--sharpness` 设置与传递，不增加互斥逻辑或额外 UI（两者同时开启会叠加锐化与双份 GLES 管线开销，开启超分滤镜时建议关闭内置 `--sharpness`）；滤镜模式固定以 1:1 逻辑舞台配合 `OnsViewport.fit(...)` 等比呈现，「拉伸全屏（`stretchFull` / `--fullscreen2`）」仅在经典直出路径或回退直出后生效。任何 GLES 故障或资源配额耗尽时，代理通知宿主回退至经典 Surface 直出路径：先摘除 `TextureView`（按粘性所有权归还 UI 引用、由显示租约释放纹理，避免二次 `release()`；不摘销毁监听，不依赖 detach 同步派发），再由 `OnsDirectFallback` 执行 `pauseNativeForTeardown()`（先暂停 SDL 原生渲染线程并释放旧 EGL 上下文）→ `onNativeSurfaceDestroyed()` → `onNativeSurfaceCreated()`（若直出 Surface 有效，让 SDL 重取直出 `ANativeWindow`；随包 `libSDL2.so` 反汇编确认 `onNativeSurfaceDestroyed` 会将 `native_window` 置空而 `onNativeSurfaceChanged` 不会重取窗口）→ `OnsSurface.restoreDirectGeometry()`（将触点归一化分母与 SDL 逻辑分辨率一起写回**物理窗口尺寸**，取自 `surfaceChanged` 记录的物理值；回退后不再走 `SDLSurface.surfaceChanged`，不写回则触点整体偏移且无法自愈）→ `onNativeSurfaceChanged()` → `resumeNativeAfterFallback()`（仅当先前处于运行态且直出有效时恢复原生渲染），最后释放代理。回退本身也是加载层的揭层点：滤镜失败、输出超时、或滤镜模式 60s 内始终没有首帧（OP 视频播放期间顺延并在播片结束后重置完整 60s 窗口），都先回退再 `reveal()`；不会停在永久加载层，也不会弹出不可关闭的「启动失败」面板。ONS 看门狗判活恒为「输出面还在」：stage 未配好或 OP 视频播放期间不计时；首帧前只要输出面仍在就不单独计时，首帧时机（含 10-60s 内出首帧的慢首帧）交由 60s 启动期限兜底，不再被看门狗在期限前按 10s 静默降级；输出面丢失（含首帧前）按 10s 窗口回退并由 1Hz 重挂自愈，稳态下的瞬时断连从断连那刻重新起表。触点按 `(deviceId, pointerId)` 跟踪已派发 DOWN 及各自最后坐标（失视口吞掉 POINTER_DOWN 的后续 MOVE/UP 不发送，多指合成 UP 仅使用抬起手指自身坐标），鼠标事件与触控按设备类型独立维护，`ACTION_CANCEL` 固定归零鼠标按钮掩码、`ACTION_UP` 保留真实 `0` 掩码，滚轮与压力均过滤非有限值。直出回退的完整 SDL 序列已完成随包 `libSDL2.so` 反汇编确认与 JVM 编排测试，**设备触发看门狗回退仍待真机实测**。
+
+验证边界：完成 JVM 单元测试回归（宿主策略、视口 letterbox 计算与触控/滚轮映射、窗口引用计数生命周期、App 侧能力/编解码/覆盖分区/启动参数）、Debug 应用编译与代码静态审查（`:app:assembleRelease` 未执行、Release 构建未验证）；审查修复前曾通过 ADB 在连接设备 `Samsung SM-X710`（Android 15 / API 35、`Qualcomm Adreno (TM) 740`、`OpenGL ES 3.2 V@0676.71`，`com.tyranor.next.test` `1.73`）上完成 **ONScripter《美少女万花镜1》** 短实机测试：`OnsSurface` 拦截 `surfaceChanged`（`physical=2560×1600`），代理从初值 `640×480` 动态切至游戏原生舞台 `800×450`（`120Hz`），`VN-SR C16 + Resize (1.6X)` 输出 `2560×1440`（`10 FPS / GPU 6.5ms` → 稳定菜单 `245 FPS / GPU 3.0ms`），首帧揭层且点击舞台顺利推进至 `START/LOAD/OPTION` 标题菜单，0 `FATAL`（`libonsyuri.so` / `libSDL2.so` 未改动；ONS 看门狗真机回退、ONS `--sharpness` + 滤镜双开实机冒烟、长时游玩及非 Adreno GPU 兼容尚未实测）。
+
 ## 独立滤镜贡献
 
 `engine/src/main/graphicsfilters/*.json` 是各贡献的注册来源。构建生成纯 Java 目录，供协议、尺寸规划、GPU 执行、设置适配和性能色条读取。每个可选贡献独立携带稳定 ID、三语言菜单、简称/颜色、参数能力、原生倍率、内部输出限制、分块能力及旧配置迁移，移除该贡献不需要编辑共享枚举或名称映射（例外：VN-SR 的多 Pass 卷积终局重建识别与代码生成优化在 `MpvHookShader` 与 `GraphicsShaderTransforms` 中保留了 `VN-SR` / `vnsr_*` 前缀分支，详见 [VN-SR 说明](vnsr-filters.md)）。
@@ -140,13 +172,15 @@ python tools/generate-cas-filters.py --sources build/filter-sources/cas --check
 
 ## 验证边界
 
-既有滤镜设置、官方 Artemis、Kirikiroid2 和 krkrsdl3 接入由提交者运行多个样本验收；
+既有滤镜设置、官方 Artemis、Kirikiroid2 和 krkrsdl3 OpenGL 接入由提交者运行多个样本验收；
 官方 Artemis 开启画质处理实际游玩两小时未见问题。上述记录属于原候选功能的历史验收。
 Siglus 原库、配置解析和专用 owner 线程路线候选在 2026-10-18 获提交者测试通过；该结论不覆盖后续 TextureView 窗口所有权修复，也不套用旧重编库结果。
-2026-11-18（`Adreno 840`）与 2026-11-21（`Adreno 740`）两次实机样本均采集于 2026-11-22 审查修复之前，仅作历史实机参考（详见 [VN-SR 说明](vnsr-filters.md) 与 [方向接口](graphics-filter-coordinates.md)）。当前 HEAD 修订通过 JVM 专项回归、Debug 原生构建、应用编译、`buildSrc` 资源回归、ELF 导入面扫描与离线 Python 脚本校验，尚未在真机重跑。
+2026-11-18（`Adreno 840`）与 2026-11-21（`Adreno 740`）两次实机样本均采集于 2026-11-22 审查修复之前，仅作历史实机参考（详见 [VN-SR 说明](vnsr-filters.md) 与 [方向接口](graphics-filter-coordinates.md)）。本分支在重整到最新上游 `main` 并收口审查修改后，通过 JVM 专项回归、Debug 应用编译、`buildSrc` 资源回归、`:engine:lintDebug` 与 `:app:lintDebug`（全量 Lint 任务因基线 untouched `org.libsdl.app32` 与本机 `local.properties` 以非零状态退出；按改动文件过滤为 **0 errors**，改动行仅余 5 条已登记的 `ClickableViewAccessibility` 警告与 `EngineStartupOverlay` 原声明行 `ViewConstructor` 警告，不表述为全量 Lint 通过）及离线 Python 脚本校验；`:app:assembleRelease` 未执行（无命令、结果、版本与设备记录），Release 构建未验证；审查修复前曾通过 ADB 在连接设备 `Samsung SM-X710`（Android 15 / API 35、`Qualcomm Adreno (TM) 740`、`OpenGL ES 3.2 V@0676.71`，`com.tyranor.next.test` `1.73`）上完成 AVG32《Kanon》、RealLive《Little Busters! EX》与 ONScripter《美少女万花镜1》三款样本短实机测试（**UK2 暂无样本，未实测**；ONS 看门狗真机回退、ONS `--sharpness` + 滤镜双开冒烟、长时游玩与非 Adreno GPU 未执行，不作未验证兼容声明）。单测口径分三条：**本分支相关套件过滤运行全绿**（`:engine:testDebugUnitTest --tests "com.core.gl.*" --tests "com.core.games.*" --tests "com.core.ons.*" --tests "com.core.siglus.*" --tests "com.core.engine.*"` 49 套件 343 例、0 失败、1 跳过；`:app:testDebugUnitTest --tests "com.tyranor.next.core.settings.Graphics*" --tests "com.tyranor.next.core.settings.EffectiveEngineSettingsTest" --tests "com.tyranor.next.core.game.storage.*" --tests "com.tyranor.next.core.engine.graphics.*" --tests "com.tyranor.next.ui.settings.EngineSettingsKindGraphicsTest"` 11 套件 114 例、0 失败）；**全量未全绿**——2026-11-29 本轮以无 `--tests` 过滤的全量运行实跑：`:engine:testDebugUnitTest` 928 例 / **18 失败** / 5 跳过，`:app:testDebugUnitTest` 2333 例 / **26 失败** / 21 跳过；失败集合全部落在未改动用例——engine 侧 `EthornellDispatchRegistryTest`（7）、`EthornellPathsTest`（3）、`ArtemisVorbisRepairTest`（3）、`Xs4ManualUrlTest`（5），app 侧 `EthornellSaveStoreTest`（14）、`EthornellOperationGateTest`（5）、`EthornellSettingsTest`（2）、`RuffleRuntimeEnvironmentTest`（3）、`RuntimeModuleFileImportTest`（1）、`EasyRpgExternalEngineModuleTest`（1），均因 Windows 宿主环境的符号链接权限（`FileSystemException: 客户端没有所需的特权`）与路径分隔符差异失败，与本分支改动无关；`com.core.{gl,games,ons,siglus,engine}` 与 app 侧滤镜/设置/存储相关套件 0 失败；**不作为达标声明**的是历史计数快照（engine 896 例 / app 2225 例，失败 18 / 25）与审计时点修复前快照（engine 873 / app 2220 例），三者口径不同不可混读。
 
 ## VN-SR
 
 独立贡献提供 C08/C12/C16 三种原生2X滤镜，采用MIT许可，公开来源与固定revision见清单；名称、倍率和颜色随描述符提供，保留来源及许可证按localPath校验，详见[来源与适配](vnsr-filters.md)。
 
 纹理方向、KR2宿主识别和每贡献的逻辑坐标约定见[方向接口](graphics-filter-coordinates.md)。
+
+尚未接入的引擎（FVP、Ethornell 等）的接入路线评估（方案 B/C 优先排序、稳定 `.so` 的 hook 备选与实施顺序）见[画质滤镜hook维护与接入评估](画质滤镜hook维护与接入评估.md)；各原生引擎 Hook 维护规范（KR2 / Artemis / krkrsdl3-SW 归档）亦见同文件。

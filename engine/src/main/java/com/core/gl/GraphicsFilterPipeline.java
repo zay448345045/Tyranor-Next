@@ -2,6 +2,7 @@ package com.core.gl;
 
 import android.content.Context;
 import android.opengl.GLES30;
+import androidx.annotation.VisibleForTesting;
 
 /**
  * Ordered, atomic filter execution.
@@ -19,7 +20,7 @@ public final class GraphicsFilterPipeline {
     static final int MAX_CONSECUTIVE_STATIC_REUSES = 60;
 
     private final GraphicsFilterChain chain;
-    private final long reservedBytes;
+    private long reservedBytes;
     private final CnnPipeline[] nodes;
     private final CnnPipeline surfaceAdapter;
     private final GraphicsTargetRetry targetRetry = new GraphicsTargetRetry();
@@ -85,6 +86,24 @@ public final class GraphicsFilterPipeline {
         }
         surfaceAdapter = CnnPipeline.forLanczos(context);
     }
+
+    /** Updates adapter-owned GL byte storage when input dimensions change and schedules re-planning. */
+    public void setReservedBytes(long reservedBytes) {
+        if (reservedBytes < 0) throw new IllegalArgumentException("invalid reserved bytes");
+        if (this.reservedBytes == reservedBytes) return;
+        this.reservedBytes = reservedBytes;
+        geometryKnown = false;
+    }
+
+    /**
+     * 包内只读探针：下一帧是否会重算规划（{@link #geometryKnown} 为假）。
+     *
+     * <p>供 JVM 回归锁定 {@link #setReservedBytes(long)} 的真正语义——改预算必须排下一次
+     * 规划、同值不得扰动已生效的规划——而不必在真实 GL 上下文中跑一遍（重规划本身会申请
+     * 纹理）。不是生产入口，宿主不要调用。</p>
+     */
+    @VisibleForTesting
+    boolean needsReplan() { return !geometryKnown; }
 
     public int renderTexture(int texture, int sw, int sh, int screenWidth, int screenHeight) {
         return renderTexture(texture, sw, sh, screenWidth, screenHeight, true);

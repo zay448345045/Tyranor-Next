@@ -1349,6 +1349,7 @@ object EngineLauncher {
                     putExtra(LaunchContract.LAUNCH_TARGET, game.launchTarget)
                     putExtra(LaunchContract.LAUNCH_MODE, LaunchContract.LAUNCH_MODE_ONS)
                     putExtra(LaunchContract.IGNORE_CUTOUT, ons.ignoreCutout)
+                    putLaunchedGraphicsSettings(game.engine, settings)
                 }
             }
 
@@ -1555,6 +1556,9 @@ object EngineLauncher {
         game: ScanGame,
         settings: ResolvedEngineSettings,
     ): Intent = Intent(context, FramebufferGameActivity::class.java).apply {
+        // RealLive / AVG32 / UK2 与 Siglus 共用同一 libsiglus.so 运行库并走 CPU 帧缓冲 ABI，
+        // 滤镜设置与单游戏覆盖键沿用 Siglus，不另立偏好键。
+        putLaunchedGraphicsSettings(game.engine, settings)
         putExtra(LaunchContract.PATH, path)
         putExtra(LaunchContract.GAME_PATH, path)
         putExtra(LaunchContract.PROJECT_ROOT, path)
@@ -2225,6 +2229,18 @@ object EngineLauncher {
 
     private fun Intent.putGraphicsSettings(settings: GraphicsSettings, capability: GraphicsCapabilities) {
         putGraphicsExtras(GraphicsLaunchPolicy.extras(settings, capability))
+    }
+
+    /**
+     * 内置滤镜宿主的滤镜下发：设置取哪一族、能力按哪一族算，都由
+     * [GraphicsLaunchPolicy.launchedExtras] 单点决定，避免「ONS 分支误用 siglusGraphics」
+     * 这类接线错误只能靠真机才发现。无内置滤镜宿主的引擎不下发（由各自分支已有逻辑决定）。
+     */
+    private fun Intent.putLaunchedGraphicsSettings(engine: EngineType, settings: ResolvedEngineSettings) {
+        val extras = GraphicsLaunchPolicy.launchedExtras(
+            engine, settings.siglusGraphics, settings.onsGraphics)
+            ?: return
+        putGraphicsExtras(extras)
     }
 
     private fun fallbackChainStartingWith(version: String): List<String> =

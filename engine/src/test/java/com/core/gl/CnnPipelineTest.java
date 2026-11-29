@@ -8,6 +8,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.Buffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -86,10 +87,24 @@ public final class CnnPipelineTest {
         throw new IllegalStateException("cannot find asset: " + assetPath);
     }
 
+    private static Path resolveGlSourceDir() {
+        Path p = Paths.get("src/main/java/com/core/gl");
+        if (Files.isDirectory(p)) return p;
+        p = Paths.get("engine/src/main/java/com/core/gl");
+        if (Files.isDirectory(p)) return p;
+        throw new IllegalStateException("cannot find com.core.gl source dir");
+    }
+
+    private static Path resolveGamesSourceDir() {
+        Path p = Paths.get("src/main/java/com/core/games");
+        if (Files.isDirectory(p)) return p;
+        p = Paths.get("engine/src/main/java/com/core/games");
+        if (Files.isDirectory(p)) return p;
+        throw new IllegalStateException("cannot find com.core.games source dir");
+    }
+
     private static Path resolveJavaSource(String fileName) {
-        Path p = Paths.get("src/main/java/com/core/gl").resolve(fileName);
-        if (Files.exists(p)) return p;
-        p = Paths.get("engine/src/main/java/com/core/gl").resolve(fileName);
+        Path p = resolveGlSourceDir().resolve(fileName);
         if (Files.exists(p)) return p;
         throw new IllegalStateException("cannot find Java source: " + fileName);
     }
@@ -1668,11 +1683,14 @@ public final class CnnPipelineTest {
                 "ArtemisOfficialConnectRequest.java",
                 "ArtemisOfficialDisconnect.java",
                 "ArtemisOfficialOutputSize.java",
+                "FilterOutputWatchdog.java",
+                "FilterStartupBudget.java",
                 "GlErrors.java",
                 "GlRenderTarget.java",
                 "GraphicsFilterChain.java",
                 "GraphicsFilterDefinition.java",
                 "GraphicsFilterDefinitions.java",
+                "GraphicsFilterGate.java",
                 "GraphicsFilterPlan.java",
                 "GraphicsMonitorOptions.java",
                 "GraphicsOutputSize.java",
@@ -1682,11 +1700,32 @@ public final class CnnPipelineTest {
                 "GraphicsShaderTransforms.java",
                 "GraphicsStatus.java",
                 "GraphicsTargetRetry.java",
+                "HandleLease.java",
                 "KirikiroidLibraryIdentity.java",
                 "LanczosScale.java",
                 "MpvHookShader.java",
                 "TargetUnavailableException.java"
         };
+        // The explicit counterpart of pureJavaFiles: types under com/core.gl that are allowed
+        // to reference android.*/androidx.*. Together the two lists must classify every *.java
+        // in the package (see the directory sweep below), so a newly added file fails this test
+        // until it is deliberately assigned to one side.
+        String[] androidBoundFiles = {
+                "Anime4kRuntime.java",
+                "ArtemisOfficialBridge.java",
+                "ArtemisOfficialSurfaceProxy.java",
+                "ArtemisPerformanceOverlay.java",
+                "CnnPipeline.java",
+                "EglTeardown.java",
+                "GlOps.java",
+                "GraphicsAnalyzerPanel.java",
+                "GraphicsFilterPipeline.java",
+                "GraphicsGpuTimer.java",
+                "KirikiroidRawFrameBridge.java",
+                "TextureDisplayWindow.java"
+        };
+        Set<String> pureSet = new HashSet<>(Arrays.asList(pureJavaFiles));
+        Set<String> androidBoundSet = new HashSet<>(Arrays.asList(androidBoundFiles));
         for (String pureFile : pureJavaFiles) {
             String pureSrc = new String(Files.readAllBytes(resolveJavaSource(pureFile)), StandardCharsets.UTF_8);
             String codeOnly = stripJavaCommentsPreservingStrings(pureSrc);
@@ -1696,6 +1735,33 @@ public final class CnnPipelineTest {
             codeOnly = codeOnly.replace("import androidx.annotation.VisibleForTesting;", "");
             assertFalse(pureFile + " must stay pure-Java without android.*", codeOnly.contains("android."));
             assertFalse(pureFile + " must stay pure-Java without androidx.*", codeOnly.contains("androidx."));
+        }
+        // Directory sweep: no *.java under com/core/gl may escape classification. A pure-Java
+        // file missing from pureJavaFiles would silently lose the guard above the moment it
+        // gained an android import, so every unclassified file is a failure. A name that is
+        // registered but no longer on disk is a stale entry and fails as well.
+        Set<String> onDisk = new HashSet<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(resolveGlSourceDir(), "*.java")) {
+            for (Path file : stream) {
+                String name = file.getFileName().toString();
+                onDisk.add(name);
+                String codeOnly = stripJavaCommentsPreservingStrings(
+                        new String(Files.readAllBytes(file), StandardCharsets.UTF_8))
+                        .replace("import androidx.annotation.VisibleForTesting;", "");
+                boolean pure = !codeOnly.contains("android.") && !codeOnly.contains("androidx.");
+                if (pure) {
+                    assertTrue(name + " is pure-Java but not registered in pureJavaFiles", pureSet.contains(name));
+                } else {
+                    assertTrue(name + " references android.*/androidx.* but is not registered in androidBoundFiles",
+                            androidBoundSet.contains(name));
+                }
+            }
+        }
+        for (String pureFile : pureJavaFiles) {
+            assertTrue("pureJavaFiles lists a file that no longer exists: " + pureFile, onDisk.contains(pureFile));
+        }
+        for (String boundFile : androidBoundFiles) {
+            assertTrue("androidBoundFiles lists a file that no longer exists: " + boundFile, onDisk.contains(boundFile));
         }
 
         // Visibility & API encapsulation checks:
@@ -1728,6 +1794,58 @@ public final class CnnPipelineTest {
                             + cls.getSimpleName() + "." + f.getName());
                 }
             }
+        }
+    }
+
+    /**
+     * Same exhaustive registry for {@code com.core.games}: the package hosts both the
+     * Android-bound Activity/Proxy/View types and the pure-Java decision types they delegate
+     * to. A pure type missing from the registry would silently lose the purity guard the
+     * moment it gained an android import, and a stale entry masks a renamed file.
+     */
+    @Test
+    public void gamesPackagePureJavaRegistryStaysExhaustive() throws Exception {
+        String[] pureJavaFiles = {
+                "FramebufferViewport.java",
+                "MultiTouchWheelTracker.java"
+        };
+        String[] androidBoundFiles = {
+                "FramebufferGameActivity.java",
+                "FramebufferGraphicsProxy.java",
+                "FramebufferTextInputView.java",
+                "FramebufferView.java",
+                "NativeGames.java"
+        };
+        for (String pureFile : pureJavaFiles) {
+            Path path = resolveGamesSourceDir().resolve(pureFile);
+            assertTrue("pureJavaFiles lists a file that no longer exists: " + pureFile, Files.exists(path));
+            String codeOnly = stripJavaCommentsPreservingStrings(
+                    new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+            codeOnly = codeOnly.replace("import androidx.annotation.VisibleForTesting;", "");
+            assertFalse(pureFile + " must stay pure-Java without android.*", codeOnly.contains("android."));
+            assertFalse(pureFile + " must stay pure-Java without androidx.*", codeOnly.contains("androidx."));
+        }
+        Set<String> pureSet = new HashSet<>(Arrays.asList(pureJavaFiles));
+        Set<String> androidBoundSet = new HashSet<>(Arrays.asList(androidBoundFiles));
+        Set<String> onDisk = new HashSet<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(resolveGamesSourceDir(), "*.java")) {
+            for (Path file : stream) {
+                String name = file.getFileName().toString();
+                onDisk.add(name);
+                assertTrue("com/core/games/" + name + " is not classified in gamesPackagePureJavaRegistryStaysExhaustive",
+                        pureSet.contains(name) || androidBoundSet.contains(name));
+                assertFalse(name + " is listed on both sides of the games pure/Android split",
+                        pureSet.contains(name) && androidBoundSet.contains(name));
+            }
+        }
+        for (String boundFile : androidBoundFiles) {
+            assertTrue("androidBoundFiles lists a file that no longer exists: " + boundFile, onDisk.contains(boundFile));
+        }
+        // The pure decision type must not reach back into its Android host.
+        String tracker = stripJavaCommentsPreservingStrings(new String(
+                Files.readAllBytes(resolveGamesSourceDir().resolve("MultiTouchWheelTracker.java")), StandardCharsets.UTF_8));
+        for (String host : new String[]{"FramebufferGameActivity", "FramebufferGraphicsProxy", "NativeGames"}) {
+            assertFalse("MultiTouchWheelTracker must not reference host type " + host, containsIdentifier(tracker, host));
         }
     }
 

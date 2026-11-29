@@ -33,7 +33,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 
 /** Native, theme-aware startup mask shared by engine host Activities. */
-public final class EngineStartupOverlay extends FrameLayout {
+public final class EngineStartupOverlay extends FrameLayout
+        implements EngineSurfaceStartupController.Overlay {
     private enum State { LOADING, READY, REVEALING, REVEALED, FAILED, DISPOSED }
 
     private static final String TAG = "EngineStartup";

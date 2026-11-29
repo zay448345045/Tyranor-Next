@@ -1,6 +1,7 @@
 package com.tyranor.next.core.settings
 
 import com.core.gl.GraphicsFilterChain
+import com.tyranor.next.core.engine.EngineType
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -17,6 +18,41 @@ class GraphicsSettingsCodecTest {
         assertFalse(dormant.enabled)
         assertEquals(listOf(GraphicsNode("deblur"), GraphicsNode("lanczos")), dormant.chain)
         assertFalse(codec.legacyGlobal(GraphicsFamily.SIGLUS).enabled)
+    }
+
+    /**
+     * SIGLUS 族的覆盖 marker 约束本族、且不把 KR 旧键迁移进来（R18-29：旧名
+     * `siglusFamilyIsSharedByRealLiveAvg32AndUk2` 从未触及 `EngineType`，真正的跨引擎映射
+     * 由 `engineTypeMapsToExpectedGraphicsFamily` 覆盖，这里只断言 marker 语义）。
+     */
+    @Test fun siglusMarkerGovernsItsOwnFamilyAndIgnoresLegacyKeys() {
+        // RealLive / AVG32 / UK2 与 Siglus 本体共用同一设置：SIGLUS 标记同时约束它们，
+        // 不另设独立偏好键与覆盖键。
+        val marker = JSONObject().put(GraphicsFamily.SIGLUS.overrideKey,
+            codec.encode(GraphicsOverride(enabled = true, chain = listOf(GraphicsNode("m")))))
+        val decoded = codec.readOverride(marker, GraphicsFamily.SIGLUS)
+        assertEquals(true, decoded.enabled)
+        assertEquals(listOf(GraphicsNode("m")), decoded.chain)
+        // KR 旧键不迁移进 Siglus 的滤镜设置；marker 冻结后旧键不再生效。
+        val stale = JSONObject().put("anime4k_mode", "l").put(GraphicsFamily.SIGLUS.overrideKey,
+            codec.encode(GraphicsOverride()))
+        assertEquals(GraphicsOverride(), codec.readOverride(stale, GraphicsFamily.SIGLUS))
+        assertEquals("l", stale.getString("anime4k_mode"))
+        assertEquals(GraphicsOverride(), codec.legacyOverride(JSONObject(), GraphicsFamily.SIGLUS))
+    }
+
+    @Test fun onsFamilyStartsWithDefaultsAndHonorsTheSharedOverrideMarker() {
+        assertEquals(GraphicsSettings.defaults(GraphicsFamily.ONS), codec.legacyGlobal(GraphicsFamily.ONS))
+        assertEquals(GraphicsOverride(), codec.legacyOverride(JSONObject(), GraphicsFamily.ONS))
+        val marker = JSONObject().put(GraphicsFamily.ONS.overrideKey,
+            codec.encode(GraphicsOverride(enabled = true, chain = listOf(GraphicsNode("m")))))
+        val decoded = codec.readOverride(marker, GraphicsFamily.ONS)
+        assertEquals(true, decoded.enabled)
+        assertEquals(listOf(GraphicsNode("m")), decoded.chain)
+        val stale = JSONObject().put("anime4k_mode", "l").put(GraphicsFamily.ONS.overrideKey,
+            codec.encode(GraphicsOverride()))
+        assertEquals(GraphicsOverride(), codec.readOverride(stale, GraphicsFamily.ONS))
+        assertEquals("l", stale.getString("anime4k_mode"))
     }
 
     @Test fun legacyLanczosSharpnessJsonDoesNotBecomeAntiRinging() {
@@ -265,4 +301,82 @@ class GraphicsSettingsCodecTest {
         assertEquals(saved, codec.readGlobal(preferences.toMap(), GraphicsFamily.KR))
     }
 
+    @Test fun engineTypeMapsToExpectedGraphicsFamily() {
+        val expected = mapOf(
+            EngineType.KIRIKIRI to GraphicsFamily.KR,
+            EngineType.ARTEMIS to GraphicsFamily.ARTEMIS,
+            EngineType.SIGLUS to GraphicsFamily.SIGLUS,
+            EngineType.REALLIVE to GraphicsFamily.SIGLUS,
+            EngineType.AVG32 to GraphicsFamily.SIGLUS,
+            EngineType.UK2 to GraphicsFamily.SIGLUS,
+            EngineType.ONS to GraphicsFamily.ONS,
+        )
+        // 显式列出「确认没有滤镜族」的引擎：不在 expected 也不在此处的引擎一律判失败，
+        // 避免 `expected[engine]` 缺省为 null 时两边同为 null 而误通过（R18-3）。
+        val noFamily = setOf(
+            EngineType.TYRANO, EngineType.RPGMAKER, EngineType.RPG_MV, EngineType.RPG_MZ,
+            EngineType.VN, EngineType.WEB_OTHER, EngineType.XSYS35, EngineType.XSYS4,
+            EngineType.SYSTEMNNN, EngineType.FVP, EngineType.ETHORNELL, EngineType.RENPY,
+            EngineType.RUFFLE, EngineType.RUNTIME_MODULE, EngineType.YURIS, EngineType.CATSYSTEM2,
+            EngineType.IMPACTO, EngineType.EASYRPG, EngineType.SHIINARIO, EngineType.PC, EngineType.ANDROID_APP, EngineType.PSP,
+            EngineType.NINTENDO_SWITCH, EngineType.CMVS, EngineType.UNKNOWN,
+        )
+        for (engine in EngineType.entries) {
+            val family = engine.graphicsFamily()
+            when {
+                expected.containsKey(engine) ->
+                    assertEquals("Unexpected graphics family for $engine", expected.getValue(engine), family)
+                engine in noFamily ->
+                    assertNull("Engine $engine is allow-listed as having no graphics family", family)
+                else ->
+                    fail("Engine $engine is neither mapped to a graphics family nor allow-listed as having none")
+            }
+        }
+    }
+
+    @Test fun globalAndPerGameOverridesResolvePerField() {
+        val global = GraphicsSettings(
+            enabled = true,
+            chain = listOf(GraphicsNode("s"), GraphicsNode("lanczos")),
+            analyzer = true,
+            analyzerPosition = GraphicsAnalyzerPosition.BOTTOM,
+        )
+        val override = GraphicsOverride(
+            enabled = false,
+            chain = listOf(GraphicsNode("cas", casSharpness = 0.6)),
+            analyzer = false,
+        )
+        val resolved = codec.resolve(global, override)
+        assertFalse(resolved.enabled)
+        assertEquals(listOf(GraphicsNode("cas", casSharpness = 0.6)), resolved.chain)
+        assertFalse(resolved.analyzer)
+        // 未覆盖的字段继续继承全局。
+        assertEquals(GraphicsAnalyzerPosition.BOTTOM, resolved.analyzerPosition)
+        assertEquals(global.refreshIntervalMs, resolved.refreshIntervalMs)
+    }
+
+    /** 「marker 存在但值脏（null / 非对象）」必须安全返回空覆盖（全继承），而不是回落旧键或抛错。 */
+    @Test fun dirtyOverrideMarkerFallsBackToEmptyOverride() {
+        val json = JSONObject()
+        json.put(GraphicsFamily.ONS.overrideKey, JSONObject.NULL)
+        assertEquals(GraphicsOverride(), codec.readOverride(json, GraphicsFamily.ONS))
+
+        json.put(GraphicsFamily.ONS.overrideKey, "not-an-object")
+        assertEquals(GraphicsOverride(), codec.readOverride(json, GraphicsFamily.ONS))
+
+        // 与「marker 缺失」区分：缺失时才回落 legacy 键。
+        val legacy = JSONObject().put(PerGameSettingsStore.F_ANIME4K_MODE, "off")
+        assertEquals(GraphicsOverride(enabled = false),
+            codec.readOverride(legacy, GraphicsFamily.KR))
+    }
+
+    /** 脏 marker：版本不支持 / 字段类型错误一律解码失败 → 空覆盖（全继承）。 */
+    @Test fun undecodableOverridePayloadYieldsEmptyOverride() {
+        val json = JSONObject()
+        json.put(GraphicsFamily.KR.overrideKey, JSONObject().put("version", 99).put("enabled", true))
+        assertEquals(GraphicsOverride(), codec.readOverride(json, GraphicsFamily.KR))
+
+        json.put(GraphicsFamily.KR.overrideKey, JSONObject().put("version", 2).put("enabled", "yes"))
+        assertEquals(GraphicsOverride(), codec.readOverride(json, GraphicsFamily.KR))
+    }
 }
