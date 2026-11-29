@@ -150,9 +150,9 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
         // OOM 后同一尺寸不再逐帧重试（否则日志风暴 + 主线程 GC 抖动）；
         // 尺寸变化时才重新给机会，与经典路径 frameAllocFailed 闩锁同语义。
         private int oomFailedWidth, oomFailedHeight;
-        // 预热代次：UI 线程只登记请求，真正的 allocateDirect 在 GL worker 上执行。
+        // 预热合并：UI 线程只登记最新目标尺寸，最多保留一个在途 GL worker 任务。
         private boolean warmInFlight;
-        private int warmingWidth, warmingHeight;
+        private int pendingWarmWidth, pendingWarmHeight;
         // 槽级「预热中」状态位：warm() 把 allocateDirect 放在锁外执行，靠它防止
         // 两个预热选中同一槽、也防止 tryAcquire 在回填前读到半成品槽。
         private final boolean[] warming = new boolean[FRAME_SLOT_COUNT];
@@ -184,6 +184,12 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
                 }
                 return null;
             }
+            // 有效尺寸切换时，先于槽位复用清除旧 OOM 闩锁，保证从 B 切回 A 时 A 可重新预热。
+            if ((oomFailedWidth != 0 || oomFailedHeight != 0)
+                    && (width != oomFailedWidth || height != oomFailedHeight)) {
+                oomFailedWidth = 0;
+                oomFailedHeight = 0;
+            }
             for (int i = 0; i < FRAME_SLOT_COUNT; i++) {
                 if (inFlight[i] || warming[i] || buffers[i] == null) continue;
                 if (widths[i] != width || heights[i] != height) continue;
@@ -194,24 +200,46 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
             return null;
         }
 
-        /** UI 线程：登记一次预热（同尺寸已有在途预热时不重复投递）。 */
-        synchronized boolean beginWarm(int width, int height) {
+        /** UI 线程：登记最新预热目标；仅当尚无在途预热任务时返回 true。 */
+        synchronized boolean requestWarm(int width, int height) {
             if (width <= 0 || height <= 0 || !frameWithinBudget(width, height)) return false;
-            if (warmInFlight && warmingWidth == width && warmingHeight == height) return false;
+            if ((oomFailedWidth != 0 || oomFailedHeight != 0)
+                    && (width != oomFailedWidth || height != oomFailedHeight)) {
+                oomFailedWidth = 0;
+                oomFailedHeight = 0;
+            }
             if (oomFailedWidth == width && oomFailedHeight == height) return false;
             for (int i = 0; i < FRAME_SLOT_COUNT; i++) {
-                if (!inFlight[i] && buffers[i] != null && widths[i] == width && heights[i] == height) {
+                if (!inFlight[i] && !warming[i] && buffers[i] != null
+                        && widths[i] == width && heights[i] == height) {
                     return false; // 已经有一块可用的同尺寸缓冲，无需预热。
                 }
             }
+            pendingWarmWidth = width;
+            pendingWarmHeight = height;
+            if (warmInFlight) return false;
             warmInFlight = true;
-            warmingWidth = width;
-            warmingHeight = height;
             return true;
         }
 
-        synchronized void endWarm() {
+        /** GL worker：取出最新待预热尺寸并清零；若无后续目标则返回 null 并解除在途标志。 */
+        @Nullable synchronized int[] takePendingWarm() {
+            if (pendingWarmWidth <= 0 || pendingWarmHeight <= 0) {
+                warmInFlight = false;
+                pendingWarmWidth = 0;
+                pendingWarmHeight = 0;
+                return null;
+            }
+            int[] target = new int[]{pendingWarmWidth, pendingWarmHeight};
+            pendingWarmWidth = 0;
+            pendingWarmHeight = 0;
+            return target;
+        }
+
+        synchronized void abortWarm() {
             warmInFlight = false;
+            pendingWarmWidth = 0;
+            pendingWarmHeight = 0;
         }
 
         /**
@@ -345,12 +373,23 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
             if (!gate.accepting()) return null;
             Slot slot = pool.tryAcquire(width, height);
             if (slot != null) return slot;
-            if (pool.beginWarm(width, height)) {
+            if (pool.requestWarm(width, height)) {
                 boolean posted = worker.post(() -> {
-                    try { pool.warm(width, height); }
-                    finally { pool.endWarm(); }
+                    try {
+                        int[] target;
+                        while ((target = pool.takePendingWarm()) != null) {
+                            if (!gate.accepting()) {
+                                pool.abortWarm();
+                                return;
+                            }
+                            pool.warm(target[0], target[1]);
+                        }
+                    } catch (Throwable failure) {
+                        pool.abortWarm();
+                        throw failure;
+                    }
                 });
-                if (!posted) pool.endWarm(); // Looper 已退出：闩锁自愈，不留永久在途态。
+                if (!posted) pool.abortWarm(); // Looper 已退出：闩锁自愈，不留永久在途态。
             }
             return null;
         }
@@ -605,11 +644,14 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
                 0f, 0f, 1f, 1f, v.surfaceWidth, v.surfaceHeight, true);
         // Do not clear errors produced by the chain/state restoration before presenting.
         checkGl("filter output");
+        if (pipeline.isFailed()) {
+            status = GraphicsStatus.FILTER_FAILED;
+            throw new IllegalStateException("Filter pipeline failed permanently");
+        }
         int presentTexture = result != 0 ? result : inputTexture;
         int presentedWidth = result != 0 ? pipeline.outputWidth() : frame.width;
         int presentedHeight = result != 0 ? pipeline.outputHeight() : frame.height;
-        status = pipeline.isFailed() ? GraphicsStatus.FILTER_FAILED
-                : result == 0 && pipeline.bypassReason() != CnnPipeline.BYPASS_NONE
+        status = result == 0 && pipeline.bypassReason() != CnnPipeline.BYPASS_NONE
                 ? GraphicsStatus.SIZE_UNAVAILABLE : GraphicsStatus.READY;
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         setupDraw(v.surfaceWidth, v.surfaceHeight);
@@ -782,7 +824,10 @@ final class FramebufferGraphicsProxy implements ArtemisPerformanceOverlay.Source
     private void fail(RuntimeException failure) {
         viewport = null;
         if (closed || terminalFailure) return;
-        terminalFailure = true; status = GraphicsStatus.NATIVE_FAILED;
+        terminalFailure = true;
+        if (status != GraphicsStatus.FILTER_FAILED) {
+            status = GraphicsStatus.NATIVE_FAILED;
+        }
         Log.e(TAG, "Proxy failed; the host falls back to the classic bitmap presentation", failure);
         main.post(() -> {
             Listener callback = listener;

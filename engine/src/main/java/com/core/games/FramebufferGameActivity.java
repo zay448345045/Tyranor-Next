@@ -150,10 +150,11 @@ public final class FramebufferGameActivity extends AppCompatActivity
     // 同一时刻最多一个 FbgamesClassicPrewarm 线程；在途期间尺寸再变只改目标与代次，由该线程
     // 在检查点自行转向最新尺寸，而不是每个尺寸另起线程再各自丢弃。闩锁 classicWarmupInFlight
     // 的复位不依赖 finally：装回、post 失败、start 失败三条出口各自复位，无永久在途态。
-    // 以下四个字段只在 classicWarmupLock 内读写（worker 线程会读目标与代次）。
+    // 以下五个字段只在 classicWarmupLock 内读写（worker 线程会读目标与代次）。
     private final Object classicWarmupLock = new Object();
     private boolean classicWarmupInFlight = false;
     private int classicWarmupGeneration = 0;
+    private int classicForegroundGeneration = 0;
     private int classicWarmupTargetW = 0;
     private int classicWarmupTargetH = 0;
 
@@ -522,6 +523,9 @@ public final class FramebufferGameActivity extends AppCompatActivity
         EnginePlayerOrientation.applyLocked(this);
         resumed = true;
         frameAllocFailed = false; // 暂态分配失败：回前台给经典路径一次重试。
+        synchronized (classicWarmupLock) {
+            classicForegroundGeneration++;
+        }
         graphicsWatchdogState.reset(); // 暂停时长不计入呈现健康窗口。
         if (graphicsProxy != null) graphicsProxy.resetFramePoolLatch(); // 同款暂态 OOM 复位。
         applyImmersive();
@@ -870,6 +874,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
                 final int width;
                 final int height;
                 final int generation;
+                final int foregroundGen;
                 synchronized (classicWarmupLock) {
                     if (!classicWarmupInFlight) {
                         return;
@@ -877,6 +882,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
                     width = classicWarmupTargetW;
                     height = classicWarmupTargetH;
                     generation = classicWarmupGeneration;
+                    foregroundGen = classicForegroundGeneration;
                 }
                 Bitmap ready = null;
                 ByteBuffer readyBuffer = null;
@@ -907,7 +913,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
                     continue;
                 }
                 final boolean posted = handler.post(() -> installClassicBuffers(
-                        generation, width, height, allocated, allocatedBuffer, allocFailed));
+                        generation, foregroundGen, width, height, allocated, allocatedBuffer, allocFailed));
                 if (!posted) {
                     // Looper 已在退出：宿主正在销毁，不会再有装回机会。必须复位闩锁，
                     // 否则 classicWarmupInFlight 永久为真，同尺寸后续帧一直早退。
@@ -933,11 +939,13 @@ public final class FramebufferGameActivity extends AppCompatActivity
             final int width;
             final int height;
             final int generation;
+            final int foregroundGen;
             synchronized (classicWarmupLock) {
                 classicWarmupInFlight = false;
                 width = classicWarmupTargetW;
                 height = classicWarmupTargetH;
                 generation = classicWarmupGeneration;
+                foregroundGen = classicForegroundGeneration;
                 classicWarmupTargetW = 0;
                 classicWarmupTargetH = 0;
             }
@@ -954,16 +962,18 @@ public final class FramebufferGameActivity extends AppCompatActivity
                 ready = null;
                 readyBuffer = null;
             }
-            installClassicBuffers(generation, width, height, ready, readyBuffer, failed);
+            installClassicBuffers(generation, foregroundGen, width, height, ready, readyBuffer, failed);
         }
     }
 
-    private void installClassicBuffers(int generation, int width, int height,
+    private void installClassicBuffers(int generation, int foregroundGen, int width, int height,
                                        @Nullable Bitmap allocated, @Nullable ByteBuffer allocatedBuffer,
                                        boolean allocFailed) {
         final boolean stale;
+        final boolean fromPreviousForeground;
         synchronized (classicWarmupLock) {
             stale = generation != classicWarmupGeneration;
+            fromPreviousForeground = foregroundGen != classicForegroundGeneration;
             classicWarmupInFlight = false;
             classicWarmupTargetW = 0;
             classicWarmupTargetH = 0;
@@ -975,6 +985,11 @@ public final class FramebufferGameActivity extends AppCompatActivity
             return;
         }
         if (allocFailed) {
+            // 上一前台会话发起的分配在退后台后才失败：onResume() 已清除 frameAllocFailed 并期待
+            // 一次恢复重试，绝不能用过期的失败结果重新把当前前台会话锁死。
+            if (fromPreviousForeground) {
+                return;
+            }
             // 保持闩锁语义：同尺寸不再逐帧重试，尺寸变化（或 onResume）才给下一次机会。
             bitmap = null;
             buffer = null;
@@ -1163,7 +1178,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
             }
             case MotionEvent.ACTION_POINTER_DOWN: {
                 // 仅本次手势首次成为多指时取消待发左键；第三指重入不再重复收尾。
-                if (wheelTracker.onPointerDown(event.getPointerCount())) {
+                if (wheelTracker.onPointerDown(event.getPointerCount(), averageY(event, -1))) {
                     handler.removeCallbacks(sendLeftPress);
                     leftPressPending = false;
                     pendingTouch = false;
@@ -1172,7 +1187,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
             }
             case MotionEvent.ACTION_MOVE: {
                 if (wheelTracker.wheelActive()) {
-                    int steps = wheelTracker.onMove(averageY(event));
+                    int steps = wheelTracker.onMove(averageY(event, -1));
                     for (int i = 0; i < Math.abs(steps); i++) {
                         NativeGames.fbWheel(handle, steps > 0);
                     }
@@ -1182,9 +1197,11 @@ public final class FramebufferGameActivity extends AppCompatActivity
                 break;
             }
             case MotionEvent.ACTION_POINTER_UP: {
-                // 事件仍包含正在抬起的触点，故剩余指数 = getPointerCount() - 1。
+                // 事件仍包含正在抬起的触点，故剩余指数 = getPointerCount() - 1，
+                // 且剩余触点均值必须排除即将抬起的 actionIndex。
                 // 抬到只剩 1 指即退出滚轮态：剩余单指的 MOVE 回归指针移动，不再继续滚动。
-                wheelTracker.onPointerUp(event.getPointerCount() - 1);
+                int upIndex = event.getActionIndex();
+                wheelTracker.onPointerUp(event.getPointerCount() - 1, averageY(event, upIndex));
                 break;
             }
             case MotionEvent.ACTION_UP: {
@@ -1250,12 +1267,15 @@ public final class FramebufferGameActivity extends AppCompatActivity
         wheelTracker.reset();
     }
 
-    private static float averageY(MotionEvent event) {
+    private static float averageY(MotionEvent event, int excludeIndex) {
         float sum = 0f;
+        int included = 0;
         for (int i = 0; i < event.getPointerCount(); i++) {
+            if (i == excludeIndex) continue;
             sum += event.getY(i);
+            included++;
         }
-        return sum / Math.max(1, event.getPointerCount());
+        return included == 0 ? Float.NaN : sum / included;
     }
 
     private boolean movePointer(float x, float y) {

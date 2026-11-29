@@ -177,7 +177,11 @@ public final class HandleLeaseTest {
         // 死锁不会发生；这里验证的是「锁已释放」这一语义，用另一线程拿锁判定）。
         CountDownLatch cleanupEntered = new CountDownLatch(1);
         CountDownLatch allowCleanup = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<HandleLease> leaseRef = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean heldMonitorInCleanup = new java.util.concurrent.atomic.AtomicBoolean(true);
         HandleLease lease = new HandleLease(() -> {
+            HandleLease target = leaseRef.get();
+            heldMonitorInCleanup.set(target == null || Thread.holdsLock(target));
             cleanupEntered.countDown();
             try {
                 allowCleanup.await(2, TimeUnit.SECONDS);
@@ -185,6 +189,7 @@ public final class HandleLeaseTest {
                 Thread.currentThread().interrupt();
             }
         });
+        leaseRef.set(lease);
         Thread releaser = new Thread(lease::release, "lease-releaser");
         releaser.start();
         assertTrue(cleanupEntered.await(2, TimeUnit.SECONDS));
@@ -200,5 +205,6 @@ public final class HandleLeaseTest {
         allowCleanup.countDown();
         releaser.join(2000);
         assertFalse(releaser.isAlive());
+        assertFalse("cleanup must run without holding the lease monitor", heldMonitorInCleanup.get());
     }
 }

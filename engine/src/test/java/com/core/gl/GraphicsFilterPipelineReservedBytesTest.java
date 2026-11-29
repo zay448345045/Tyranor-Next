@@ -29,14 +29,15 @@ public final class GraphicsFilterPipelineReservedBytesTest {
 
         GraphicsFilterPipeline pipeline = new GraphicsFilterPipeline(
                 new ContextWrapper(null), GraphicsFilterChain.parse("v1:s"), 1024L);
+        clearPlanForTest(pipeline);
         try {
             pipeline.setReservedBytes(-1L);
             throw new AssertionError("negative reservedBytes must be rejected");
         } catch (IllegalArgumentException expected) {
             // Same contract on the update path.
         }
-        // 被拒绝的更新不得顺手改动规划状态。
-        assertTrue(pipeline.needsReplan());
+        // 被拒绝的更新不得把已建立的规划打回失效。
+        assertFalse(pipeline.needsReplan());
     }
 
     /** 0 是合法预算（借用游戏纹理的 raw-frame 桥），构造与更新都不得拒绝。 */
@@ -45,37 +46,35 @@ public final class GraphicsFilterPipelineReservedBytesTest {
         GraphicsFilterPipeline pipeline = new GraphicsFilterPipeline(
                 new ContextWrapper(null), GraphicsFilterChain.parse("v1:s"), 0L);
         assertNotNull(pipeline);
-        assertTrue(pipeline.needsReplan());
-        // 构造值即 0：同值更新是纯 no-op，不得让规划重新失效。
+        clearPlanForTest(pipeline);
+        // 构造值即 0：同值更新是纯 no-op，不得让已建立的规划重新失效。
         pipeline.setReservedBytes(0L);
-        assertTrue(pipeline.needsReplan());
+        assertFalse(pipeline.needsReplan());
         pipeline.setReservedBytes(0L);
-        assertTrue(pipeline.needsReplan());
+        assertFalse(pipeline.needsReplan());
     }
 
     /**
-     * 改值 → 需要重规划；同值 → 不需要。这条是 {@code setReservedBytes} 唯一
-     * 无法被「只做负数校验」的空壳实现满足的契约（R18-16）。
+     * 从已建立的规划状态出发：改大或改小预算均须触发重规划；同值不得扰动。
      */
     @Test
     public void changedReservedBytesRequestsReplanWhileIdenticalValueStaysNoOp() {
         GraphicsFilterPipeline pipeline = new GraphicsFilterPipeline(
                 new ContextWrapper(null), GraphicsFilterChain.parse("v1:s"), 4096L);
-        // 断言「已规划」需要一个可重置的基线：用一次改值把规划置为失效，
-        // 再从同值更新观察它不会被再次置失效的关系。
-        assertTrue(pipeline.needsReplan());
+        clearPlanForTest(pipeline);
 
         pipeline.setReservedBytes(8192L);
-        assertTrue("改预算必须让下一次规划重新生效", pipeline.needsReplan());
+        assertTrue("调大预算必须触发重规划", pipeline.needsReplan());
 
-        // 同值更新不改变状态：连续两次同值后仍处于「已请求重规划」。
+        // 重新建好规划基线后，同值更新必须保持已规划（no-op）。
+        clearPlanForTest(pipeline);
         pipeline.setReservedBytes(8192L);
         pipeline.setReservedBytes(8192L);
-        assertTrue(pipeline.needsReplan());
+        assertFalse("同值更新不得让已建立的规划失效", pipeline.needsReplan());
 
-        // 反向：改回不同值同样请求重规划（不能被「值变大 / 变小」任一侧漏掉）。
+        // 反向：从已规划状态调小预算同样必须触发重规划。
         pipeline.setReservedBytes(1024L);
-        assertTrue(pipeline.needsReplan());
+        assertTrue("调小预算同样必须触发重规划", pipeline.needsReplan());
     }
 
     /**

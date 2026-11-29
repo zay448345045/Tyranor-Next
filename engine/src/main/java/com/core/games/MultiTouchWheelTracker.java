@@ -38,36 +38,42 @@ final class MultiTouchWheelTracker {
     }
 
     /**
-     * 指数增加（ACTION_DOWN / ACTION_POINTER_DOWN）：指数 ≥2 即进入（或保持）滚轮态并
-     * 强制下一帧重新锚定；指数 <2 不改变任何状态——单指永远不构成多指手势。
+     * 指数增加（ACTION_DOWN / ACTION_POINTER_DOWN）：指数 ≥2 即进入（或保持）滚轮态，
+     * 并用此刻仍在屏幕上的触点均值 Y 重新锚定（同时清零未跨步累加），避免丢掉落指后的
+     * 第一段真实位移，也不把质心因触点数量变化产生的跳变计入滚动。
      *
      * @param pointerCount 落下后仍在屏幕上的指数
+     * @param averageY     落下后仍在屏幕上的触点平均 Y 坐标
      * @return 仅当本次手势首次成为多指时为 {@code true}——宿主据此取消待发的
      *         左键按下（迟到的第二指不得再触发点击）。
      */
-    boolean onPointerDown(int pointerCount) {
+    boolean onPointerDown(int pointerCount, float averageY) {
         if (pointerCount < 2) {
             return false;
         }
         boolean firstContact = !gestureWasMultiTouch;
         gestureWasMultiTouch = true;
         wheelActive = true;
-        anchorY = Float.NaN;
+        anchorY = Float.isFinite(averageY) ? averageY : Float.NaN;
         accum = 0f;
         return firstContact;
     }
 
     /**
      * ACTION_POINTER_UP：剩余 ≤1 指即退出滚轮态并清空累加；仍剩 ≥2 指则保持
-     * 滚轮态但强制下一帧重新锚定。
+     * 滚轮态，并按排除正在抬起触点后的剩余触点均值 Y 重新锚定，不把抬指造成的
+     * 质心跳变计入滚动。
      *
      * @param remainingPointers 抬起后仍在屏幕上的指数
+     * @param remainingAverageY 排除正在抬起触点后的剩余触点平均 Y 坐标
      */
-    void onPointerUp(int remainingPointers) {
+    void onPointerUp(int remainingPointers, float remainingAverageY) {
         if (remainingPointers <= 1) {
             wheelActive = false;
+            anchorY = Float.NaN;
+        } else {
+            anchorY = Float.isFinite(remainingAverageY) ? remainingAverageY : Float.NaN;
         }
-        anchorY = Float.NaN;
         accum = 0f;
     }
 

@@ -208,16 +208,55 @@ public final class FramebufferFrameMailboxTest {
 
         FramebufferGraphicsProxy.Slot slot = mailbox.acquireSlot(640, 480);
         assertNotNull(slot);
+        slot.buffer.putInt(0, 111);
         workerGone.set(true);
-        mailbox.submitFrame(slot, 640, 480); // consume 被拒：帧滞留，consumeQueued 必须复位。
+        mailbox.submitFrame(slot, 640, 480); // consume 被拒：帧滞留在 pending，consumeQueued 必须复位。
         assertEquals(3, posts.get());
         assertTrue(sink.frames.isEmpty());
 
         workerGone.set(false);
-        mailbox.submitFrame(slot, 640, 480); // 同一槽位重投：能够再次排队并呈现。
+        // 改为获取第二个槽位并提交新像素值：验证新帧挤掉旧 pending 并只排一次消费、旧槽位随后可重新获取。
+        assertNull(mailbox.acquireSlot(640, 480)); // 触发并完成第二块缓冲预热
         assertEquals(4, posts.get());
+        FramebufferGraphicsProxy.Slot slot2 = mailbox.acquireSlot(640, 480);
+        assertNotNull(slot2);
+        assertNotSame(slot.buffer, slot2.buffer);
+        slot2.buffer.putInt(0, 222);
+
+        mailbox.submitFrame(slot2, 640, 480);
+        assertEquals(5, posts.get());
         assertEquals(1, sink.frames.size());
-        assertSame(slot.buffer, sink.frames.get(0).data);
+        assertEquals(222, sink.firstInts.get(0).intValue());
+        assertSame(slot2.buffer, sink.frames.get(0).data);
+
+        // 两块槽位均已被回收，再次连续取槽应分别取回，不再分配。
+        FramebufferGraphicsProxy.Slot a = mailbox.acquireSlot(640, 480);
+        FramebufferGraphicsProxy.Slot b = mailbox.acquireSlot(640, 480);
+        assertNotNull(a);
+        assertNotNull(b);
+        assertNotSame(a.buffer, b.buffer);
+        assertEquals(2, allocations.get());
+    }
+
+    /** 跨尺寸连续 A -> B -> C 只保留单一待执行预热任务，并直奔最新目标尺寸 C。 */
+    @Test
+    public void pendingWarmAcrossResizesCoalescesToLatestTarget() {
+        AtomicInteger allocations = new AtomicInteger();
+        FramebufferGraphicsProxy.FrameSlotPool pool = countingPool(allocations);
+        QueuedPoster worker = new QueuedPoster();
+        FramebufferGraphicsProxy.FrameMailbox mailbox =
+                new FramebufferGraphicsProxy.FrameMailbox(pool, worker, frame -> { }, () -> true);
+
+        assertNull(mailbox.acquireSlot(320, 240));
+        assertNull(mailbox.acquireSlot(640, 480));
+        assertNull(mailbox.acquireSlot(800, 600));
+        assertEquals(1, worker.tasks.size());
+        assertEquals(0, allocations.get());
+
+        worker.runAll();
+        assertEquals(1, allocations.get());
+        assertNotNull(mailbox.acquireSlot(800, 600));
+        assertNull(mailbox.acquireSlot(320, 240));
     }
 
     /** 预热 OOM 建立同尺寸闩锁后不再逐帧投递；回前台的 resetOomLatch 直达池，放行下一次预热。 */
@@ -276,6 +315,14 @@ public final class FramebufferFrameMailboxTest {
         AtomicInteger drawn = new AtomicInteger();
         FramebufferGraphicsProxy.FrameMailbox mailbox = new FramebufferGraphicsProxy.FrameMailbox(
                 pool, new InlinePoster(), frame -> { drawn.incrementAndGet(); pool.recycle(frame.slot); }, () -> true);
+        // 并发启动前显式预热并归还三个槽位，使最终三槽回收断言不依赖线程调度或同步消费交错。
+        FramebufferGraphicsProxy.Slot p0 = prewarmAndAcquire(mailbox, 320, 240);
+        FramebufferGraphicsProxy.Slot p1 = prewarmAndAcquire(mailbox, 320, 240);
+        FramebufferGraphicsProxy.Slot p2 = prewarmAndAcquire(mailbox, 320, 240);
+        mailbox.abandonSlot(p0);
+        mailbox.abandonSlot(p1);
+        mailbox.abandonSlot(p2);
+
         int threads = 6;
         int rounds = 200;
         Set<ByteBuffer> active = Collections.synchronizedSet(
@@ -321,5 +368,15 @@ public final class FramebufferFrameMailboxTest {
         assertNotNull(s1);
         assertNotNull(s2);
         assertNull(mailbox.acquireSlot(320, 240));
+    }
+
+    private static FramebufferGraphicsProxy.Slot prewarmAndAcquire(
+            FramebufferGraphicsProxy.FrameMailbox mailbox, int width, int height) {
+        FramebufferGraphicsProxy.Slot slot = mailbox.acquireSlot(width, height);
+        if (slot == null) {
+            slot = mailbox.acquireSlot(width, height);
+        }
+        assertNotNull(slot);
+        return slot;
     }
 }

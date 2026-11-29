@@ -3,7 +3,9 @@ package com.core.games;
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -108,13 +110,17 @@ public final class FramebufferFrameSlotPoolTest {
         // UI 线程侧：池里还没有同尺寸缓冲 → 只登记预热，不在这里分配。
         assertNull(pool.tryAcquire(640, 480));
         assertEquals(0, allocations.get());
-        assertTrue(pool.beginWarm(640, 480));
-        // 同一尺寸的重复请求被合并（同一时刻只有一个预热在途）。
-        assertFalse(pool.beginWarm(640, 480));
+        assertTrue(pool.requestWarm(640, 480));
+        // 同一尺寸（及不同尺寸）的重复请求被合并（同一时刻只有一个预热任务在途）。
+        assertFalse(pool.requestWarm(640, 480));
 
-        // GL worker 侧完成分配；此后 UI 立即能命中，不再触发新分配。
-        pool.warm(640, 480);
-        pool.endWarm();
+        // GL worker 侧取出最新目标完成分配，并在无后续目标时解除在途标志；此后 UI 立即能命中。
+        int[] target = pool.takePendingWarm();
+        assertNotNull(target);
+        assertEquals(640, target[0]);
+        assertEquals(480, target[1]);
+        pool.warm(target[0], target[1]);
+        assertNull(pool.takePendingWarm());
         assertEquals(1, allocations.get());
 
         FramebufferGraphicsProxy.Slot first = pool.tryAcquire(640, 480);
@@ -138,12 +144,14 @@ public final class FramebufferFrameSlotPoolTest {
             throw new OutOfMemoryError("simulated OOM");
         });
 
-        assertTrue(pool.beginWarm(320, 240));
-        pool.warm(320, 240);
-        pool.endWarm();
+        assertTrue(pool.requestWarm(320, 240));
+        int[] target = pool.takePendingWarm();
+        assertNotNull(target);
+        pool.warm(target[0], target[1]);
+        assertNull(pool.takePendingWarm());
         assertEquals(1, allocations.get());
 
-        assertFalse(pool.beginWarm(320, 240));
+        assertFalse(pool.requestWarm(320, 240));
         pool.warm(320, 240);
         assertEquals(1, allocations.get());
         assertNull(pool.tryAcquire(320, 240));
@@ -191,17 +199,61 @@ public final class FramebufferFrameSlotPoolTest {
         assertEquals(3, allocations.get());
     }
 
+    /**
+     * 先确认两个线程真正同时持有同一尺寸的两个不同槽位（并发所有权），再跑高并发压测；
+     * 避免所有 {@code acquire} 返回 {@code null} 或串行复用时仍误通过。
+     */
     @Test
     public void concurrentAcquireAndRecycleMaintainsUniqueInFlightBuffers() throws Exception {
         FramebufferGraphicsProxy.FrameSlotPool pool =
                 new FramebufferGraphicsProxy.FrameSlotPool(ByteBuffer::allocateDirect);
+        CountDownLatch t1Holding = new CountDownLatch(1);
+        CountDownLatch t2Acquired = new CountDownLatch(1);
+        AtomicReference<FramebufferGraphicsProxy.Slot> held1 = new AtomicReference<>();
+        AtomicReference<FramebufferGraphicsProxy.Slot> held2 = new AtomicReference<>();
+        AtomicReference<Throwable> overlapError = new AtomicReference<>();
+
+        Thread first = new Thread(() -> {
+            try {
+                FramebufferGraphicsProxy.Slot s1 = pool.acquire(320, 240);
+                held1.set(s1);
+                t1Holding.countDown();
+                assertTrue(t2Acquired.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            } catch (Throwable error) {
+                overlapError.compareAndSet(null, error);
+            } finally {
+                if (held1.get() != null) pool.recycle(slotIndex(held1.get()));
+            }
+        });
+        Thread second = new Thread(() -> {
+            try {
+                assertTrue(t1Holding.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                FramebufferGraphicsProxy.Slot s2 = pool.acquire(320, 240);
+                held2.set(s2);
+                t2Acquired.countDown();
+            } catch (Throwable error) {
+                overlapError.compareAndSet(null, error);
+            } finally {
+                if (held2.get() != null) pool.recycle(slotIndex(held2.get()));
+            }
+        });
+        first.start();
+        second.start();
+        first.join(5000);
+        second.join(5000);
+        assertNull(overlapError.get());
+        assertNotNull(held1.get());
+        assertNotNull(held2.get());
+        assertNotSame(held1.get().buffer, held2.get().buffer);
+
         int threads = 6;
         int rounds = 50;
-        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        AtomicInteger acquired = new AtomicInteger();
         java.util.Set<ByteBuffer> activeBuffers = java.util.Collections.synchronizedSet(
                 java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
-        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
 
         for (int t = 0; t < threads; t++) {
             new Thread(() -> {
@@ -210,16 +262,15 @@ public final class FramebufferFrameSlotPoolTest {
                     for (int r = 0; r < rounds; r++) {
                         FramebufferGraphicsProxy.Slot slot = pool.acquire(320, 240);
                         if (slot == null) continue;
+                        acquired.incrementAndGet();
                         if (!activeBuffers.add(slot.buffer)) {
                             throw new AssertionError("Duplicate buffer acquired concurrently");
                         }
                         try {
-                            java.lang.Thread.yield();
+                            Thread.yield();
                         } finally {
                             activeBuffers.remove(slot.buffer);
-                            java.lang.reflect.Field indexField = FramebufferGraphicsProxy.Slot.class.getDeclaredField("index");
-                            indexField.setAccessible(true);
-                            pool.recycle(indexField.getInt(slot));
+                            pool.recycle(slotIndex(slot));
                         }
                     }
                 } catch (Throwable error) {
@@ -230,7 +281,44 @@ public final class FramebufferFrameSlotPoolTest {
             }).start();
         }
         start.countDown();
-        done.await();
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
         assertNull(failure.get());
+        assertTrue(acquired.get() > 0);
+    }
+
+    /** 复用已分配的 B 槽（未触发 reserveWarmSlot）时也必须先清除 A 的 OOM 闩锁，切回 A 才恢复预热。 */
+    @Test
+    public void reusingExistingOtherSizeSlotClearsPriorOomLatch() {
+        AtomicInteger attemptsForA = new AtomicInteger();
+        int bBytes = 320 * 240 * 4;
+        FramebufferGraphicsProxy.FrameSlotPool pool = new FramebufferGraphicsProxy.FrameSlotPool(size -> {
+            if (size != bBytes && attemptsForA.incrementAndGet() == 1) {
+                throw new OutOfMemoryError("transient OOM for A");
+            }
+            return ByteBuffer.allocateDirect(size);
+        });
+
+        FramebufferGraphicsProxy.Slot bSlot = pool.acquire(320, 240);
+        assertNotNull(bSlot);
+        // A 在 B 仍在途时预热遇到 OOM 并闩锁；连续再试 A 保持被拒。
+        assertNull(pool.acquire(640, 480));
+        assertNull(pool.acquire(640, 480));
+        assertEquals(1, attemptsForA.get());
+
+        // B 归还后由 tryAcquire 直接复用（不走 reserveWarmSlot），应清除 A 的旧闩锁。
+        pool.recycle(slotIndex(bSlot));
+        assertNotNull(pool.tryAcquire(320, 240));
+        assertNotNull(pool.acquire(640, 480));
+        assertEquals(2, attemptsForA.get());
+    }
+
+    private static int slotIndex(FramebufferGraphicsProxy.Slot slot) {
+        try {
+            java.lang.reflect.Field indexField = FramebufferGraphicsProxy.Slot.class.getDeclaredField("index");
+            indexField.setAccessible(true);
+            return indexField.getInt(slot);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 }
