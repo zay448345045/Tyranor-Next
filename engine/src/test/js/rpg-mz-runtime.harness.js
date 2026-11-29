@@ -656,17 +656,45 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                 String(canvasCase),
             );
 
-            // TilingSprite 是**另一套** _refresh 实现（图块集走它），超限时同样要折算
-            const tiling = frameEnv.runCode(`
+            // TilingSprite 是**另一套** _refresh 实现（图块集走它），超限时同样要折算。
+            // 必须在装 hook 之前就把 TilingSprite 定义好，否则补丁打不上而测试仍"通过"
+            // ——那样的断言删掉生产补丁也不会失败，等于没测。
+            const tilingEnv = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+            tilingEnv.runCode(
+                'window.PIXI = { BaseTexture: function (src) { this.source = src; this.width = src.width; this.height = src.height; } };\n' +
+                'window.Bitmap = function () { this._image = null; };\n' +
+                'Bitmap.prototype._createBaseTexture = function (source) { this._baseTexture = new PIXI.BaseTexture(source); this._baseTexture.width = source.width; this._baseTexture.height = source.height; };\n' +
+                // 仿 MZ 的 TilingSprite._refresh：把 _frame 原样交给 texture.frame（越界就抛）
+                'window.TilingSprite = function () { this._bitmap = null; this._frame = { x: 0, y: 0, width: 0, height: 0 }; this.sampled = null; };\n' +
+                'TilingSprite.prototype.setFrame = function (x, y, w, h) { this._frame.x = x; this._frame.y = y; this._frame.width = w; this._frame.height = h; this._refresh(); };\n' +
+                'TilingSprite.prototype._refresh = function () { this.sampled = [this._frame.x, this._frame.y, this._frame.width, this._frame.height]; };',
+                'stubs.js',
+            );
+            tilingEnv.runCode(MZ_V2_CORE_HOOK_CODE, '__mz_core_hook.js');
+            const tiling = tilingEnv.runCode(`
                 (function () {
-                    if (typeof TilingSprite === 'undefined') return 'no-tilingsprite';
-                    var patched = TilingSprite.prototype._refresh && TilingSprite.prototype._refresh.__tyranorRefreshScaled === true;
-                    return String(patched);
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
+                    var bmp = new Bitmap();
+                    bmp._image = fakeImage;
+                    Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
+                    Object.defineProperty(bmp, "height", { get: function () { return fakeImage.height; } });
+                    bmp._createBaseTexture(fakeImage);
+                    var ts = new TilingSprite();
+                    ts._bitmap = bmp;
+                    ts.setFrame(0, 0, 15400, 1000);
+                    var s = ts.sampled;
+                    return JSON.stringify({
+                        sampled: s,
+                        texture: [bmp._baseTexture.width, bmp._baseTexture.height],
+                        fits: s && s[2] <= bmp._baseTexture.width && s[3] <= bmp._baseTexture.height,
+                    });
                 })()
             `, 'tiling.js');
+            let t = null;
+            try { t = JSON.parse(tiling); } catch (e) { t = null; }
             check(
-                '9m TilingSprite 的 _refresh 也被折算（图块集走这条路径）',
-                tiling === 'true' || tiling === 'no-tilingsprite',
+                '9m TilingSprite 采样时也折算（图块集走这条路径，不能只补 Sprite）',
+                t && t.fits === true,
                 String(tiling),
             );
         }
