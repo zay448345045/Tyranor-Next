@@ -9,6 +9,7 @@ import com.tyranor.next.core.net.optNonBlankString
 import com.tyranor.next.core.net.urlEncode
 import com.tyranor.next.core.net.urlEncodePathSegment
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 书页「导读」「攻略」取数失败的原因（文案由 UI 映射）。 */
@@ -65,13 +66,22 @@ object WorkGuideService {
     /** 这部作品收录的攻略列表的缓存。 */
     fun cachedWalkthroughs(context: Context, workId: String): CachedList? {
         val id = safeId(workId) ?: return null
-        return cached(context, "walkthroughs_$id", ::parseList)
+        return cached(context, "walkthroughs_$id") { body, at ->
+            if (body.hasMorePages()) null else parseList(body, at)
+        }
     }
 
-    fun fetchWalkthroughs(context: Context, workId: String): GuideResult<CachedList> {
+    fun fetchWalkthroughs(context: Context, workId: String, allowCachedPartial: Boolean = false): GuideResult<CachedList> {
         val id = safeId(workId) ?: return GuideResult.Failure(GuideErrorCode.NOT_FOUND)
         val url = "$API/walkthroughs?work_id=${id.urlEncode()}&nsfw=true&limit=20"
-        return fetch(context, url, "walkthroughs_$id") { body, at -> parseList(body, at) }
+        val key = "walkthroughs_$id"
+        return when (val result = fetchPages(url) { request(context, it).toGuideResult() }) {
+            is GuideResult.Success -> commit(context, key, result.value, ::parseList)
+            is GuideResult.Failure -> {
+                val fallback = if (allowCachedPartial) cached(context, key, ::parseList) else null
+                if (fallback == null) result else GuideResult.Success(fallback)
+            }
+        }
     }
 
     fun cachedWalkthrough(context: Context, walkthroughId: String): Walkthrough? {
@@ -89,7 +99,8 @@ object WorkGuideService {
         val id = safeId(characterId) ?: return null
         return cached(context, "character_$id") { body, at ->
             // Older builds could persist a profile alone after the appearances request failed.
-            if (body.optJSONObject("appearances") == null) null else CharacterGuideParser.parse(body, at)
+            val appearances = body.optJSONObject("appearances")
+            if (appearances == null || appearances.hasMorePages()) null else CharacterGuideParser.parse(body, at)
         }
     }
 
@@ -100,21 +111,24 @@ object WorkGuideService {
         val main = request(context, "$API/characters/$path?nsfw=true&view=full&include=$CHARACTER_INCLUDE")
         errorOf(main)?.let { error ->
             // 旧版本可能只缓存了主体，离线时继续展示主体，下次打开仍可回源补全。
-            val (cached, at) = readCache(context, "character_$id") ?: return GuideResult.Failure(error)
-            val profile = if (cached.optJSONObject("appearances") == null) CharacterGuideParser.parse(cached, at) else null
+            val profile = cached(context, "character_$id", CharacterGuideParser::parse)
             return if (profile != null) GuideResult.Success(profile.copy(appearanceError = error)) else GuideResult.Failure(error)
         }
         val body = main.json ?: return GuideResult.Failure(GuideErrorCode.NETWORK)
-        val appearances = request(context, "$API/characters/$path/appearances?nsfw=true&limit=30")
-        val appearanceError = errorOf(appearances)
         val combined = JSONObject().put("character", body)
-        if (appearanceError != null) {
-            val profile = CharacterGuideParser.parse(combined, System.currentTimeMillis())
-                ?: return GuideResult.Failure(GuideErrorCode.NOT_FOUND)
-            return GuideResult.Success(profile.copy(appearanceError = appearanceError))
+        return when (val appearances = fetchPages("$API/characters/$path/appearances?nsfw=true&limit=30") {
+            request(context, it).toGuideResult()
+        }) {
+            is GuideResult.Success -> commit(
+                context, "character_$id", combined.put("appearances", appearances.value), CharacterGuideParser::parse,
+            )
+            is GuideResult.Failure -> {
+                val oldAppearances = readCache(context, "character_$id")?.first?.optJSONObject("appearances")
+                val profile = CharacterGuideParser.parse(combined.put("appearances", oldAppearances), System.currentTimeMillis())
+                    ?: return GuideResult.Failure(GuideErrorCode.NOT_FOUND)
+                GuideResult.Success(profile.copy(appearanceError = appearances.error))
+            }
         }
-        combined.put("appearances", appearances.json)
-        return commit(context, "character_$id", combined, CharacterGuideParser::parse)
     }
 
     /** 攻略列表及其页脚显示的更新时间。 */
@@ -170,6 +184,9 @@ object WorkGuideService {
         else -> null
     }
 
+    private fun HttpJsonResult.toGuideResult(): GuideResult<JSONObject> =
+        errorOf(this)?.let { GuideResult.Failure(it) } ?: GuideResult.Success(checkNotNull(json))
+
     // ---- 磁盘缓存：{ "fetched_at": 毫秒, "body": 原始响应 } ----
 
     private fun diskCache(context: Context): GuideDiskCache =
@@ -194,4 +211,25 @@ object WorkGuideService {
 
     /** 目录 id 都是十进制字符串；其它形状一律拒绝（同时挡住路径穿越）。 */
     private fun safeId(raw: String): String? = raw.trim().takeIf { it.isNotEmpty() && it.length <= 20 && it.all(Char::isDigit) }
+}
+
+internal fun JSONObject.hasMorePages(): Boolean = optNonBlankString("next_cursor") != null
+
+/** Return a complete list only after the terminal page. Keep the old cache on any partial failure. */
+internal fun fetchPages(url: String, fetch: (String) -> GuideResult<JSONObject>): GuideResult<JSONObject> {
+    val items = JSONArray()
+    val visited = HashSet<String>()
+    var nextUrl = url
+    while (true) {
+        val page = when (val result = fetch(nextUrl)) {
+            is GuideResult.Success -> result.value
+            is GuideResult.Failure -> return result
+        }
+        val batch = page.optJSONArray("items") ?: return GuideResult.Failure(GuideErrorCode.NETWORK)
+        for (i in 0 until batch.length()) items.put(batch.get(i))
+        val cursor = page.optNonBlankString("next_cursor")
+            ?: return GuideResult.Success(JSONObject().put("items", items))
+        if (!visited.add(cursor)) return GuideResult.Failure(GuideErrorCode.NETWORK)
+        nextUrl = "$url&cursor=${cursor.urlEncode()}"
+    }
 }

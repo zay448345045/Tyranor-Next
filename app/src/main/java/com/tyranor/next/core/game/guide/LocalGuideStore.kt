@@ -156,13 +156,20 @@ object LocalGuideStore {
         removed
     }
 
-    internal suspend fun removeAndWait(context: Context, gameUri: String, report: (Exception) -> Unit) {
+    internal suspend fun removeAndWait(
+        context: Context,
+        gameUri: String,
+        report: (Exception) -> Unit,
+        commit: (() -> Unit) -> Unit = { it() },
+    ) {
         writeLock.withLock {
-            val filesDir = context.applicationContext.filesDir
-            // 元数据决定哪份正文会在重启后打开，删除它才算提交移除。
-            Files.deleteIfExists(localGuideFile(filesDir, gameUri, "json").toPath())
-            stateOf(gameUri).value = LocalGuideSlot(null)
-            removeUncommittedBodies(filesDir, gameUri, report)
+            commit {
+                val filesDir = context.applicationContext.filesDir
+                // 元数据决定哪份正文会在重启后打开，删除它才算提交移除。
+                Files.deleteIfExists(localGuideFile(filesDir, gameUri, "json").toPath())
+                stateOf(gameUri).value = LocalGuideSlot(null)
+                removeUncommittedBodies(filesDir, gameUri, report)
+            }
         }
     }
 

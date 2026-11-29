@@ -119,6 +119,24 @@ class BookGuideCleanupTest {
     }
 
     @Test
+    fun reRegistrationAfterReadingDiskProtectsLocalGuideAndCatalog() = runBlocking {
+        val storage = Storage(temp.newFolder())
+        val returned = game("returned", "1")
+        val local = storage.localFile(returned.uri, "txt", "kept guide")
+        storage.entry("work_1", """{"id":"1","display_name":"Still in the library"}""")
+        var pending = emptyList<ScanGame>()
+        cleanupRemovedBooks(
+            storage.context, listOf(returned), ::unexpectedFailure,
+            withPendingReferences = { it(pending) },
+        ) {
+            pending = listOf(returned)
+            emptyList()
+        }
+        assertTrue(local.exists())
+        assertTrue(storage.disk.read("work_1") != null)
+    }
+
+    @Test
     fun localCleanupFailureIsReportedAndCatalogCleanupContinues() = runBlocking {
         val storage = Storage(temp.newFolder())
         val deleted = game("deleted", "1")

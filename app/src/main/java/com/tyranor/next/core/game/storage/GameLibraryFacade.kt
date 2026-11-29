@@ -40,6 +40,8 @@ object GameLibraryFacade {
     private val cacheLock = Any()
     private val bindingRevisionLock = Any()
     private val gameWrites = GameLibraryWriteGate()
+    // 只包住同步引用发布和文件删除。写队列不在这把锁里等读取、Room 或其他协程。
+    private val bookCleanupWrites = GameLibraryWriteGate()
     // 每游戏逐源条目绑定修订号（进程内单调计数）：批量封面刮削跨异步周期完成时，用于识别
     // 「先绑定再解绑」使当前 id 回到 null 的场景，避免刮削写回绕过用户显式解绑重新自动回填。
     // 独立于 cacheLock（锁序始终 cacheLock -> bindingRevisionLock，仅纯内存操作），
@@ -184,7 +186,7 @@ object GameLibraryFacade {
             val current = loadGamesLocked(context)
             val updated = transform(current).toList()
             if (updated != current) {
-                gamesCache = updated
+                bookCleanupWrites.update { gamesCache = updated }
                 recordBindingRevisionsLocked(current, updated)
                 if (!skipPersistForTest) {
                     // 差量落库：仅 upsert 变更行、删除消失行，封面单字段变化不再触发整库序列化。
@@ -273,7 +275,7 @@ object GameLibraryFacade {
         ) {
             return@synchronized null to bindingRevision(uri)
         }
-        gamesCache = current.map { if (it.uri == uri) after else it }
+        bookCleanupWrites.update { gamesCache = current.map { if (it.uri == uri) after else it } }
         recentGamesCache = recentGamesCache?.map { recent ->
             if (recent.uri == uri) after.copy(openTime = recent.openTime) else recent
         }
@@ -381,16 +383,20 @@ object GameLibraryFacade {
 
     private suspend fun cleanupCommittedBookRemoval(context: Context, removed: List<ScanGame>) {
         if (removed.isEmpty()) return
-        cleanupRemovedBooks(context, removed) {
-            // The write queue already holds its mutex here. Include pending in-memory additions as references.
-            GameLibraryRepository.loadGames(context) + gamesCache.orEmpty()
+        cleanupRemovedBooks(context, removed, withPendingReferences = { use ->
+            bookCleanupWrites.update { use(gamesCache.orEmpty()) }
+        }) {
+            GameLibraryRepository.loadGames(context)
         }
     }
 
     internal fun retryBookCatalogCleanup(context: Context) {
         GameLibraryRepository.post(context) { app ->
             attemptBookCleanup({ android.util.Log.w("BookGuideCleanup", "Could not retry catalog cleanup", it) }) {
-                retryCatalogImageCleanup(app.filesDir, app.cacheDir, GameLibraryRepository.loadGames(app) + gamesCache.orEmpty())
+                val durable = GameLibraryRepository.loadGames(app)
+                bookCleanupWrites.update {
+                    retryCatalogImageCleanup(app.filesDir, app.cacheDir, durable + gamesCache.orEmpty())
+                }
             }
         }
     }

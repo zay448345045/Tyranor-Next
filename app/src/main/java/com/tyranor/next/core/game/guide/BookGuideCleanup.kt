@@ -20,6 +20,7 @@ internal suspend fun cleanupRemovedBooks(
     context: Context,
     removed: List<ScanGame>,
     report: (Exception) -> Unit = { Log.w("BookGuideCleanup", "Could not clean up removed book data", it) },
+    withPendingReferences: ((List<ScanGame>) -> Unit) -> Unit = { it(emptyList()) },
     remaining: suspend () -> List<ScanGame>,
 ) = withContext(Dispatchers.IO) {
     attemptBookCleanup(report) {
@@ -28,11 +29,22 @@ internal suspend fun cleanupRemovedBooks(
         val targets = removed.filterNot { it.uri in retainedUris }
         for (game in targets) {
             currentCoroutineContext().ensureActive()
-            attemptBookCleanup(report) { LocalGuideStore.removeAndWait(context, game.uri, report) }
+            attemptBookCleanup(report) {
+                LocalGuideStore.removeAndWait(context, game.uri, report) { remove ->
+                    withPendingReferences { pending -> if (pending.none { it.uri == game.uri }) remove() }
+                }
+            }
         }
         if (targets.isNotEmpty()) {
             val coroutine = currentCoroutineContext()
-            removeUnusedCatalogEntries(context.filesDir, context.cacheDir, targets, retained, coroutine::ensureActive)
+            withPendingReferences { pending ->
+                val current = retained + pending
+                val currentUris = current.mapTo(HashSet(), ScanGame::uri)
+                val stillRemoved = targets.filterNot { it.uri in currentUris }
+                if (stillRemoved.isNotEmpty()) {
+                    removeUnusedCatalogEntries(context.filesDir, context.cacheDir, stillRemoved, current, coroutine::ensureActive)
+                }
+            }
         }
     }
 }
@@ -126,6 +138,7 @@ private class CatalogReferences(entries: Map<String, String?>, checkActive: () -
             key.startsWith("walkthroughs_") -> {
                 body.optJSONArray("items").objects().mapNotNull(WalkthroughParser::parseSummary)
                     .forEach { link(key, "walkthrough_${it.id}") }
+                if (body.hasMorePages()) return false
             }
             key.startsWith("walkthrough_") -> {
                 val walkthrough = WalkthroughParser.parse(body, 0L) ?: return false
@@ -134,7 +147,8 @@ private class CatalogReferences(entries: Map<String, String?>, checkActive: () -
             }
             key.startsWith("character_") -> {
                 val character = CharacterGuideParser.parse(body, 0L) ?: return false
-                if (body.optJSONObject("appearances") == null) incompleteCharacters += key
+                val appearances = body.optJSONObject("appearances")
+                if (appearances == null || appearances.hasMorePages()) incompleteCharacters += key
                 recordImages(key, listOfNotNull(character.image))
                 character.appearances.filter { it.medium.isEmpty() || it.medium == "galgame" }.forEach {
                     val work = workKey(it.workId)

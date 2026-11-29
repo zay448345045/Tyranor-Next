@@ -390,8 +390,9 @@ private fun RatingHistogram(rating: GuideRating, modifier: Modifier = Modifier) 
     val bar = ReaderLink.copy(alpha = 0.42f)
     Column(modifier.fillMaxWidth()) {
         Canvas(Modifier.fillMaxWidth().height(RATING_CHART_HEIGHT)) {
-            val gap = 3.dp.toPx()
-            val width = ((size.width - gap * (buckets.size - 1)) / buckets.size).coerceAtLeast(1f)
+            val count = buckets.size
+            val gap = minOf(3.dp.toPx(), ((size.width - count) / (count - 1).coerceAtLeast(1)).coerceAtLeast(0f))
+            val width = (size.width - gap * (count - 1)) / count
             val minBar = 1.5.dp.toPx()
             val radius = CornerRadius(1.5.dp.toPx())
             buckets.forEachIndexed { i, bucket ->
@@ -462,16 +463,18 @@ internal fun formatBucket(score: Double): String =
 
 @Composable
 private fun popularityLabel(p: GuidePopularity): String? {
-    val metric = when (p.metric) {
-        "bgm_wish" -> R.string.game_book_pop_wish
-        "bgm_collect" -> R.string.game_book_pop_collect
-        "bgm_doing" -> R.string.game_book_pop_doing
-        "bgm_on_hold" -> R.string.game_book_pop_on_hold
-        "bgm_dropped" -> R.string.game_book_pop_dropped
-        "favorites" -> R.string.game_book_pop_favorites
-        else -> return null
-    }
+    val metric = popularityLabelResource(p.metric) ?: return null
     return ratingSourceLabel(p.source) + " · " + stringResource(metric)
+}
+
+internal fun popularityLabelResource(metric: String): Int? = when (metric) {
+    "bgm_wish" -> R.string.game_book_pop_wish
+    "bgm_collect" -> R.string.game_book_pop_collect
+    "bgm_doing" -> R.string.game_book_pop_doing
+    "bgm_on_hold" -> R.string.game_book_pop_on_hold
+    "bgm_dropped" -> R.string.game_book_pop_dropped
+    "favorites" -> R.string.game_book_pop_favorites
+    else -> null
 }
 
 // ============================================================================================
@@ -486,7 +489,7 @@ private fun StaffPage(guide: WorkGuide) {
     groups.forEach { credit ->
         ReaderSectionLabel(creditRoleLabel(credit))
         Text(
-            creditNames(credit.names, STAFF_NAME_LIMIT, separator),
+            creditNames(credit.names, credit.names.size, separator),
             style = ReaderBody.copy(lineHeight = 1.6.em),
             color = TextColor,
         )
@@ -992,7 +995,6 @@ private fun PageHairline() {
     }
 }
 
-private const val STAFF_NAME_LIMIT = 60
 private const val LOCAL_DISABLED_ALPHA = 0.45f
 private val LOCAL_CONTENTS_NUMBER_WIDTH = 34.dp
 private const val SCREEN_THUMBS_PER_ROW = 4

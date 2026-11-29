@@ -388,7 +388,9 @@ internal class ShelfBookReader(
 
     private suspend fun loadWalkthroughs(id: String, force: Boolean): GuideResult<WorkGuideService.CachedList> =
         withContext(Dispatchers.IO) {
-            loadGuideEntry(force, { WorkGuideService.cachedWalkthroughs(context, id) }, { WorkGuideService.fetchWalkthroughs(context, id) })
+            loadGuideEntry(force, { WorkGuideService.cachedWalkthroughs(context, id) }) {
+                WorkGuideService.fetchWalkthroughs(context, id, allowCachedPartial = !force)
+            }
         }
 
     private fun selectDefault(items: List<WalkthroughSummary>) {
@@ -573,10 +575,10 @@ internal fun rememberShelfBookReader(
     onBindingUpdated: (String, ScanGame) -> Unit,
 ): ShelfBookReader {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
     val latest by rememberUpdatedState(onBindingUpdated)
     // 换了绑定就是换了一本「读本」：资料、攻略、选中项一起重来
     return key(game.uri, game.nextmoeId, game.vndbId) {
+        val scope = rememberCoroutineScope()
         val currentGame = rememberUpdatedState(game)
         remember {
             ShelfBookReader(currentGame, context, scope) { updated ->
@@ -994,6 +996,8 @@ private fun AboutContent(
         val ratings = remember(guide) { featuredRatings(guide.ratings) }
         if (ratings.isNotEmpty()) {
             ReaderRatingStrip(ratings, Modifier.padding(top = 2.dp).readerBlock(tabMotion, tabRole, 0))
+        }
+        if (guide.ratings.isNotEmpty() || guide.popularity.any { popularityLabelResource(it.metric) != null }) {
             ReaderLink(
                 stringResource(R.string.game_book_ratings_detail),
                 onClick = { open(ReaderDetail.Ratings) },
@@ -1289,6 +1293,7 @@ private fun ReaderIntroBody(intro: GuideText) {
     val paragraphs = remember(intro.value) { introParagraphs(intro.value) }
     if (paragraphs.isEmpty()) return
     val split = remember(paragraphs) { introLeadCount(paragraphs) }
+    val preview = remember(paragraphs) { introFirstParagraphPreview(paragraphs.first()) }
     var expanded by rememberSaveable(intro.value) { mutableStateOf(false) }
     val cjk = intro.lang.startsWith("zh") || intro.lang.startsWith("ja")
     val style = ReaderBody.copy(
@@ -1296,13 +1301,19 @@ private fun ReaderIntroBody(intro: GuideText) {
         textIndent = if (cjk) TextIndent(firstLine = 2.em) else null,
     )
     Column(Modifier.fillMaxWidth()) {
-        paragraphs.take(split).forEach { Text(it, style = style, color = TextColor, modifier = Modifier.padding(bottom = 6.dp)) }
+        if (preview != null) {
+            Text(if (expanded) paragraphs.first() else preview, style = style, color = TextColor, modifier = Modifier.padding(bottom = 6.dp))
+        } else {
+            paragraphs.take(split).forEach { Text(it, style = style, color = TextColor, modifier = Modifier.padding(bottom = 6.dp)) }
+        }
         if (split < paragraphs.size) {
             ExpandVisibility(visible = expanded) {
                 Column {
                     paragraphs.drop(split).forEach { Text(it, style = style, color = TextColor, modifier = Modifier.padding(bottom = 6.dp)) }
                 }
             }
+        }
+        if (split < paragraphs.size || preview != null) {
             ReaderLink(
                 label = stringResource(if (expanded) R.string.game_book_about_less else R.string.game_book_about_more),
                 onClick = { expanded = !expanded },
@@ -1310,6 +1321,13 @@ private fun ReaderIntroBody(intro: GuideText) {
             )
         }
     }
+}
+
+internal fun introFirstParagraphPreview(paragraph: String): String? {
+    if (paragraph.length <= READER_INTRO_FULL_CHARS) return null
+    val end = if (paragraph[READER_INTRO_LEAD_CHARS - 1].isHighSurrogate()) READER_INTRO_LEAD_CHARS - 1
+    else READER_INTRO_LEAD_CHARS
+    return paragraph.take(end).trimEnd() + "…"
 }
 
 /** 简介分段（去掉空行与首尾空白）。 */

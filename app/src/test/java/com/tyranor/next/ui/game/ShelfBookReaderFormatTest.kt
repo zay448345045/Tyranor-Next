@@ -67,6 +67,13 @@ class ShelfBookReaderFormatTest {
     }
 
     @Test
+    fun aLongFirstParagraphGetsAPreviewWithoutSplittingSurrogatePairs() {
+        assertNull(introFirstParagraphPreview("短简介。"))
+        val start = "长".repeat(149)
+        assertEquals(start + "…", introFirstParagraphPreview(start + "𠮷" + "字".repeat(300)))
+    }
+
+    @Test
     fun creditNamesDropAliasesAndDuplicates() {
         val names = listOf("MANYO(まにょっ、Little Wing、六浦館)", "MANYO", "スギナミキ（杉菜水姫）", "翡翠")
         assertEquals("MANYO、スギナミキ", creditNames(names, 2, "、"))

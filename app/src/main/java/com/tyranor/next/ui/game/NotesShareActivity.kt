@@ -479,7 +479,9 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
             }
             val res = AppLocaleController.wrap(app)
             when (result) {
-                is NotesImageResult.Shared -> if (!shareImages(context, result.uris, res.getString(R.string.game_book_notes_share_chooser))) {
+                is NotesImageResult.Shared -> if (!shareImages(context, result.uris, res.getString(
+                    if (shown == 0) R.string.game_book_notes_share_chooser else R.string.game_book_share,
+                ))) {
                     AppNotice.makeText(app, res.getString(R.string.game_book_notes_share_failed), Toast.LENGTH_SHORT, AppNotice.Kind.Failure).show()
                 }
                 is NotesImageResult.Failed ->
