@@ -453,6 +453,16 @@ class GameOverridePartitionsTest {
             GameOverridePartitions.KEY_RENPY_LESS_UPDATES to PerGameSettingsStore.F_RENPY_LESS_UPDATES,
             GameOverridePartitions.KEY_RENPY_DONT_USE_GL2 to PerGameSettingsStore.F_RENPY_DONT_USE_GL2,
             GameOverridePartitions.KEY_RENPY_RECOMPILE to PerGameSettingsStore.F_RENPY_RECOMPILE,
+            GameOverridePartitions.KEY_RENPY86_HW_VIDEO to PerGameSettingsStore.F_RENPY86_HW_VIDEO,
+            GameOverridePartitions.KEY_RENPY86_AUTOSAVE to PerGameSettingsStore.F_RENPY86_AUTOSAVE,
+            GameOverridePartitions.KEY_RENPY86_PHONE_SMALL_VARIANT to PerGameSettingsStore.F_RENPY86_PHONE_SMALL_VARIANT,
+            GameOverridePartitions.KEY_RENPY86_VSYNC to PerGameSettingsStore.F_RENPY86_VSYNC,
+            GameOverridePartitions.KEY_RENPY86_LESS_MEMORY to PerGameSettingsStore.F_RENPY86_LESS_MEMORY,
+            GameOverridePartitions.KEY_RENPY86_LESS_UPDATES to PerGameSettingsStore.F_RENPY86_LESS_UPDATES,
+            GameOverridePartitions.KEY_RENPY86_RECOMPILE to PerGameSettingsStore.F_RENPY86_RECOMPILE,
+            GameOverridePartitions.KEY_RENPY86_VIRTUAL_KEYS to PerGameSettingsStore.F_RENPY86_VIRTUAL_KEYS,
+            GameOverridePartitions.KEY_RENPY86_GAMEPAD to PerGameSettingsStore.F_RENPY86_GAMEPAD,
+            GameOverridePartitions.KEY_RENPY86_UPDATE_CHECK to PerGameSettingsStore.F_RENPY86_UPDATE_CHECK,
         )
         val blob = JSONObject()
         pairs.forEach { (partitionKey, perGameKey) ->

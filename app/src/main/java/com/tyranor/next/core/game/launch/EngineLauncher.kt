@@ -83,6 +83,7 @@ import com.tyranor.next.core.game.storage.GameLibraryFacade
 import com.tyranor.next.core.game.storage.AllFilesAccess
 import com.tyranor.next.core.game.storage.EngineDetectionRepository
 import com.tyranor.next.core.game.scan.GameDirFingerprint
+import com.tyranor.next.core.game.scan.RenPyVersionDetector
 import com.tyranor.next.core.settings.AppIconSwitcher
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.core.settings.GraphicsCapabilities
@@ -443,15 +444,30 @@ object EngineLauncher {
         // 三级设置（应用级 + 单游戏覆盖）一次性解析，后续 Intent 组装只消费生效值（P0-3）
         val settings = EngineSettingsResolver.resolve(context, game, path)
         defaultModule?.let { defaultModule ->
+            // 游戏自带的 script_version 比游戏库里的扫描记录新（接入 8.6 之前的扫描会把 8.6 游戏记成 8.x）；
+            // 读不到（如尚未授予存储权限）时沿用扫描记录。
+            val scriptRenpyVersion = if (game.engine == EngineType.RENPY) {
+                path?.let { RenPyVersionDetector.detectFromScriptVersion(File(it)) }
+            } else {
+                null
+            }
+            val configuredRenpyVersion = if (game.engine == EngineType.RENPY) settings.renpyVersion else null
             val module = ExternalEngineModuleRegistry.resolveModule(
                 game.engine,
-                if (game.engine == EngineType.RENPY) settings.renpyVersion else null,
-                detectedRenpyVersion = game.detectedRenpyVersion,
+                configuredRenpyVersion,
+                detectedRenpyVersion = scriptRenpyVersion ?: game.detectedRenpyVersion,
             ) ?: defaultModule
             // 先确认模块已安装，再走目录/权限门禁：否则未安装时会把用户先送去「所有文件访问」，
             // 真正的缺失原因（应安装模块）反而看不到。
-            ExternalEngineLauncher.checkInstallation(context, module, game.launchTarget)?.let {
-                return LaunchResult.Failure.ExternalModuleFailed(it)
+            ExternalEngineLauncher.checkInstallation(context, module, game.launchTarget)?.let { missing ->
+                // 例外：Ren'Py 自动选版本却读不到 script_version 时，所选模块只来自可能过期的扫描记录
+                // （如只装了 8.6 运行时、库里仍记成 8.5 的游戏）。先申请存储权限，授权后再次启动会重新读取版本。
+                if (renpyModuleChoiceUnverified(game.engine, configuredRenpyVersion, scriptRenpyVersion) &&
+                    module.requiresGameDirectoryPath && path != null
+                ) {
+                    requestGameStorageAccess(context, game, path)?.let { return it }
+                }
+                return LaunchResult.Failure.ExternalModuleFailed(missing)
             }
             if (module.requiresGameDirectoryPath) {
                 requestGameStorageAccess(context, game, path)?.let { return it }
@@ -2972,3 +2988,15 @@ internal fun krFontLaunchExtras(
     add(LaunchContract.FONT_GLOBAL_FORCE to globalForceFont)
     if (forceFontGameScope) add(LaunchContract.FONT_SCOPE_FORCE to LaunchContract.SCOPE_GAME)
 }
+
+/**
+ * Ren'Py 自动选版本、却没读到游戏的 script_version 时，所选模块只来自扫描记录，可能已过期。
+ * 此时模块缺失不一定是真缺失，启动流程应先申请存储权限，授权后再次启动会重新读取版本。
+ */
+internal fun renpyModuleChoiceUnverified(
+    engine: EngineType,
+    configuredRenpyVersion: String?,
+    scriptRenpyVersion: String?,
+): Boolean = engine == EngineType.RENPY &&
+    scriptRenpyVersion == null &&
+    ExternalEngineModuleRegistry.moduleForRenpyVersion(configuredRenpyVersion) == null

@@ -112,6 +112,7 @@ internal fun artKernelOptions(): List<Pair<String, String>> = listOf(
 @Composable
 internal fun renpyVersionOptions(): List<Pair<String, String>> = listOf(
     EngineSettingsStore.RENPY_AUTO to stringResource(R.string.common_auto),
+    EngineSettingsStore.RENPY_86 to "8.6",
     EngineSettingsStore.RENPY_850 to "8.5.0",
     EngineSettingsStore.RENPY_853 to "8.5.3",
     EngineSettingsStore.RENPY_77 to "7.7.1",
@@ -265,6 +266,17 @@ internal fun artKernelOptionsMap(): Map<String, String> = artKernelOptions().toM
 
 @Composable
 internal fun renpyVersionOptionsMap(): Map<String, String> = renpyVersionOptions().toMap()
+
+/** Ren'Py 8.6 运行时的三态选项（硬件视频解码、自动存档）：跟随游戏 / 开 / 关。 */
+@Composable
+internal fun renpy86TriStateOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.RENPY86_FOLLOW_GAME to stringResource(R.string.engine_settings_renpy86_follow_game),
+    EngineSettingsStore.RENPY86_ON to stringResource(R.string.common_enabled),
+    EngineSettingsStore.RENPY86_OFF to stringResource(R.string.common_disabled),
+)
+
+@Composable
+internal fun renpy86TriStateOptionsMap(): Map<String, String> = renpy86TriStateOptions().toMap()
 
 @Composable
 internal fun siglusLanguageOptionsMap(): Map<String, String> = siglusLanguageOptions().toMap()

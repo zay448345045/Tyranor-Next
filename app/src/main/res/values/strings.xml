@@ -930,6 +930,15 @@
     <string name="engine_settings_renpy_dont_use_gl2">禁用模型渲染（GL2）</string>
     <string name="engine_settings_renpy_recompile">重新编译脚本</string>
     <string name="engine_settings_renpy_cheats">金手指</string>
+    <string name="engine_settings_renpy86_card">Ren’Py 8.6 运行时设置</string>
+    <string name="engine_settings_renpy86_description">只用于 Ren’Py 8.6 运行时；上面的模块设置只用于 JoiPlay 的 8.5 / 7.7 插件。默认值不修改游戏自己的设置。</string>
+    <string name="engine_settings_renpy86_follow_game">跟随游戏</string>
+    <string name="engine_settings_renpy86_less_updates">减少画面刷新</string>
+    <string name="engine_settings_renpy86_group_save">存档与脚本</string>
+    <string name="engine_settings_renpy86_group_controls">操作与更新</string>
+    <string name="engine_settings_renpy86_virtual_keys">屏幕虚拟按键</string>
+    <string name="engine_settings_renpy86_gamepad">JoiPlay 虚拟手柄</string>
+    <string name="engine_settings_renpy86_update_check">检查运行时更新</string>
 
     <string name="engine_settings_ruffle_card">Ruffle 外置模块</string>
     <string name="engine_settings_ruffle_module_status">模块状态</string>

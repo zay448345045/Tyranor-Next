@@ -17,6 +17,8 @@
         <package android:name="cyou.joiplay.runtime.rpgmaker" />
         <package android:name="cyou.joiplay.runtime.renpy.v8d4d1" />
         <package android:name="cyou.joiplay.runtime.renpy.v7d7d1" />
+        <!-- Ren'Py 8.6 运行时（t-satoru-Studio/renpy-android-runtime），内置注册表硬编码 -->
+        <package android:name="com.tyranor.runtime.renpy86" />
         <package android:name="cyou.joiplay.runtime.ruffle" />
         <!-- Impacto 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
         <package android:name="com.tyranor.next.impacto" />

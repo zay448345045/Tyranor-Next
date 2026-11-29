@@ -930,6 +930,15 @@
     <string name="engine_settings_renpy_dont_use_gl2">モデルベース描画を無効化（GL2）</string>
     <string name="engine_settings_renpy_recompile">スクリプトを再コンパイル</string>
     <string name="engine_settings_renpy_cheats">チート</string>
+    <string name="engine_settings_renpy86_card">Ren’Py 8.6 ランタイム設定</string>
+    <string name="engine_settings_renpy86_description">Ren’Py 8.6 ランタイム専用です。上のモジュール設定は JoiPlay の 8.5 / 7.7 プラグインにのみ適用されます。既定値ではゲーム自身の設定を変更しません。</string>
+    <string name="engine_settings_renpy86_follow_game">ゲームに従う</string>
+    <string name="engine_settings_renpy86_less_updates">画面更新を減らす</string>
+    <string name="engine_settings_renpy86_group_save">セーブとスクリプト</string>
+    <string name="engine_settings_renpy86_group_controls">操作と更新</string>
+    <string name="engine_settings_renpy86_virtual_keys">画面上の仮想キー</string>
+    <string name="engine_settings_renpy86_gamepad">JoiPlay 仮想ゲームパッド</string>
+    <string name="engine_settings_renpy86_update_check">ランタイムの更新を確認</string>
 
     <string name="engine_settings_ruffle_card">Ruffle 外部モジュール</string>
     <string name="engine_settings_ruffle_module_status">モジュールの状態</string>
