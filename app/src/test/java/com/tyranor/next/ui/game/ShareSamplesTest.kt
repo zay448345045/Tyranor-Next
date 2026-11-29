@@ -113,7 +113,7 @@ class ShareSamplesTest {
             assets = NotesCardAssets.Empty,
             content = content,
             strings = NotesCardStrings(
-                brand = "Notes", continued = "", written = "", statPlaytime = "", statLastOpened = "",
+                brand = "Notes", continued = "", written = "", statPlaytime = "", playtimeMinutes = "%d min", statLastOpened = "",
                 statReached = "", statCount = "", creator = "", sharedFrom = "", appName = "",
                 truncated = "", defaultSeal = "", gridSpec = "", menu = emptyList(), admit = "", memo = "", byline = "",
             ),

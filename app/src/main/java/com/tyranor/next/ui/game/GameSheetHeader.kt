@@ -45,7 +45,7 @@ import com.tyranor.next.theme.SecondaryTextColor
 import com.tyranor.next.theme.TextColor
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.TimeFormats
-import com.tyranor.next.ui.common.formatPlaytimeHours
+import com.tyranor.next.ui.common.formatCompactPlaytime
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ContentBlurRadius
 import com.tyranor.next.ui.common.motion.CoverSurface
@@ -239,11 +239,8 @@ internal fun GameSheetHeader(game: ScanGame, coverShape: Shape, modifier: Modifi
 @Composable
 internal fun formatShelfDuration(millis: Long): String {
     if (millis <= 0L) return stringResource(R.string.game_shelf_stat_none)
-    val minutes = millis / 60_000L
-    return if (minutes < 60L) {
-        stringResource(R.string.game_shelf_minutes, minutes.coerceAtLeast(1L).toInt())
-    } else {
-        formatPlaytimeHours(millis)
+    return formatCompactPlaytime(millis) { minutes ->
+        stringResource(R.string.game_shelf_minutes, minutes)
     }
 }
 

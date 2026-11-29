@@ -831,6 +831,7 @@ private fun notesCardStrings(): NotesCardStrings {
     val continued = stringResource(R.string.game_book_notes_card_continued)
     val written = stringResource(R.string.game_book_notes_card_written)
     val playtime = stringResource(R.string.game_book_notes_card_playtime)
+    val playtimeMinutes = stringResource(R.string.game_shelf_minutes)
     val lastOpened = stringResource(R.string.game_book_notes_card_last_opened)
     val reached = stringResource(R.string.game_book_notes_card_reached)
     val count = stringResource(R.string.game_book_notes_card_count)
@@ -843,12 +844,13 @@ private fun notesCardStrings(): NotesCardStrings {
     val admit = stringResource(R.string.game_book_notes_card_admit)
     val memo = stringResource(R.string.game_book_notes_card_memo)
     val byline = stringResource(R.string.game_book_notes_card_byline)
-    return remember(brand, continued, written, playtime, lastOpened, reached, count, creator, sharedFrom, appName, truncated, seal, menu, admit, memo, byline) {
+    return remember(brand, continued, written, playtime, playtimeMinutes, lastOpened, reached, count, creator, sharedFrom, appName, truncated, seal, menu, admit, memo, byline) {
         NotesCardStrings(
             brand = brand,
             continued = continued,
             written = written,
             statPlaytime = playtime,
+            playtimeMinutes = playtimeMinutes,
             statLastOpened = lastOpened,
             statReached = reached,
             statCount = count,

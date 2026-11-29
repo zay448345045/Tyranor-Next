@@ -29,7 +29,7 @@ import com.tyranor.next.core.game.notes.NotesCardTemplate
 import com.tyranor.next.core.game.notes.NotesCardTextSize
 import com.tyranor.next.theme.NotesCardInks
 import com.tyranor.next.theme.bookSerifPlatformTypeface
-import com.tyranor.next.ui.common.formatPlaytimeHours
+import com.tyranor.next.ui.common.formatCompactPlaytime
 import java.text.BreakIterator
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -65,6 +65,7 @@ internal class NotesCardStrings(
     val continued: String,
     val written: String,
     val statPlaytime: String,
+    val playtimeMinutes: String,
     val statLastOpened: String,
     val statReached: String,
     val statCount: String,
@@ -179,7 +180,12 @@ internal abstract class NotesCard(
 
     /** 数据：只收有值、玩家勾选了的几项（标签 → 数值）。 */
     protected val stats: List<Pair<String, String>> = buildList {
-        if (options.playtime && content.playtimeMillis > 0L) add(strings.statPlaytime to formatPlaytimeHours(content.playtimeMillis))
+        if (options.playtime && content.playtimeMillis > 0L) {
+            val duration = formatCompactPlaytime(content.playtimeMillis) { minutes ->
+                String.format(locale, strings.playtimeMinutes, minutes)
+            }
+            add(strings.statPlaytime to duration)
+        }
         if (options.lastOpened && content.lastOpenedAt > 0L) add(strings.statLastOpened to shortDate(content.lastOpenedAt))
         if (options.reached && content.reached > 0) add(strings.statReached to numbers.format(content.reached))
         if (options.count) add(strings.statCount to numbers.format(totalCharCount))
