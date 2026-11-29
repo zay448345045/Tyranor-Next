@@ -170,21 +170,23 @@
         /**
          * 在 `_refresh` 采样那一刻把逻辑帧折算成纹理坐标。
          *
-         * 折算完立刻还原 `_frame`（`_refresh` 只读它），所以 `Sprite.width/height`、
-         * 动画帧坐标与碰撞判定都还是原图尺寸。向下取整是必须的：纹理尺寸是
-         * `floor(w*scale)`，帧宽若四舍五入会在 15400x1000 → 4096x265 上算出 266，
-         * PIXI 立刻抛 `frame does not fit inside the base Texture dimensions`。
+         * 三个必须同时守住的边界（都是评审逐轮指出的真实缺陷）：
          *
-         * **必须连 `texture.orig` 一起还原**：PIXI 的 frame 设置器在
-         * `!trim && !rotate` 时把同一个矩形赋给 `texture.orig`（pixi.js `set frame`），
-         * 而顶点计算与 `width = orig.width * scale.x` 都读 `orig`。只还原 `_frame`
-         * 会让这张图一直按缩小后的尺寸绘制（15400x1000 里 1000x1000 的帧被画成约
-         * 265x265），而 `Sprite.width` 仍报 1000。
+         * 1. **`_frame` 要还原成「原样」，不是「展开后」**。TilingSprite 的
+         *    `width===0 && height===0` 是「用整张 bitmap」的约定（rmmz_core.js），
+         *    而它会在 `bitmap` 被换掉后重新刷新、再次依赖这个零帧选新整图。
+         *    若 `finally` 把展开后的尺寸写回去，零帧就永久丢失：换成更大的图时
+         *    会沿用旧尺寸、只显示新图的一部分。
          *
-         * **TilingSprite 的零帧要特殊处理**：它的 `_refresh` 把
-         * `width===0 && height===0` 解释为「用整张 bitmap」（rmmz_core.js），
-         * 直接算 `floor(0*scale)=0` 会被 `Math.max(1,…)` 变成 1，跳过该分支、
-         * 只平铺左上角 1x1 像素。这里先按原图尺寸展开成真实帧再折算。
+         * 2. **`texture.orig` 必须换成独立矩形，不能原地改宽高**。PIXI 的 frame
+         *    设置器 `this.orig = frame`（pixi.js）是**同一个对象引用**，而顶点计算
+         *    与 `width = orig.width * scale.x` 读 `orig`。原地把 `orig.width` 改成
+         *    逻辑尺寸会连带改掉采样矩形 `texture.frame`——采样范围超出缩小后的
+         *    底图，平铺时读到越界像素。这里给 `orig` 换一个新矩形，只影响绘制几何。
+         *
+         * 3. **折算必须向下取整**：纹理尺寸是 `floor(w*scale)`，帧宽用 round 会在
+         *    15400x1000 → 4096x265 上算出 266，PIXI 立刻抛
+         *    `frame does not fit inside the base Texture dimensions`。
          */
         var patchRefresh = function (ctor, isTiling) {
             if (!ctor || !ctor.prototype || typeof ctor.prototype._refresh !== "function") return;
@@ -195,18 +197,18 @@
                 var scale = (bitmap && bitmap._tyranorTextureScale) || 1;
                 if (scale === 1 || !this._frame) return orig.call(this);
                 var frame = this._frame;
-                // 默认整图帧（TilingSprite 才有这个约定）：先展开成原图范围，
-                // 否则下面的 Math.max(1,…) 会把「用整张图」变成「用 1 像素」。
+                // 默认整图帧只在**本次采样**里展开，原始零值原样留到 finally 还原
                 var useWholeBitmap = isTiling && frame.width === 0 && frame.height === 0;
                 var ox = frame.x;
                 var oy = frame.y;
-                var ow = useWholeBitmap ? (bitmap ? bitmap.width : 0) : frame.width;
-                var oh = useWholeBitmap ? (bitmap ? bitmap.height : 0) : frame.height;
+                var ow = frame.width;
+                var oh = frame.height;
+                var sampleW = useWholeBitmap ? (bitmap ? bitmap.width : 0) : ow;
+                var sampleH = useWholeBitmap ? (bitmap ? bitmap.height : 0) : oh;
                 frame.x = Math.floor(ox * scale);
                 frame.y = Math.floor(oy * scale);
-                frame.width = Math.max(1, Math.floor(ow * scale));
-                frame.height = Math.max(1, Math.floor(oh * scale));
-                // 记录本次刷新写进 texture 的几何，结束后还原
+                frame.width = Math.max(1, Math.floor(sampleW * scale));
+                frame.height = Math.max(1, Math.floor(sampleH * scale));
                 var tex = this.texture;
                 var prevOrig = tex ? tex.orig : null;
                 var prevOrigW = prevOrig ? prevOrig.width : 0;
@@ -214,18 +216,21 @@
                 try {
                     return orig.call(this);
                 } finally {
+                    // 还原成进来时的原值（零帧仍是零帧）
                     frame.x = ox;
                     frame.y = oy;
                     frame.width = ow;
                     frame.height = oh;
-                    // PIXI 把缩小后的 frame 同时写进 texture.orig（影响顶点与显示尺寸）。
-                    // 还原成原图尺寸：frame 本身已还原，这里只补绘制几何。
-                    if (tex && prevOrig && tex.orig === prevOrig) {
-                        prevOrig.width = prevOrigW;
-                        prevOrig.height = prevOrigH;
-                    } else if (tex && tex.orig) {
-                        tex.orig.width = ow > 0 ? ow : prevOrigW;
-                        tex.orig.height = oh > 0 ? oh : prevOrigH;
+                    // 绘制几何用**独立矩形**：与 texture.frame 共享会连带改采样范围
+                    var geoW = useWholeBitmap ? (bitmap ? bitmap.width : 0) : (ow > 0 ? ow : prevOrigW);
+                    var geoH = useWholeBitmap ? (bitmap ? bitmap.height : 0) : (oh > 0 ? oh : prevOrigH);
+                    if (tex && geoW > 0 && geoH > 0) {
+                        if (typeof Rectangle === "function") {
+                            tex.orig = new Rectangle(0, 0, geoW, geoH);
+                        } else if (prevOrig && tex.orig === prevOrig) {
+                            // 拿不到 Rectangle 构造器时的退路：至少别和采样矩形共用一个对象
+                            tex.orig = { x: 0, y: 0, width: geoW, height: geoH };
+                        }
                     }
                 }
             };

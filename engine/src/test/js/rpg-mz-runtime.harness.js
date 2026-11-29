@@ -707,9 +707,11 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                 'window.Bitmap = function () { this._image = null; };\n' +
                 'Bitmap.prototype._createBaseTexture = function (source) { this._baseTexture = new PIXI.BaseTexture(source); this._baseTexture.width = source.width; this._baseTexture.height = source.height; };\n' +
                 'window.Sprite = function () { this._bitmap = null; };\n' +
-                // 仿 PIXI 的真实行为：设 frame 时若 !trim && !rotate 就 orig = frame
+                // PIXI 的 Rectangle：补丁会用 new Rectangle(...) 给 orig 独立矩形
+                'window.Rectangle = function (x, y, width, height) { this.x = x; this.y = y; this.width = width; this.height = height; };\n' +
+                // 仿 PIXI 的真实行为：设 frame 时若 !trim && !rotate 就 orig = frame（同一对象）
                 'Sprite.prototype._refresh = function () {\n' +
-                '  var r = { x: this._frame.x, y: this._frame.y, width: this._frame.width, height: this._frame.height };\n' +
+                '  var r = new Rectangle(this._frame.x, this._frame.y, this._frame.width, this._frame.height);\n' +
                 '  this.texture.frame = r;\n' +
                 '  if (!this.texture.trim && !this.texture.rotate) this.texture.orig = r;\n' +
                 '};',
@@ -732,6 +734,8 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                     return JSON.stringify({
                         orig: [sp.texture.orig.width, sp.texture.orig.height],
                         frameAfter: [sp._frame.width, sp._frame.height],
+                        frameW: sp.texture.frame ? sp.texture.frame.width : -1,
+                        frameH: sp.texture.frame ? sp.texture.frame.height : -1,
                         textureW: bmp._baseTexture.width,
                     });
                 })()
@@ -747,6 +751,45 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                 '9m2 逻辑帧仍是原图尺寸',
                 o && o.frameAfter[0] === 1000 && o.frameAfter[1] === 1000,
                 String(out),
+            );
+            // PIXI 的 `this.orig = frame` 是同一个对象引用：原地改 orig 会连带改掉
+            // 采样矩形 texture.frame，采样范围超出缩小后的底图。必须用独立矩形。
+            check(
+                '9m2 texture.frame 保持缩小后的采样范围（不与 orig 共用矩形）',
+                o && o.frameW === 265 && o.frameH === 265,
+                o ? `frameW=${o.frameW} frameH=${o.frameH}` : String(out),
+            );
+
+            // **精确覆盖评论指出的分支**：若 `_refresh` 复用同一个矩形对象
+            // （`texture.orig === prevOrig`，PIXI 的 `this.orig = frame` 在某些
+            // 实现里就是复用），原地改 `orig.width` 会连带改掉采样矩形。
+            const shared = env2.runCode(`
+                (function () {
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
+                    var bmp = new Bitmap();
+                    bmp._image = fakeImage;
+                    Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
+                    Object.defineProperty(bmp, "height", { get: function () { return fakeImage.height; } });
+                    bmp._createBaseTexture(fakeImage);
+                    var sp = new Sprite();
+                    sp._bitmap = bmp;
+                    // 复用一个矩形：orig 与 frame 指向同一个对象
+                    var rect = new Rectangle(0, 0, 1000, 1000);
+                    sp.texture = { orig: rect, frame: rect };
+                    sp._frame = { x: 0, y: 0, width: 1000, height: 1000 };
+                    sp._refresh();
+                    return JSON.stringify({
+                        orig: [sp.texture.orig.width, sp.texture.orig.height],
+                        shared: sp.texture.orig === sp.texture.frame,
+                    });
+                })()
+            `, 'shared.js');
+            let sh = null;
+            try { sh = JSON.parse(shared); } catch (e) { sh = null; }
+            check(
+                '9m2 orig 与 frame 原本共用矩形时，orig 换成独立对象（采样范围不被扩大）',
+                sh && sh.shared === false && sh.orig[0] === 1000 && sh.orig[1] === 1000,
+                String(shared),
             );
         }
 
@@ -782,6 +825,7 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                     return JSON.stringify({
                         sampled: ts.sampled,
                         texture: [bmp._baseTexture.width, bmp._baseTexture.height],
+                        frameAfter: [ts._frame.width, ts._frame.height],
                         coversWhole: ts.sampled[0] >= bmp._baseTexture.width - 1,
                     });
                 })()
@@ -792,6 +836,41 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                 '9m3 TilingSprite 默认整图帧换算后仍覆盖整张纹理（不能退化成 1x1）',
                 z && z.coversWhole === true,
                 String(out3),
+            );
+            // **零帧必须原样保住**：MZ 换 bitmap 后会再刷新一次、仍靠零帧选整张新图。
+            // 若 finally 把展开后的尺寸写回 _frame，零帧永久丢失，换更大的图会只显示一部分。
+            check(
+                '9m3 零帧在刷新后仍是 0（换 bitmap 时能重新选整张新图）',
+                z && z.frameAfter[0] === 0 && z.frameAfter[1] === 0,
+                z ? `frame=${z.frameAfter}` : String(out3),
+            );
+
+            // 换一张更大的 bitmap 后再刷新：零帧应选出新的整图，而不是沿用旧尺寸
+            const swap = env3.runCode(`
+                (function () {
+                    var big = { width: 16384, height: 2048, naturalWidth: 16384, naturalHeight: 2048, complete: true };
+                    var bmp2 = new Bitmap();
+                    bmp2._image = big;
+                    Object.defineProperty(bmp2, "width", { get: function () { return big.width; } });
+                    Object.defineProperty(bmp2, "height", { get: function () { return big.height; } });
+                    bmp2._createBaseTexture(big);
+                    var ts = new TilingSprite();
+                    ts._bitmap = bmp2;
+                    ts._frame = { x: 0, y: 0, width: 0, height: 0 };  // 零帧，仍在
+                    ts._refresh();
+                    return JSON.stringify({
+                        sampled: ts.sampled,
+                        texture: [bmp2._baseTexture.width, bmp2._baseTexture.height],
+                        coversWhole: ts.sampled[0] >= bmp2._baseTexture.width - 1,
+                    });
+                })()
+            `, 'tiling-swap.js');
+            let sw = null;
+            try { sw = JSON.parse(swap); } catch (e) { sw = null; }
+            check(
+                '9m3 换更大的 bitmap 后零帧仍选中新整图',
+                sw && sw.coversWhole === true,
+                String(swap),
             );
         }
 
