@@ -280,7 +280,7 @@ private fun TickSlider(
                             // 指针流被异常取消时释放代码跑不到：finally 兜底还原交互状态
                             var finished = false
                             try {
-                                var index = nearestIndex(pos.value.coerceIn(0f, 1f))
+                                var index = nearestIndex(currentValueFraction)
                                 var dx = 0f
                                 var dy = 0f
                                 var moved = false
