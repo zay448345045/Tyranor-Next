@@ -18,6 +18,7 @@ OWNERS = set("""
 ui/archive/ArchiveMotion.kt
 ui/engine/EngineStorageMotion.kt
 ui/game/CoverFlowMotion.kt
+ui/game/CoverCropEditor.kt
 ui/game/GameShelfMotion.kt
 ui/game/ShelfBookMotion.kt
 ui/game/ShelfCatalogMotion.kt
@@ -35,7 +36,7 @@ NoPressFeedbackButtons OverlayDropdownPreference SlidingTabRow TabPagerState
 TopBarIcon notice/NoticeHost
 """.split())
 OWNERS.update("ui/common/motion/" + f + ".kt" for f in """
-BlurText ContentMotion DeleteEffect Entrance ExpandSectionVisibility FeedbackMotion GameCoverMotion
+BlurText CollapsingHeader ContentMotion DeleteEffect Entrance ExpandSectionVisibility FeedbackMotion GameCoverMotion ImageTransformMotion
 ListItemMotion MotionMode MotionSprings MotionTokens PagerMotion PageTransitions
 ParallaxCardPager PressSquish ReorderPlacementMotion ReplayEntranceSprings ScreenRotation
 ScrollMotion SheetMotion TabPageMotion

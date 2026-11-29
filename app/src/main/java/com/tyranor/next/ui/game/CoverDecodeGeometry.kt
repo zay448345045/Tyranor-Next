@@ -32,6 +32,9 @@ internal enum class CoverDecodeTier(val maxWidthPx: Int, val maxHeightPx: Int) {
 
     /** 大屏 / 平板上的大卡片。 */
     FLOW_LARGE(1024, 1365),
+
+    /** 只供全屏截图使用，封面依旧由 forWidth / forCoverBox 选原有档位。 */
+    SCREENSHOT(2048, 2048),
     ;
 
     /** 档位自身的目标宽高比（3:4）；未指定消费方比例时使用。 */
@@ -44,6 +47,8 @@ internal enum class CoverDecodeTier(val maxWidthPx: Int, val maxHeightPx: Int) {
     }
 
     companion object {
+        private val coverTiers = listOf(GRID, CARD, FLOW, FLOW_LARGE)
+
         /** 按卡片宽度取档位：档位数量有限，缓存 key 不会随窗口宽度无限膨胀。 */
         fun forWidth(widthPx: Int): CoverDecodeTier = when {
             widthPx <= GRID.maxWidthPx -> GRID
@@ -54,7 +59,7 @@ internal enum class CoverDecodeTier(val maxWidthPx: Int, val maxHeightPx: Int) {
 
         fun forCoverBox(widthPx: Int, targetAspect: Float): CoverDecodeTier {
             val heightPx = (widthPx / targetAspect).roundToInt()
-            return entries.firstOrNull { tier ->
+            return coverTiers.firstOrNull { tier ->
                 val (decodedWidth, decodedHeight) = coverTargetSize(tier, targetAspect)
                 decodedWidth >= widthPx && decodedHeight >= heightPx
             } ?: FLOW_LARGE
@@ -122,6 +127,13 @@ internal fun coverTargetSize(tier: CoverDecodeTier, targetAspect: Float): Pair<I
         val height = tier.maxHeightPx
         (height * aspect).roundToInt().coerceAtLeast(1) to height
     }
+}
+
+/** 全屏截图按原宽高比缩进档位盒，小图维持原像素。 */
+internal fun screenshotDecodeSize(width: Int, height: Int): Pair<Int, Int> {
+    val tier = CoverDecodeTier.SCREENSHOT
+    val scale = minOf(1f, tier.maxWidthPx.toFloat() / width, tier.maxHeightPx.toFloat() / height)
+    return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
 }
 
 /**

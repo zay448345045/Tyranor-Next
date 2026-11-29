@@ -15,13 +15,14 @@ import android.os.SystemClock
 import android.util.Log
 import com.core.engine.LaunchContract
 import com.tyranor.next.core.engine.EngineType
-import java.io.File
+import java.time.ZoneId
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 
 /** Records built-in engine Activity foreground time in per-process AtomicFile checkpoints. */
 object GamePlaytimeRuntime {
@@ -93,10 +94,11 @@ object GamePlaytimeRuntime {
                 return
             }
         val sessionKey = "$sessionId\u0000$gameUri"
-        val sessionStartedAtMillis = activity.intent?.getLongExtra(
-            LaunchContract.PLAYTIME_SESSION_STARTED_AT,
-            0L,
-        )?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val sessionOrderMillis = activity.intent?.getLongExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, 0L)
+            ?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val wallStartedAtMillis = activity.intent
+            ?.takeIf { it.hasExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT) }
+            ?.getLongExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT, 0L)
         if (!isScreenUsable(activity)) {
             synchronized(lock) {
                 detach(activity)
@@ -119,12 +121,13 @@ object GamePlaytimeRuntime {
                     key = key,
                     sessionId = sessionId,
                     gameUri = gameUri,
-                    sessionStartedAtMillis = sessionStartedAtMillis,
+                    sessionOrderMillis = sessionOrderMillis,
+                    wallStartedAtMillis = wallStartedAtMillis,
                 )
             }
             state.activeActivities.add(activity)
             activitySessions[activity] = state
-            val segment = state.segment ?: newSegment(state).also { state.segment = it }
+            val segment = state.segment ?: newSegment().also { state.segment = it }
             segment.clock.resume(activity, SystemClock.elapsedRealtime())
             ensureCheckpointing()
         }
@@ -152,16 +155,13 @@ object GamePlaytimeRuntime {
         val now = SystemClock.elapsedRealtime()
         segment.clock.pause(activity, now)
         if (state.activeActivities.isEmpty()) {
-            writeCheckpoint(state, segment, closed = true, nowElapsedMillis = now)
-            state.segment = null
-            sessions.remove(state.key)
+            closeSegment(state, now, System.currentTimeMillis(), ZoneId.systemDefault())
             stopCheckpointingIfIdle()
         }
     }
 
-    private fun newSegment(state: SessionState) = Segment(
+    private fun newSegment() = Segment(
         recordId = "$processInstanceId-${UUID.randomUUID()}",
-        startedAtMillis = state.sessionStartedAtMillis,
         clock = PlaytimeSessionClock(),
     )
 
@@ -185,13 +185,15 @@ object GamePlaytimeRuntime {
     private fun pauseForScreenOff() {
         synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            val zone = ZoneId.systemDefault()
             val bindings = activitySessions.entries.map { it.key to it.value }
             bindings.forEach { (activity, state) ->
                 screenPausedActivities[activity] = state.key
                 activitySessions.remove(activity)
                 state.activeActivities.remove(activity)
                 state.segment?.clock?.pause(activity, now)
-                if (state.activeActivities.isEmpty()) closeSegment(state, now)
+                if (state.activeActivities.isEmpty()) closeSegment(state, now, nowWall, zone)
             }
             stopCheckpointingIfIdle()
         }
@@ -213,17 +215,19 @@ object GamePlaytimeRuntime {
         return power?.isInteractive == true && keyguard?.isKeyguardLocked != true
     }
 
-    private fun closeSegment(state: SessionState, nowElapsedMillis: Long) {
+    private fun closeSegment(state: SessionState, nowElapsedMillis: Long, nowWallMillis: Long, zone: ZoneId) {
         val segment = state.segment ?: return
-        writeCheckpoint(state, segment, closed = true, nowElapsedMillis = nowElapsedMillis)
+        writeCheckpoint(state, segment, closed = true, nowElapsedMillis, nowWallMillis, zone)
         state.segment = null
         sessions.remove(state.key)
     }
 
     private fun checkpointAll(closed: Boolean) {
         val now = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
         sessions.values.forEach { state ->
-            state.segment?.let { writeCheckpoint(state, it, closed, now) }
+            state.segment?.let { writeCheckpoint(state, it, closed, now, nowWall, zone) }
         }
     }
 
@@ -232,20 +236,38 @@ object GamePlaytimeRuntime {
         segment: Segment,
         closed: Boolean,
         nowElapsedMillis: Long,
+        nowWallMillis: Long,
+        zone: ZoneId,
     ) {
-        runCatching {
+        try {
+            val duration = segment.clock.snapshot(nowElapsedMillis)
+            val delta = duration - segment.attributedMillis
+            if (delta > 0L) {
+                for (day in splitPlaytimeByDay(nowWallMillis, delta, zone)) {
+                    segment.dayMillis[day.epochDay] = segment.dayMillis.getOrDefault(day.epochDay, 0L) + day.millis
+                }
+                // 写入失败时仍保留本次归属，后续检查点只分配新增时长。
+                segment.attributedMillis = duration
+            }
             checkpointStore.write(
                 PlaytimeRecordSnapshot(
                     recordId = segment.recordId,
                     sessionId = state.sessionId,
                     gameUri = state.gameUri,
-                    durationMillis = segment.clock.snapshot(nowElapsedMillis),
-                    startedAtMillis = segment.startedAtMillis,
+                    durationMillis = segment.attributedMillis,
+                    sessionOrderMillis = state.sessionOrderMillis,
                     closed = closed,
                     processId = Process.myPid(),
+                    days = segment.dayMillis.map { (day, millis) -> PlaytimeDay(day, millis) },
+                    wallStartedAtMillis = state.wallStartedAtMillis,
+                    endedAtMillis = nowWallMillis,
                 ),
             )
-        }.onFailure { Log.w(TAG, "Could not write playtime checkpoint", it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not write playtime checkpoint", failure)
+        }
     }
 
     private fun hostIdentity(activity: Activity): EngineType? {
@@ -294,14 +316,16 @@ object GamePlaytimeRuntime {
         val key: String,
         val sessionId: String,
         val gameUri: String,
-        val sessionStartedAtMillis: Long,
+        val sessionOrderMillis: Long,
+        val wallStartedAtMillis: Long?,
         val activeActivities: MutableSet<Activity> = Collections.newSetFromMap(IdentityHashMap<Activity, Boolean>()),
         var segment: Segment? = null,
     )
 
     private data class Segment(
         val recordId: String,
-        val startedAtMillis: Long,
         val clock: PlaytimeSessionClock,
+        var attributedMillis: Long = 0L,
+        val dayMillis: MutableMap<Long, Long> = mutableMapOf(),
     )
 }

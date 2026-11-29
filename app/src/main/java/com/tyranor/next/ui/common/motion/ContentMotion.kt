@@ -1,6 +1,7 @@
 package com.tyranor.next.ui.common.motion
 
 import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedVisibility
@@ -24,6 +25,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -68,6 +72,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -78,6 +83,12 @@ import kotlinx.coroutines.flow.first
 // ---------------------------------------------------------------------------------------------
 
 private val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+private val motionBlurEffects = object : LruCache<Int, RenderEffect>(128) {
+    override fun create(key: Int): RenderEffect {
+        val radius = key * 0.5f
+        return BlurEffect(radius, radius, TileMode.Decal)
+    }
+}
 
 /** 超过约 0.6 个 1080p 屏幕面积的内容不做运动模糊。 */
 private const val LARGE_BLUR_AREA_PX = 1_200_000f
@@ -97,7 +108,7 @@ private fun GraphicsLayerScope.applyMotionBlur(radius: GraphicsLayerScope.() -> 
     // 大面积内容（整页列表、网格等）不做模糊：整屏高斯模糊在中低端 GPU 上会掉帧，只保留淡入淡出与缩放
     val large = size.width * size.height > LARGE_BLUR_AREA_PX
     val r = if (large) 0f else radius()
-    renderEffect = if (blurSupported && r >= 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+    renderEffect = if (blurSupported && r.isFinite() && r >= 0.5f) motionBlurEffects[(r * 2f).roundToInt()] else null
 }
 
 /**
@@ -280,6 +291,64 @@ fun <S> BlurCrossfade(
 }
 
 /**
+ * 有先后顺序的一组内容之间切换（模板、分页预览……）：新内容从 [direction] 那一侧滑进来，旧内容往另一侧让出去，
+ * 两者都带一点缩小与淡出、旧的再轻轻糊一下，像把一张卡片换成下一张。[direction] 返回 > 0 表示新内容排在旧内容后面
+ * （从右边进来、旧的往左走），< 0 反过来，0 = 原地交叉。同一个 [contentKey] 下内容变化不播动画（原地换），
+ * 所以调用方把「换的是哪一张」放进 key，把这一张自己的细节变化交给内容本身。系统关闭动画时直接替换。
+ */
+@Composable
+fun <S> SlideSwap(
+    targetState: S,
+    direction: (initial: S, target: S) -> Int,
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.Center,
+    label: String = "SlideSwap",
+    contentKey: (S) -> Any? = { it },
+    content: @Composable AnimatedContentScope.(S) -> Unit,
+) {
+    val enhanced = MotionMode.enhanced
+    AnimatedContent(
+        targetState = targetState,
+        modifier = modifier,
+        transitionSpec = {
+            val sign = direction(initialState, targetState).coerceIn(-1, 1)
+            if (!enhanced) {
+                ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+            } else {
+                (
+                    slideInHorizontally(MotionTokens.content(IntOffset(1, 1))) { width -> (width * SLIDE_SWAP_TRAVEL * sign).toInt() } +
+                        fadeIn(MotionTokens.fadeIn()) +
+                        scaleIn(MotionTokens.content(), initialScale = SLIDE_SWAP_SCALE)
+                    ) togetherWith (
+                    slideOutHorizontally(MotionTokens.contentExit(IntOffset(1, 1))) { width -> (-width * SLIDE_SWAP_TRAVEL * 0.6f * sign).toInt() } +
+                        fadeOut(MotionTokens.fadeOut()) +
+                        scaleOut(MotionTokens.contentExit(), targetScale = SLIDE_SWAP_SCALE)
+                    ) using SizeTransform(clip = false) { _, _ -> MotionTokens.layout(IntSize(1, 1)) }
+            }
+        },
+        contentAlignment = contentAlignment,
+        label = label,
+        contentKey = contentKey,
+    ) { state ->
+        Box(slideSwapBlur()) { content(state) }
+    }
+}
+
+/** 离开的那一张随淡出轻轻变糊（进来的那张一直清楚）。 */
+@Composable
+private fun AnimatedVisibilityScope.slideSwapBlur(): Modifier {
+    val leaving by transition.animateFloat(
+        transitionSpec = { MotionSprings.effects(BLUR_SWAP_OUT_MILLIS, 0.001f) },
+        label = "slideSwapBlur",
+    ) { state -> if (state == EnterExitState.PostExit) 1f else 0f }
+    return Modifier.motionBlur { leaving.coerceIn(0f, 1f) * SLIDE_SWAP_BLUR.toPx() }
+}
+
+private const val SLIDE_SWAP_TRAVEL = 0.32f
+private const val SLIDE_SWAP_SCALE = 0.94f
+private val SLIDE_SWAP_BLUR = 6.dp
+
+/**
  * 模糊显隐（小块内容：角标、提示文字、行内图标）：从更小、更糊、透明里长出来，消失时原路退回。
  */
 @Composable
@@ -391,9 +460,9 @@ fun ExpandHorizontallyVisibility(
     }
 }
 
-/** 尺寸变化用带一点回弹的弹簧过渡（替代瞬间跳变）。 */
-fun Modifier.animateContentSizeSpring(): Modifier =
-    if (MotionMode.enhanced) animateContentSize(animationSpec = MotionTokens.layout(IntSize(1, 1))) else this
+/** 尺寸变化用带一点回弹的弹簧过渡（替代瞬间跳变）；过渡途中内容按 [alignment] 贴在变化中的框里（超出部分裁掉）。 */
+fun Modifier.animateContentSizeSpring(alignment: Alignment = Alignment.TopStart): Modifier =
+    if (MotionMode.enhanced) animateContentSize(animationSpec = MotionTokens.layout(IntSize(1, 1)), alignment = alignment) else this
 
 // ---------------------------------------------------------------------------------------------
 // 数字滚动

@@ -35,6 +35,11 @@ val CoverBadgeBackground = Color(0x8F000000)
 /** 角标文字/图标色：固定白色。 */
 val CoverBadgeText = Color.White
 
+/** 封面取景编辑器固定使用深色画布，框外压暗以突出实际取景。 */
+internal val CoverCropBackground = Color(0xFF101114)
+internal val CoverCropScrim = Color(0xA6000000)
+internal val CoverCropForeground = Color.White
+
 /** 主题色名牌上的文字（游戏操作抽屉档案卡的引擎名牌）：固定白色。 */
 val AccentTagText = Color.White
 
@@ -578,15 +583,6 @@ val ShelfBookTabIndicator: Color
         AppThemeColors.isDark -> Color(0xFFCBB186)
         AppThemeColors.isMilkGlass -> Color(0xFF705434)
         else -> Color(0xFF7B5E3B)
-    }
-
-/** 书页内分栏切换时掠过纸面的柔和羊皮纸/墨息光带色。 */
-val ShelfBookTabWash: Color
-    get() = when {
-        AppThemeColors.isGlass -> Color(0xFFE0CCA8)
-        AppThemeColors.isDark -> Color(0xFFD4BE98)
-        AppThemeColors.isMilkGlass -> Color(0xFF826642)
-        else -> Color(0xFF8C6F48)
     }
 
 /** 书页页脚铭牌按钮（「启动游戏」 / 「删除游戏」）的四主题精装配色集，独立于全局圆角与默认亮色强调填充。 */

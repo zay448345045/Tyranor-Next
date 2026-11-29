@@ -26,8 +26,13 @@
         <exclude domain="file" path="engine_runtime/" />
         <!-- YU-RIS 单游戏翻译文件（files/yuris/，单文件可达 16 MB）：可随时重新导入，不参与备份 -->
         <exclude domain="file" path="yuris/" />
+        <exclude domain="file" path="book_guide/" />
+        <exclude domain="file" path="book_guide_images/" />
+        <exclude domain="file" path="game_notes/" />
     </cloud-backup>
     <device-transfer>
+        <!-- 书笺仅保存在写作设备上，玩家可以主动分享或导出。 -->
+        <exclude domain="file" path="game_notes/" />
         <exclude domain="sharedpref" path="webdav_sync_secure.xml" />
         <exclude domain="sharedpref" path="hikarinagi_auth.xml" />
         <exclude domain="sharedpref" path="hikarinagi_auth_secure.xml" />

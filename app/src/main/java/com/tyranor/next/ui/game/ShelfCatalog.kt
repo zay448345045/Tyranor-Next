@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,8 +60,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.geometry.Rect
@@ -238,9 +236,6 @@ internal fun ShelfCatalogOverlay(
 
     MainOverlayPortal {
         val wallWidth = remember { mutableIntStateOf(0) }
-        val textBasis = with(LocalDensity.current) {
-            shelfCatalogSpineTextBasis(shelfCatalogSpineHeight(wallWidth.intValue.toDp()))
-        }
         CompositionLocalProvider(
             LocalShelfLastPlayedUri provides lastPlayedUri,
             LocalIndication provides NoIndication,
@@ -336,17 +331,19 @@ internal fun ShelfCatalogOverlay(
                     }
                 }
             }
-            // 书脊 ↔ 封面逐本变形层：在书柜之上、飞行编队之下
-            ShelfCatalogMorphOverlay(motion = motion, hideTitleTag = hideTitleTag, textBasis = textBasis)
-            // 全员 3D 飞行编队层：覆盖全屏最顶层，实现单排书架所有可见盒 ↔ 立体藏书柜的无隙同步穿梭
-            ShelfCatalogTroupeOverlay(
-                motion = motion,
-                hideTitleTag = hideTitleTag,
-                textBasis = textBasis,
-            )
+            ShelfCatalogFlightLayers(motion, hideTitleTag, wallWidth)
             }
         }
     }
+}
+
+@Composable
+private fun ShelfCatalogFlightLayers(motion: ShelfCatalogMotion, hideTitleTag: Boolean, wallWidth: IntState) {
+    val textBasis = with(LocalDensity.current) {
+        shelfCatalogSpineTextBasis(shelfCatalogSpineHeight(wallWidth.intValue.toDp()))
+    }
+    ShelfCatalogMorphOverlay(motion = motion, hideTitleTag = hideTitleTag, textBasis = textBasis)
+    ShelfCatalogTroupeOverlay(motion = motion, hideTitleTag = hideTitleTag, textBasis = textBasis)
 }
 
 /**
@@ -376,7 +373,7 @@ private fun ShelfCatalogMorphOverlay(motion: ShelfCatalogMotion, hideTitleTag: B
                     startY = startPx,
                     endY = fadeHeight,
                 )
-                val contentLayer = obtainGraphicsLayer()
+                val fadePaint = Paint()
                 onDrawWithContent {
                     val viewport = motion.wallViewport
                     val origin = motion.overlayOrigin
@@ -385,7 +382,7 @@ private fun ShelfCatalogMorphOverlay(motion: ShelfCatalogMotion, hideTitleTag: B
                         clipRect { this@onDrawWithContent.drawContent() }
                     } else {
                         drawWithTopFadeBand(
-                            contentLayer = contentLayer,
+                            fadePaint = fadePaint,
                             left = viewport.left - origin.x,
                             top = viewport.top - origin.y,
                             right = viewport.right - origin.x,
@@ -395,7 +392,8 @@ private fun ShelfCatalogMorphOverlay(motion: ShelfCatalogMotion, hideTitleTag: B
                         ) { this@onDrawWithContent.drawContent() }
                     }
                 }
-            },
+            }
+            .graphicsLayer(),
     ) {
         for (flight in flights) {
             key(flight.game.uri) {
@@ -967,7 +965,7 @@ private fun ShelfCatalogWall(
                         is ShelfCatalogRowItem.CoverTier -> Unit
                     }
                 }
-                item(key = "nav_spacer") {
+                item(key = "nav_spacer", contentType = "nav_spacer") {
                     Spacer(Modifier.navigationBarsPadding())
                 }
             }
@@ -1080,7 +1078,7 @@ private fun ShelfCatalogWall(
                         is ShelfCatalogRowItem.VerticalTier -> Unit
                     }
                 }
-                item(key = "nav_spacer") {
+                item(key = "nav_spacer", contentType = "nav_spacer") {
                     Spacer(Modifier.navigationBarsPadding())
                 }
             }
@@ -1108,10 +1106,10 @@ private fun Modifier.shelfCatalogTopFade(): Modifier =
             startY = startPx,
             endY = fadeHeight,
         )
-        val contentLayer = obtainGraphicsLayer()
+        val fadePaint = Paint()
         onDrawWithContent {
             drawWithTopFadeBand(
-                contentLayer = contentLayer,
+                fadePaint = fadePaint,
                 left = 0f,
                 top = 0f,
                 right = size.width,
@@ -1120,18 +1118,18 @@ private fun Modifier.shelfCatalogTopFade(): Modifier =
                 fadeBrush = fadeBrush,
             ) { this@onDrawWithContent.drawContent() }
         }
-    }
+    }.graphicsLayer()
 
 /**
  * 把 [content] 画进矩形 [left]..[right] × [top]..[bottom]（等同于原先整面 `CompositingStrategy.Offscreen` 图层的裁切范围），
  * 并让矩形顶上 [fadeHeight] 高的一条按 [fadeBrush]（以矩形上缘为 0 的竖向渐变）做 `DstIn` 渐隐。
  *
  * 原先整面离屏每帧要把整块书墙先画进一张离屏缓冲再合成（藏书阁滚动、书脊 ↔ 封面变形时渲染线程的大头，模拟器实测
- * 每帧约 6~10ms）。这里内容只录一次到 [contentLayer]：渐隐带以下直接画到画布上，只有渐隐带那一条（十几 dp 高）
- * 进离屏缓冲做遮罩。两段的裁切边界相同、遮罩范围相同，合成结果与整面离屏一致。
+ * 每帧约 6~10ms）。两段都引用内侧 Compose 图层维护的显示列表，
+ * 只有渐隐带进入离屏缓冲。绘制遮罩不要求重新录制书墙或飞行卡片。
  */
-private fun DrawScope.drawWithTopFadeBand(
-    contentLayer: GraphicsLayer,
+private inline fun DrawScope.drawWithTopFadeBand(
+    fadePaint: Paint,
     left: Float,
     top: Float,
     right: Float,
@@ -1141,18 +1139,17 @@ private fun DrawScope.drawWithTopFadeBand(
     content: DrawScope.() -> Unit,
 ) {
     if (right <= left || bottom <= top) return
-    contentLayer.record { content() }
     val bandBottom = (top + fadeHeight).coerceAtMost(bottom)
     if (bandBottom < bottom) {
         clipRect(left = left, top = bandBottom, right = right, bottom = bottom) {
-            drawLayer(contentLayer)
+            content()
         }
     }
     if (bandBottom > top) {
         val band = Rect(left, top, right, bandBottom)
-        drawContext.canvas.saveLayer(band, Paint())
+        drawContext.canvas.saveLayer(band, fadePaint)
         clipRect(left = band.left, top = band.top, right = band.right, bottom = band.bottom) {
-            drawLayer(contentLayer)
+            content()
         }
         withTransform({ translate(0f, top) }) {
             drawRect(

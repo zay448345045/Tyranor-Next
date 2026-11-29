@@ -6,6 +6,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
+import kotlinx.coroutines.CancellationException
 
 /** Small process-safe journal. Checkpoints are immutable after `closed=true`, so main can archive them. */
 internal class PlaytimeCheckpointStore(directory: File) {
@@ -18,14 +19,7 @@ internal class PlaytimeCheckpointStore(directory: File) {
         val stream = atomicFile.startWrite()
         try {
             val output = DataOutputStream(stream)
-            output.writeInt(MAGIC)
-            output.writeUTF(snapshot.recordId)
-            output.writeUTF(snapshot.sessionId)
-            output.writeUTF(snapshot.gameUri)
-            output.writeLong(snapshot.durationMillis.coerceAtLeast(0))
-            output.writeLong(snapshot.startedAtMillis)
-            output.writeBoolean(snapshot.closed)
-            output.writeInt(snapshot.processId)
+            PlaytimeCheckpointCodec.write(output, snapshot)
             output.flush()
             stream.fd.sync()
             atomicFile.finishWrite(stream)
@@ -41,7 +35,13 @@ internal class PlaytimeCheckpointStore(directory: File) {
         }.orEmpty().mapNotNull { file ->
             val baseName = file.name.removeSuffix(BACKUP_SUFFIX).removeSuffix(FILE_SUFFIX)
             if (!baseName.matches(RECORD_ID_PATTERN)) return@mapNotNull null
-            runCatching { read(File(root, "$baseName$FILE_SUFFIX")) }.getOrNull()
+            try {
+                read(File(root, "$baseName$FILE_SUFFIX"))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }.distinctBy(PlaytimeRecordSnapshot::recordId)
     }
 
@@ -62,16 +62,7 @@ internal class PlaytimeCheckpointStore(directory: File) {
     private fun read(file: File): PlaytimeRecordSnapshot {
         val atomicFile = AtomicFile(file)
         DataInputStream(atomicFile.openRead()).use { input ->
-            require(input.readInt() == MAGIC)
-            val record = PlaytimeRecordSnapshot(
-                recordId = input.readUTF(),
-                sessionId = input.readUTF(),
-                gameUri = input.readUTF(),
-                durationMillis = input.readLong().coerceAtLeast(0),
-                startedAtMillis = input.readLong(),
-                closed = input.readBoolean(),
-                processId = input.readInt(),
-            )
+            val record = PlaytimeCheckpointCodec.read(input)
             require(record.recordId == file.name.removeSuffix(FILE_SUFFIX))
             require(record.recordId.matches(RECORD_ID_PATTERN))
             require(record.sessionId.isNotBlank() && record.gameUri.isNotBlank())
@@ -80,7 +71,6 @@ internal class PlaytimeCheckpointStore(directory: File) {
     }
 
     private companion object {
-        const val MAGIC = 0x54595054 // TYPT
         const val FILE_SUFFIX = ".gpt"
         const val BACKUP_SUFFIX = ".gpt.bak"
         const val LOCK_FILE = ".journal.lock"
