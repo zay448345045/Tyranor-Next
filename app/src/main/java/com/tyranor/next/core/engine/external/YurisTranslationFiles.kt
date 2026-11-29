@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 
 /**
@@ -40,6 +41,12 @@ object YurisTranslationFiles {
 
     /** 导入文件基础名的长度上限（码点数）。 */
     private const val MAX_IMPORT_BASE_CODE_POINTS = 64
+
+    /** 时间戳后缀「.<13位毫秒>.json」的字节数（纯 ASCII；+1 后仍为 13 位量级）。 */
+    private const val STAMP_SUFFIX_BYTES = 19
+
+    /** 原子抢占暂存文件名的重试次数：候选名冲突（时钟回拨 / 同毫秒）时顺延。 */
+    private const val STAMP_CLAIM_ATTEMPTS = 16
 
     /** ext4 / f2fs 单个文件名的字节上限（NAME_MAX）。 */
     private const val MAX_FILENAME_BYTES = 255
@@ -90,45 +97,51 @@ object YurisTranslationFiles {
 
     /**
      * 把用户选择的翻译文件（任意文件名，须为 `.json`）导入到
-     * `filesDir/yuris/translate/<game-hash>/`。同名旧导入**不会被覆盖**：
-     * 新文件追加导入时间戳，正在被现有配置引用的旧翻译在校验失败 / 取消 /
-     * 放弃保存时都原样保留，直到配置替换后才成为孤儿（可重新导入同路径找回）。
+     * `filesDir/yuris/translate/<game-hash>/`。详见 [importTo]。
+     */
+    suspend fun importToPrivate(context: Context, gameId: String, uri: Uri): TranslationImport =
+        importTo(
+            dir = File(context.filesDir, "yuris/translate/${gameHash(gameId)}"),
+            displayName = { displayName(context, uri) },
+            openInput = { context.contentResolver.openInputStream(uri) },
+        )
+
+    /**
+     * 把翻译文件导入到 [dir]。同名旧导入**不会被覆盖**：新文件经原子创建
+     * （`createNewFile`，见 [claimUniqueStagingFile]）落到带时间戳的独立路径，
+     * 正在被现有配置引用的旧翻译在校验失败 / 取消 / 放弃保存时都原样保留。
      *
      * 所有失败路径——超限、格式不符、IO 异常、取消（含成功结果在 `withContext`
      * 返回调度阶段被取消丢弃）——都只删除本次导入创建的文件；取消原样抛出。
+     *
+     * [displayName] / [openInput] 是测试缝：JVM 回归注入假来源，不依赖 Android Context。
      */
-    suspend fun importToPrivate(context: Context, gameId: String, uri: Uri): TranslationImport {
+    internal suspend fun importTo(
+        dir: File,
+        displayName: () -> String?,
+        openInput: () -> InputStream?,
+    ): TranslationImport {
         // created 提到 withContext 外：成功结果被取消丢弃时（coroutines 1.10.2 的
         // withContext 会在返回调度阶段抛取消并丢掉结果），外层 catch 负责清掉本次文件。
         var created: File? = null
         try {
             return withContext(Dispatchers.IO) {
-                val name = displayName(context, uri).substringAfterLast('/').substringAfterLast('\\')
+                val name = (displayName() ?: "translate.json")
+                    .substringAfterLast('/').substringAfterLast('\\')
                 if (!name.endsWith(".json", ignoreCase = true)) {
                     return@withContext TranslationImport.InvalidFormat
                 }
-                val dir = File(context.filesDir, "yuris/translate/${gameHash(gameId)}")
                 if (!dir.exists() && !dir.mkdirs()) return@withContext TranslationImport.Failed
-                // 独立暂存文件：绝不截断可能正被现有配置引用的旧翻译；
-                // 本函数的失败清理只删除这一个新文件。基础名做空值兜底，
-                // 先按码点限长，再按 ext4 的 255 字节文件名预算截断——
-                // 先为「.<13位毫秒>.json」后缀（19 个 ASCII 字节）预留，
-                // 剩余预算按 UTF-8 字节数逐码点回退，不劈开代理对。
-                val stampSuffix = ".${System.currentTimeMillis()}$DOT_JSON"
-                val base = takeUtf8BytesWithin(
-                    takeCodePoints(
-                        name.substring(0, name.length - DOT_JSON.length).ifBlank { "translate" },
-                        MAX_IMPORT_BASE_CODE_POINTS,
-                    ),
-                    MAX_FILENAME_BYTES - stampSuffix.toByteArray(Charsets.UTF_8).size,
-                )
-                val staging = File(dir, "$base$stampSuffix")
+                // 空基础名的兜底在 claimUniqueStagingFile 内（naming 归它所有）。
+                val base = name.substring(0, name.length - DOT_JSON.length)
+                val staging = claimUniqueStagingFile(dir, base, System.currentTimeMillis())
+                    ?: return@withContext TranslationImport.Failed
                 created = staging
                 var accepted = false
                 try {
                     // 边写边限长：先整份复制再查大小会让超大文件把应用私有目录写满；
                     // 循环内检查取消，长复制不至于无视取消请求跑完。
-                    val written = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val written = openInput()?.use { input ->
                         staging.outputStream().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var total = 0L
@@ -167,6 +180,32 @@ object YurisTranslationFiles {
             created?.delete()
             throw cancelled
         }
+    }
+
+    /**
+     * 在 [dir] 内原子抢占一个唯一的暂存文件名 `<基础名>.<毫秒>.json`。
+     *
+     * `createNewFile` 是原子创建：目标已存在即失败并换下一个候选（时间戳 +1，
+     * 恒为 13 位十进制数字），因此时钟回拨或同毫秒并发都不会覆盖任何既有文件。
+     * 基础名先按码点限长，再按 ext4 的 255 字节预算截断——为时间戳后缀（19 个
+     * ASCII 字节）预留，剩余预算按 UTF-8 字节数逐码点回退，不劈开代理对。
+     * 目录不可写等 IO 失败返回 null。
+     */
+    internal fun claimUniqueStagingFile(dir: File, baseName: String, firstStamp: Long): File? {
+        var stamp = firstStamp
+        repeat(STAMP_CLAIM_ATTEMPTS) {
+            val candidate = File(
+                dir,
+                "${takeUtf8BytesWithin(takeCodePoints(baseName.ifBlank { "translate" }, MAX_IMPORT_BASE_CODE_POINTS), MAX_FILENAME_BYTES - STAMP_SUFFIX_BYTES)}.$stamp$DOT_JSON",
+            )
+            try {
+                if (candidate.createNewFile()) return candidate
+            } catch (_: java.io.IOException) {
+                return null
+            }
+            stamp = maxOf(stamp + 1, System.currentTimeMillis())
+        }
+        return null
     }
 
     /**
