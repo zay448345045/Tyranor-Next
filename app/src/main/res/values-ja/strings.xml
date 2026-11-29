@@ -521,8 +521,8 @@
     <string name="engine_settings_rpgmaker_module_description">RPG Maker XP/VX/VX Ace/mkxp-z は外部 RPGM モジュールで起動します。以下の設定は既定で全体設定に従い、ゲームごとに個別に上書きできます。</string>
     <string name="engine_settings_follow_global">全体設定に従う</string>
     <string name="engine_settings_follow_global_with_value">全体設定に従う · %1$s</string>
-    <string name="engine_settings_follow_global_bool">全体設定に従う（%1$s）</string>
     <string name="engine_settings_follow_global_font">全体設定に従う（%1$s）</string>
+    <string name="engine_settings_restore_follow_global">全体設定に戻す</string>
     <string name="engine_settings_use_builtin_font">内蔵フォントを使用</string>
     <string name="engine_settings_select_font_file">フォントファイルを選択…</string>
     <string name="engine_option_engine_default">エンジン既定</string>

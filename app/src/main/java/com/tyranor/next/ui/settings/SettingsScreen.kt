@@ -104,10 +104,10 @@ import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.TopBarIcon
+import com.tyranor.next.ui.common.SliderRow
 import com.tyranor.next.ui.common.SliderValueHeader
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.rememberThemeSwitch
-import com.tyranor.next.ui.common.motion.BlurText
 import com.tyranor.next.ui.common.motion.BlurVisibility
 import com.tyranor.next.ui.common.motion.ExpandHorizontallyVisibility
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -2022,66 +2022,6 @@ internal fun DropdownRow(
         items = labels,
         selectedIndex = index,
         onSelectedIndexChange = { onSelect(keys[it]) },
-    )
-}
-
-/**
- * 档次/数字滑杆行：ArrowPreference 底部内嵌 Slider，档位映射为整数索引；
- * [discrete] 控制是否开启 keyPoints 磁吸 + Step 震动反馈（枚举档位 true，连续档位 false）。
- * 右侧实时显示当前档位文本；拖拽只更新本地状态，松手（onValueChangeFinished）才回调写盘。
- */
-@Composable
-private fun SliderRow(
-    label: String,
-    options: List<Pair<String, String>>,
-    current: String,
-    discrete: Boolean = true,
-    onSelect: (String) -> Unit,
-) {
-    val initIndex = options.indexOfFirst { it.first == current }.takeIf { it >= 0 } ?: 0
-    var sliderIndex by remember(current) { mutableIntStateOf(initIndex) }
-    ArrowPreference(
-        title = label,
-        endActions = {
-            if (discrete) {
-                // 档位滑条：值每跨一档才变（不是逐帧读数），旧档文字模糊退出、新档从模糊里清晰
-                BlurText(
-                    options[sliderIndex].second,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    partial = false,
-                )
-            } else {
-                // 连续滑条读数逐帧变化：保持直接显示，避免过渡追不上手指
-                Text(
-                    options[sliderIndex].second,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        onClick = { },
-        bottomAction = {
-            if (discrete) {
-                Slider(
-                    value = sliderIndex.toFloat(),
-                    onValueChange = { sliderIndex = it.roundToInt().coerceIn(0, options.size - 1) },
-                    onValueChangeFinished = { onSelect(options[sliderIndex].first) },
-                    valueRange = 0f..(options.size - 1).toFloat(),
-                    showKeyPoints = true,
-                    keyPoints = (0 until options.size).map { it.toFloat() },
-                    magnetThreshold = 0.25f,
-                    hapticEffect = SliderDefaults.SliderHapticEffect.Step,
-                )
-            } else {
-                Slider(
-                    value = sliderIndex.toFloat(),
-                    onValueChange = { sliderIndex = it.roundToInt().coerceIn(0, options.size - 1) },
-                    onValueChangeFinished = { onSelect(options[sliderIndex].first) },
-                    valueRange = 0f..(options.size - 1).toFloat(),
-                )
-            }
-        },
     )
 }
 

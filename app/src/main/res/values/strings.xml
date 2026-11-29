@@ -521,8 +521,8 @@
     <string name="engine_settings_rpgmaker_module_description">RPG Maker XP/VX/VX Ace/mkxp-z 通过外置 RPGM 模块启动，以下设置默认跟随全局，可按游戏单独覆盖。</string>
     <string name="engine_settings_follow_global">跟随全局</string>
     <string name="engine_settings_follow_global_with_value">跟随全局 · %1$s</string>
-    <string name="engine_settings_follow_global_bool">跟随全局（%1$s）</string>
     <string name="engine_settings_follow_global_font">跟随全局（%1$s）</string>
+    <string name="engine_settings_restore_follow_global">恢复跟随全局</string>
     <string name="engine_settings_use_builtin_font">使用内置字体</string>
     <string name="engine_settings_select_font_file">选择字体文件…</string>
     <string name="engine_option_engine_default">引擎默认</string>

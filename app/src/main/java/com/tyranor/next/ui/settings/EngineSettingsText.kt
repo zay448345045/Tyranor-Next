@@ -235,26 +235,12 @@ internal fun krRendererOptionsMap(): Map<String, String> =
     krRendererOptions().filterNot { it.first == "default" }.toMap()
 
 @Composable
-internal fun krThreadOptionsMap(): Map<String, String> = krThreadOptions().toMap()
-
-@Composable
 internal fun krSoftwareCompressOptionsMap(): Map<String, String> =
     krSoftwareCompressOptions().filterNot { it.first.isEmpty() }.toMap()
 
 @Composable
 internal fun krOglCompressOptionsMap(): Map<String, String> =
     krOglCompressOptions().filterNot { it.first.isEmpty() }.toMap()
-
-@Composable
-internal fun krMemOptionsMap(): Map<String, String> =
-    krMemOptions().filterNot { it.first.isEmpty() }.toMap()
-
-@Composable
-internal fun krTexSizeOptionsMap(): Map<String, String> = krTexSizeOptions().toMap()
-
-@Composable
-internal fun krFpsOptionsMap(): Map<String, String> =
-    krFpsOptions().filterNot { it.first.isEmpty() }.toMap()
 
 internal fun onsEncodingOptionsMap(): Map<String, String> = onsEncodingOptions().toMap()
 
