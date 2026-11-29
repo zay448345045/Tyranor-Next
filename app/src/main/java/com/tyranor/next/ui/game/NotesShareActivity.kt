@@ -10,7 +10,6 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.drop
 import com.tyranor.next.ui.common.motion.ExpandVisibility
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshotFlow
@@ -542,21 +541,6 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                         val expandPreview: () -> Unit = {
                             collapsingHeader?.expand()
                             scope.launch { controlScrolls[tab].animateScrollTo(0) }
-                        }
-                        // 竖屏下展开高级选项时同步轻收预览（保留实时缩略预览在顶部），收起时恢复大预览并回顶。
-                        LaunchedEffect(collapsingHeader) {
-                            snapshotFlow { showAdvanced }
-                                .drop(1)
-                                .collect { expanded ->
-                                    if (expanded) {
-                                        collapsingHeader?.collapse()
-                                    } else {
-                                        collapsingHeader?.expand()
-                                        controlScrolls.forEachIndexed { index, scroll ->
-                                            if (index == tab) scroll.animateScrollTo(0) else scroll.scrollTo(0)
-                                        }
-                                    }
-                                }
                         }
                         val previewHorizontalPadding = if (twoPane) 20.dp else 16.dp
                         val previewVerticalPadding = if (twoPane) 16.dp else 8.dp
@@ -1179,6 +1163,7 @@ private fun AdvancedEntryCard(
             AppNavItem(
                 title = stringResource(R.string.game_book_share_advanced_title),
                 summary = summary,
+                summaryMaxLines = 1,
                 trailingText = stringResource(
                     if (expanded) R.string.game_book_share_advanced_collapse else R.string.game_book_share_advanced_expand,
                 ),

@@ -54,11 +54,6 @@ class CollapsingHeaderState internal constructor(
         settleTo(0f)
     }
 
-    fun collapse() {
-        needsSettle = false
-        settleTo(1f)
-    }
-
     internal val connection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
