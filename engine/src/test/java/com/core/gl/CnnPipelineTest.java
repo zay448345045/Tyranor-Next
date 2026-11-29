@@ -95,6 +95,13 @@ public final class CnnPipelineTest {
         throw new IllegalStateException("cannot find com.core.gl source dir");
     }
 
+    private static Path resolveGamesSourceDir() {
+        Path p = Paths.get("src/main/java/com/core/games");
+        if (Files.isDirectory(p)) return p;
+        p = Paths.get("engine/src/main/java/com/core/games");
+        if (Files.isDirectory(p)) return p;
+        throw new IllegalStateException("cannot find com.core.games source dir");
+    }
 
     private static Path resolveJavaSource(String fileName) {
         Path p = resolveGlSourceDir().resolve(fileName);
@@ -1790,6 +1797,57 @@ public final class CnnPipelineTest {
         }
     }
 
+    /**
+     * Same exhaustive registry for {@code com.core.games}: the package hosts both the
+     * Android-bound Activity/Proxy/View types and the pure-Java decision types they delegate
+     * to. A pure type missing from the registry would silently lose the purity guard the
+     * moment it gained an android import, and a stale entry masks a renamed file.
+     */
+    @Test
+    public void gamesPackagePureJavaRegistryStaysExhaustive() throws Exception {
+        String[] pureJavaFiles = {
+                "FramebufferViewport.java",
+                "MultiTouchWheelTracker.java"
+        };
+        String[] androidBoundFiles = {
+                "FramebufferGameActivity.java",
+                "FramebufferGraphicsProxy.java",
+                "FramebufferTextInputView.java",
+                "FramebufferView.java",
+                "NativeGames.java"
+        };
+        for (String pureFile : pureJavaFiles) {
+            Path path = resolveGamesSourceDir().resolve(pureFile);
+            assertTrue("pureJavaFiles lists a file that no longer exists: " + pureFile, Files.exists(path));
+            String codeOnly = stripJavaCommentsPreservingStrings(
+                    new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+            codeOnly = codeOnly.replace("import androidx.annotation.VisibleForTesting;", "");
+            assertFalse(pureFile + " must stay pure-Java without android.*", codeOnly.contains("android."));
+            assertFalse(pureFile + " must stay pure-Java without androidx.*", codeOnly.contains("androidx."));
+        }
+        Set<String> pureSet = new HashSet<>(Arrays.asList(pureJavaFiles));
+        Set<String> androidBoundSet = new HashSet<>(Arrays.asList(androidBoundFiles));
+        Set<String> onDisk = new HashSet<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(resolveGamesSourceDir(), "*.java")) {
+            for (Path file : stream) {
+                String name = file.getFileName().toString();
+                onDisk.add(name);
+                assertTrue("com/core/games/" + name + " is not classified in gamesPackagePureJavaRegistryStaysExhaustive",
+                        pureSet.contains(name) || androidBoundSet.contains(name));
+                assertFalse(name + " is listed on both sides of the games pure/Android split",
+                        pureSet.contains(name) && androidBoundSet.contains(name));
+            }
+        }
+        for (String boundFile : androidBoundFiles) {
+            assertTrue("androidBoundFiles lists a file that no longer exists: " + boundFile, onDisk.contains(boundFile));
+        }
+        // The pure decision type must not reach back into its Android host.
+        String tracker = stripJavaCommentsPreservingStrings(new String(
+                Files.readAllBytes(resolveGamesSourceDir().resolve("MultiTouchWheelTracker.java")), StandardCharsets.UTF_8));
+        for (String host : new String[]{"FramebufferGameActivity", "FramebufferGraphicsProxy", "NativeGames"}) {
+            assertFalse("MultiTouchWheelTracker must not reference host type " + host, containsIdentifier(tracker, host));
+        }
+    }
 
     @Test
     public void scaleMultiplicationRejectsOverflowAndTargetBudgetSaturates() throws Exception {
