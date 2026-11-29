@@ -32,6 +32,7 @@ public final class OnsInput {
     static boolean isMouseSource(int source, int toolType) {
         if (source == SOURCE_MOUSE_ABSOLUTE_LEGACY || source == SOURCE_MOUSE_RELATIVE_LEGACY) return true;
         if ((source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) return true;
+        if ((source & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE) return true;
         return toolType == MotionEvent.TOOL_TYPE_MOUSE;
     }
 

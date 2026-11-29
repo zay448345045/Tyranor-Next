@@ -174,6 +174,28 @@ public final class OnsGraphicsProxy implements ArtemisPerformanceOverlay.Source 
         }
     }
 
+    /**
+     * 主线程非阻塞取面：只返回已配置好且与当前舞台尺寸一致的 {@link Surface}；
+     * 未就绪时异步触发配置并返回 {@code null}，绝不阻塞调用线程。
+     */
+    public Surface tryGetProducerSurface(int width, int height) {
+        if (closed || terminalFailure || width <= 0 || height <= 0) return null;
+        ProducerStage current = producerStage;
+        if (current != null && current.width == width && current.height == height
+                && current.surface != null && current.surface.isValid()) {
+            if (closed || terminalFailure) return null;
+            return current.surface;
+        }
+        worker.post(() -> {
+            try {
+                configureStageInternal(width, height);
+            } catch (Throwable t) {
+                fail(asFailure(t));
+            }
+        });
+        return null;
+    }
+
     public Surface getProducerSurface(int width, int height) {
         return getProducerSurface(width, height, DEFAULT_PRODUCER_WAIT_MS);
     }
@@ -275,7 +297,7 @@ public final class OnsGraphicsProxy implements ArtemisPerformanceOverlay.Source 
     public boolean isClosed() { return closed; }
     public boolean hasOutput() { return outputAttached; }
     public boolean isStageConfigured() { return stageConfigured; }
-    /** 是否已至少成功呈现过一帧。首帧之前的健康判据用它，之后由「输出面还在」接管。 */
+    /** 是否已至少成功呈现过一帧。看门狗判活恒为 {@link #hasOutput()}，首帧是否呈现由宿主启动期限兜底。 */
     public boolean hasPresented() { return firstPresented; }
 
     @Override
@@ -532,10 +554,13 @@ public final class OnsGraphicsProxy implements ArtemisPerformanceOverlay.Source 
         int result = chain.hasActive() ? pipeline.renderTexture(inputTexture, stageWidth, stageHeight,
                 v.surfaceWidth, v.surfaceHeight) : inputTexture;
         checkGl("filter output");
+        if (chain.hasActive() && pipeline.isFailed()) {
+            status = GraphicsStatus.FILTER_FAILED;
+            throw new IllegalStateException("Filter pipeline failed permanently");
+        }
         int outWidth = chain.hasActive() ? pipeline.outputWidth() : stageWidth;
         int outHeight = chain.hasActive() ? pipeline.outputHeight() : stageHeight;
-        status = pipeline.isFailed() ? GraphicsStatus.FILTER_FAILED
-                : pipeline.bypassReason() != CnnPipeline.BYPASS_NONE ? GraphicsStatus.SIZE_UNAVAILABLE
+        status = pipeline.bypassReason() != CnnPipeline.BYPASS_NONE ? GraphicsStatus.SIZE_UNAVAILABLE
                 : GraphicsStatus.READY;
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         setupDraw(v.surfaceWidth, v.surfaceHeight);
@@ -603,7 +628,9 @@ public final class OnsGraphicsProxy implements ArtemisPerformanceOverlay.Source 
         producerStage = null;
         if (closed || !failureReported.compareAndSet(false, true)) return;
         terminalFailure = true;
-        status = GraphicsStatus.NATIVE_FAILED;
+        if (status != GraphicsStatus.FILTER_FAILED) {
+            status = GraphicsStatus.NATIVE_FAILED;
+        }
         Log.w(TAG, "ONS graphics proxy terminal failure", failure);
         Listener callback = listener;
         main.post(() -> {

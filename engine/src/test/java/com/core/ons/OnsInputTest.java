@@ -29,6 +29,7 @@ public final class OnsInputTest {
         assertFalse(OnsInput.isMouseSource(touchscreenSource, MotionEvent.TOOL_TYPE_FINGER));
         assertTrue(OnsInput.isMouseSource(mouseSource, MotionEvent.TOOL_TYPE_MOUSE));
         assertTrue(OnsInput.isMouseSource(mouseRelativeSource, MotionEvent.TOOL_TYPE_MOUSE));
+        assertTrue(OnsInput.isMouseSource(InputDevice.SOURCE_MOUSE_RELATIVE, MotionEvent.TOOL_TYPE_UNKNOWN));
         // Tool-type fallback: a mouse that reports a generic source still routes to onNativeMouse.
         assertTrue(OnsInput.isMouseSource(InputDevice.SOURCE_UNKNOWN, MotionEvent.TOOL_TYPE_MOUSE));
         assertFalse(OnsInput.isMouseSource(InputDevice.SOURCE_UNKNOWN, MotionEvent.TOOL_TYPE_FINGER));
@@ -156,31 +157,51 @@ public final class OnsInputTest {
         assertFalse(tracker.hasActivePointers());
     }
 
-    /** 直出回退编排必须先 destroyed、再 created 重取直出窗口、恢复几何、再 changed，最后释放代理。 */
+    /** 直出回退编排必须先暂停原生渲染线程、再 destroyed、再 created 重取直出窗口、恢复几何、changed、恢复原生渲染，最后释放代理。 */
     @Test
     public void directFallbackSequenceAcquiresNativeWindowBeforeSurfaceChanged() {
         java.util.List<String> steps = new java.util.ArrayList<>();
         OnsDirectFallback.execute(new OnsDirectFallback.Actions() {
+            @Override public boolean pauseNativeForTeardown() { steps.add("pause"); return true; }
             @Override public void onNativeSurfaceDestroyed() { steps.add("destroyed"); }
             @Override public boolean hasValidDirectSurface() { steps.add("checkDirect"); return true; }
             @Override public void onNativeSurfaceCreated() { steps.add("created"); }
             @Override public void restoreDirectGeometry() { steps.add("restoreGeometry"); }
             @Override public void onNativeSurfaceChanged() { steps.add("changed"); }
+            @Override public void resumeNativeAfterFallback() { steps.add("resume"); }
             @Override public void releaseProxy() { steps.add("releaseProxy"); }
         });
         assertEquals(java.util.Arrays.asList(
-                "destroyed", "checkDirect", "created", "restoreGeometry", "changed", "releaseProxy"), steps);
+                "pause", "destroyed", "checkDirect", "created", "restoreGeometry", "changed", "resume", "releaseProxy"), steps);
 
+        // 原生本就暂停时（例如后台期触发回退）不得在回退后擅自恢复运行态。
         steps.clear();
         OnsDirectFallback.execute(new OnsDirectFallback.Actions() {
+            @Override public boolean pauseNativeForTeardown() { steps.add("pause"); return false; }
+            @Override public void onNativeSurfaceDestroyed() { steps.add("destroyed"); }
+            @Override public boolean hasValidDirectSurface() { steps.add("checkDirect"); return true; }
+            @Override public void onNativeSurfaceCreated() { steps.add("created"); }
+            @Override public void restoreDirectGeometry() { steps.add("restoreGeometry"); }
+            @Override public void onNativeSurfaceChanged() { steps.add("changed"); }
+            @Override public void resumeNativeAfterFallback() { steps.add("resume"); }
+            @Override public void releaseProxy() { steps.add("releaseProxy"); }
+        });
+        assertEquals(java.util.Arrays.asList(
+                "pause", "destroyed", "checkDirect", "created", "restoreGeometry", "changed", "releaseProxy"), steps);
+
+        // 无有效直出 Surface 时不重建或恢复原生渲染。
+        steps.clear();
+        OnsDirectFallback.execute(new OnsDirectFallback.Actions() {
+            @Override public boolean pauseNativeForTeardown() { steps.add("pause"); return true; }
             @Override public void onNativeSurfaceDestroyed() { steps.add("destroyed"); }
             @Override public boolean hasValidDirectSurface() { steps.add("checkDirect"); return false; }
             @Override public void onNativeSurfaceCreated() { steps.add("created"); }
             @Override public void restoreDirectGeometry() { steps.add("restoreGeometry"); }
             @Override public void onNativeSurfaceChanged() { steps.add("changed"); }
+            @Override public void resumeNativeAfterFallback() { steps.add("resume"); }
             @Override public void releaseProxy() { steps.add("releaseProxy"); }
         });
         assertEquals(java.util.Arrays.asList(
-                "destroyed", "checkDirect", "restoreGeometry", "releaseProxy"), steps);
+                "pause", "destroyed", "checkDirect", "restoreGeometry", "releaseProxy"), steps);
     }
 }

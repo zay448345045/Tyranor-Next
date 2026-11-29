@@ -3,17 +3,20 @@ package com.core.ons;
 /**
  * ONScripter 从代理滤镜路径回退直出路径时的 SDL 窗口交接编排。
  *
- * <p>{@code onNativeSurfaceDestroyed} 会把 native 侧保存的 {@code ANativeWindow} 清空，
- * 而 {@code onNativeSurfaceChanged} 仅复用已有 window 重建 EGLSurface，不会自行重取窗口；
- * 因此必须先经 {@code onNativeSurfaceCreated} 让 SDL 重取直出 Surface，再恢复几何并通知 changed。</p>
+ * <p>销毁代理面之前须先请求 SDL 原生渲染线程暂停并释放旧 EGL 上下文；随后再触发
+ * {@code onNativeSurfaceDestroyed}（会清空 {@code ANativeWindow}），再经
+ * {@code onNativeSurfaceCreated} 重取直出 Surface、恢复几何并通知 {@code changed}，
+ * 并在原先处于运行态时恢复原生渲染线程。</p>
  */
 public final class OnsDirectFallback {
     public interface Actions {
+        boolean pauseNativeForTeardown();
         void onNativeSurfaceDestroyed();
         boolean hasValidDirectSurface();
         void onNativeSurfaceCreated();
         void restoreDirectGeometry();
         void onNativeSurfaceChanged();
+        void resumeNativeAfterFallback();
         void releaseProxy();
     }
 
@@ -23,11 +26,15 @@ public final class OnsDirectFallback {
         if (actions == null) {
             return;
         }
+        boolean pausedForTeardown = actions.pauseNativeForTeardown();
         actions.onNativeSurfaceDestroyed();
         if (actions.hasValidDirectSurface()) {
             actions.onNativeSurfaceCreated();
             actions.restoreDirectGeometry();
             actions.onNativeSurfaceChanged();
+            if (pausedForTeardown) {
+                actions.resumeNativeAfterFallback();
+            }
         } else {
             actions.restoreDirectGeometry();
         }

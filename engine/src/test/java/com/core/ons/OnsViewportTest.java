@@ -73,10 +73,8 @@ public final class OnsViewportTest {
         assertEquals(300, v.sourceY(540), 0.001);
 
         // Normalized touch coordinate mapping within stage bounds
-        double normXCenter = (1200 - v.left) / (double) v.width;
-        double normYCenter = (540 - v.top) / (double) v.height;
-        assertEquals(0.5, normXCenter, 0.0001);
-        assertEquals(0.5, normYCenter, 0.0001);
+        assertEquals(0.5f, OnsInput.normalizeX(v, 1200), 0.0001f);
+        assertEquals(0.5f, OnsInput.normalizeY(v, 540), 0.0001f);
 
         double normXLeft = OnsInput.normalizeX(v, v.left);
         double normXRight = OnsInput.normalizeX(v, v.left + v.width);

@@ -129,7 +129,7 @@ public class ONScripter extends SDLActivity {
     private static final long ONS_OUTPUT_TIMEOUT_MS = 10000L;
     /** 滤镜模式启动的最终期限：远长于正常冷启动，超时即回退直出。 */
     private static final long ONS_FILTER_STARTUP_TIMEOUT_MS = 60000L;
-    /** 首次索取 producer 的同步等待预算，与启动期限同源（一旦超时只放弃本轮，不再判死）。 */
+    /** 单次索取 producer 的同步等待分块预算（单轮超时只在 60s 启动期限内让出重查，不再直接回退）。 */
     private static final long ONS_PRODUCER_WAIT_MS = ONS_FILTER_STARTUP_TIMEOUT_MS / 4;
     private final FilterOutputWatchdog onsOutputWatchdog =
             new FilterOutputWatchdog(ONS_OUTPUT_TIMEOUT_MS, FilterOutputWatchdog.Liveness.PERSISTENT_OUTPUT);
@@ -1048,28 +1048,46 @@ public class ONScripter extends SDLActivity {
         detectedStageHeight = h;
 
         try {
-            // 索取 producer 的同步等待发生在 SDL native 线程（不占主线程、不会 ANR），
-            // 预算与启动期限同源给足；超时只放弃本轮返回、不把代理判死，因此在预算内
-            // 继续重试，慢驱动编译着色器时仍能拿到同一块舞台，不会「一次慢初始化就永久
-            // 丢掉本会话滤镜」。切后台（uiResumed=false）不是失败：立刻让出 SDL 线程并
-            // 保留代理与滤镜态，回前台后系统重建 SurfaceView 触发 surfaceCreated → SDL
-            // 重新 getNativeSurface() 进入本轮再等；若始终拿不到，由 onResume 重新武装的
-            // 启动期限兜底回退。等待期间 w/h 没有并发写入者（onCreate 早于 SDL 启动、
-            // 本方法在 SDL 线程串行调用），无需重读。
+            // 主线程调用 getNativeSurface（如 surfaceCreated 期间重建窗口）：绝不阻塞等待
+            // producer，立即可用则直接返回，否则立即回退直出路径避免 ANR。
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                Surface ready = proxy.tryGetProducerSurface(w, h);
+                if (ready != null && ready.isValid()
+                        && filterMode && graphicsProxy == proxy && !proxy.isClosed() && !proxy.hasFailed()) {
+                    OnsSurface surface = onsSurface;
+                    if (surface != null) {
+                        surface.applyScreenResolution(w, h, false);
+                    }
+                    postProxyResizeWorker(w, h);
+                    startOnsOutputPoll();
+                    return ready;
+                }
+                if (filterMode) {
+                    Log.w(TAG, "Proxy producer not immediately ready on main thread; falling back to direct");
+                    fallbackToDirect();
+                }
+                return fallback;
+            }
+
+            // 索取 producer 的同步等待发生在 SDL native 线程（不占主线程、不会 ANR）。
+            // 单次 getProducerSurface 超时（15s 分块）不是终局：在 ONS_FILTER_STARTUP_TIMEOUT_MS
+            // （60s 启动期限）内允许后续重试命中已配置舞台；只有代理明确失败/关闭或耗尽完整
+            // 60s 启动期限才回退直出。切后台（uiResumed=false）不是失败：立刻让出 SDL 线程并
+            // 保留代理与滤镜态，回前台后由 onResume 重新武装的启动期限兜底。
             Surface s = null;
             boolean leftForeground = false;
-            long deadlineMs = SystemClock.elapsedRealtime() + ONS_PRODUCER_WAIT_MS;
+            long deadlineMs = SystemClock.elapsedRealtime() + ONS_FILTER_STARTUP_TIMEOUT_MS;
             while (s == null) {
                 long remaining = deadlineMs - SystemClock.elapsedRealtime();
                 if (remaining <= 0L) break;
-                s = proxy.getProducerSurface(w, h, remaining);
+                s = proxy.getProducerSurface(w, h, Math.min(ONS_PRODUCER_WAIT_MS, remaining));
                 if (s != null) break;
                 if (proxy.hasFailed() || proxy.isClosed() || isFinishing() || isDestroyed()) break;
                 if (!uiResumed) {
                     leftForeground = true;
                     break;
                 }
-                // worker 已退或请求被拒时不要空转：短暂让出后重试直至预算耗尽。
+                // worker 已退、请求被拒或单轮 15s 分块超时：短暂让出后在 60s 启动期限内继续重试。
                 try { Thread.sleep(20L); }
                 catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
@@ -1319,6 +1337,25 @@ public class ONScripter extends SDLActivity {
             filterMouseOutsideStage = false;
             OnsDirectFallback.execute(new OnsDirectFallback.Actions() {
                 @Override
+                public boolean pauseNativeForTeardown() {
+                    boolean wasResumed = false;
+                    try {
+                        wasResumed = SDLActivity.mCurrentNativeState == SDLActivity.NativeState.RESUMED;
+                        if (wasResumed) {
+                            SDLActivity.mNextNativeState = SDLActivity.NativeState.PAUSED;
+                            SDLActivity.handleNativeState();
+                        }
+                        SDLSurface surface = mSurface;
+                        if (surface != null) {
+                            surface.mIsSurfaceReady = false;
+                        }
+                    } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
+                        Log.w(TAG, "Failed to pause SDL native thread before fallback teardown", t);
+                    }
+                    return wasResumed;
+                }
+
+                @Override
                 public void onNativeSurfaceDestroyed() {
                     try {
                         SDLActivity.onNativeSurfaceDestroyed();
@@ -1353,6 +1390,22 @@ public class ONScripter extends SDLActivity {
                         SDLActivity.onNativeSurfaceChanged();
                     } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
                         Log.w(TAG, "Failed to notify SDL of direct surface fallback", t);
+                    }
+                }
+
+                @Override
+                public void resumeNativeAfterFallback() {
+                    try {
+                        SDLSurface surface = mSurface;
+                        if (surface != null) {
+                            surface.mIsSurfaceReady = true;
+                        }
+                        if (uiResumed && !isFinishing() && !isDestroyed()) {
+                            SDLActivity.mNextNativeState = SDLActivity.NativeState.RESUMED;
+                            SDLActivity.handleNativeState();
+                        }
+                    } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
+                        Log.w(TAG, "Failed to resume SDL native thread after fallback", t);
                     }
                 }
 
@@ -1594,9 +1647,9 @@ public class ONScripter extends SDLActivity {
             int pointerId = event.getPointerId(pointerIndex);
             float normX = OnsInput.normalizeX(vp, event.getX(pointerIndex));
             float normY = OnsInput.normalizeY(vp, event.getY(pointerIndex));
+            float pressure = clampPressure(event.getPressure(pointerIndex));
+            SDLActivity.onNativeTouch(deviceId, pointerId, action, normX, normY, pressure);
             filterTouchTracker.onDown(deviceId, pointerId, normX, normY);
-            SDLActivity.onNativeTouch(deviceId, pointerId, action, normX, normY,
-                    clampPressure(event.getPressure(pointerIndex)));
         } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
             Log.w(TAG, "drop invalid filtered touch down", t);
         }
