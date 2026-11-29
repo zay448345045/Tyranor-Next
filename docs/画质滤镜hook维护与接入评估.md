@@ -264,8 +264,8 @@ llvm-readelf.exe --dyn-syms --demangle libgame134.so > libgame134.syms.txt
 ```sh
 llvm-readelf.exe -n libartemis-<ver>.so          # GNU Build ID → ArtemisLibraryIdentity 登记
 llvm-nm.exe -D --defined-only libartemis-<ver>.so | findstr "CStage7Display"
-llvm-readelf.exe -r libartemis-<ver>.so | findstr "eglCreateWindowSurface CStage7Display AMotionEvent_getX"
-# 确认 49 项强制 hook（12 项 EGL/输入/CStage + 37 项 GL）的 JUMP_SLOT 仍在（任一缺失将整体回退直出）；若走单上下文，同时核对 GL 导入面不在 117 项 kDeniedContentChangeImports deny 集内（命中将回退 producer 路径）
+llvm-readelf.exe -r libartemis-<ver>.so
+# 输出完整重定位表，据此逐项核对 49 项强制 hook（12 项 EGL/输入/CStage + 37 项 GL）的 JUMP_SLOT 仍在（任一缺失将整体回退直出）；若走单上下文，同时核对 GL 导入面不在 117 项 kDeniedContentChangeImports deny 集内（命中将回退 producer 路径）
 certutil -hashfile libartemis-<ver>.so SHA256     # 若命中 Vorbis 修复范围，同步 ArtemisVorbisRepair 表
 ```
 

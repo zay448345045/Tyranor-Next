@@ -130,7 +130,7 @@ _Avoid_: 自动改名、元数据抓取
 _Avoid_: Anime4K 模式（指整条链时）、固定超分预设
 
 **滤镜族（GraphicsFamily）**:
-共用同一套画质滤镜链全局设置与单游戏覆盖键的引擎归组（Siglus 本体与 RealLive / AVG32 / UK2 因共用 `libsiglus.so` 同属 SIGLUS 族，ONScripter 自成 ONS 族）；启动编排与设置页投影都按滤镜族读取设置，不按引擎逐个配置。
+共用同一套画质滤镜链全局设置与单游戏覆盖配置的引擎归组（Siglus 与 RealLive / AVG32 / UK2 同属 SIGLUS 族，ONScripter 自成 ONS 族）。
 _Avoid_: 滤镜设置域、滤镜家族、引擎家族（指滤镜归组时）
 
 **宿主脏帧静态复用（Host Dirty-Frame Static Reuse）**:
