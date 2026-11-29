@@ -451,7 +451,7 @@
     <string name="engine_settings_winlator_box64_preset_title">Box64 preset</string>
     <string name="engine_settings_winlator_save_title">Write to container config</string>
     <string name="engine_settings_winlator_save_summary">Persist these parameters into the Winlator container config (save=true) instead of this session only</string>
-    <string name="engine_settings_winlator_note">Applies only to games launched through external Winlator (YU-RIS / CatSystem2 / manually added PC games). The parameters are sent when jumping; empty items follow the container config. Explicit WineD3D + OpenGL/GDI presets replace the entire WineD3D config; other sub-options use defaults. Enabling Write to container config also persists the preset.</string>
+    <string name="engine_settings_winlator_note">Applies only to games launched through external Winlator (CatSystem2 / manually added PC games). The parameters are sent when jumping; empty items follow the container config. Explicit WineD3D + OpenGL/GDI presets replace the entire WineD3D config; other sub-options use defaults. Enabling Write to container config also persists the preset.</string>
     <string name="engine_settings_scoped_save_dir">Isolated save directory</string>
     <string name="engine_settings_skip_startup_dialogs">Block game launch pop-ups</string>
     <string name="engine_settings_skip_startup_dialogs_summary">Block repeated pop-ups before each game launch and enter the game directly</string>

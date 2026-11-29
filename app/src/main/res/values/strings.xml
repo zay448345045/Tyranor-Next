@@ -451,7 +451,7 @@
     <string name="engine_settings_winlator_box64_preset_title">Box64 预设</string>
     <string name="engine_settings_winlator_save_title">写入容器配置</string>
     <string name="engine_settings_winlator_save_summary">把本次参数写入 Winlator 容器配置（save=true），使其长期生效</string>
-    <string name="engine_settings_winlator_note">仅对经外置 Winlator 启动的游戏生效（YU-RIS / CatSystem2 / 手动添加的 PC）；参数在跳转时下发，留空项跟随容器配置。 显式选择 WineD3D + OpenGL/GDI 会替换整项 WineD3D 配置，其它子参数使用默认值；开启「写入容器配置」时也会保存该预设。</string>
+    <string name="engine_settings_winlator_note">仅对经外置 Winlator 启动的游戏生效（CatSystem2 / 手动添加的 PC）；参数在跳转时下发，留空项跟随容器配置。 显式选择 WineD3D + OpenGL/GDI 会替换整项 WineD3D 配置，其它子参数使用默认值；开启「写入容器配置」时也会保存该预设。</string>
     <string name="engine_settings_scoped_save_dir">独立存档目录</string>
     <string name="engine_settings_skip_startup_dialogs">屏蔽游戏启动弹窗</string>
     <string name="engine_settings_skip_startup_dialogs_summary">屏蔽每次进入游戏前的重复弹窗，直接进入游戏</string>
