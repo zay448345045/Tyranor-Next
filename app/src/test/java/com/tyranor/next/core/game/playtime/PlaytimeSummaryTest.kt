@@ -109,6 +109,19 @@ class PlaytimeSummaryTest {
     }
 
     @Test
+    fun hourSpreadRecomputesLocalHourAtHalfHourOffsetChange() {
+        val lordHowe = ZoneId.of("Australia/Lord_Howe")
+        val start = LocalDateTime.of(2026, 4, 5, 1, 45).atZone(lordHowe).toInstant().toEpochMilli()
+        val minutes = 60_000L
+        val hours = PlaytimeSummary.hourSpread(listOf(PlaytimeSession("a", start, 60 * minutes)), lordHowe)
+
+        // 01:45 → 回拨前 02:00 → 回拨后 01:30 → 02:15。
+        assertEquals(45 * minutes, hours[1])
+        assertEquals(15 * minutes, hours[2])
+        assertEquals(60 * minutes, hours.sum())
+    }
+
+    @Test
     fun heatmapEndsWithTodaysWeekAndLeavesTheFutureEmpty() {
         // 2026-11-28 是周六：最后一列周一是 11-23，周日（11-29）还没到
         val summary = PlaytimeSummary.of(history(listOf(day(today, 5))), today, zone)

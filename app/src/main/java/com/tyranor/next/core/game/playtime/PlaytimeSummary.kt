@@ -127,15 +127,20 @@ class PlaytimeSummary private constructor(
         internal fun hourSpread(sessions: List<PlaytimeSession>, zone: ZoneId): LongArray {
             val hours = LongArray(24)
             for (session in sessions) {
-                var at = Instant.ofEpochMilli(session.startedAtMillis).atZone(zone)
+                var at = Instant.ofEpochMilli(session.startedAtMillis)
+                val end = at.plusMillis(session.millis)
                 var left = session.millis
                 var guard = 0
                 while (left > 0L && guard++ < 24 * 40) {
-                    val nextHour = at.truncatedTo(ChronoUnit.HOURS).plusHours(1)
-                    val span = minOf(left, ChronoUnit.MILLIS.between(at, nextHour).coerceAtLeast(1L))
-                    hours[at.hour] += span
+                    val local = at.atZone(zone)
+                    val nextHour = local.toLocalDateTime().truncatedTo(ChronoUnit.HOURS).plusHours(1)
+                        .toInstant(local.offset)
+                    val transition = zone.rules.nextTransition(at)?.instant
+                    val next = minOf(end, nextHour, transition ?: end)
+                    val span = ChronoUnit.MILLIS.between(at, next)
+                    hours[local.hour] += span
                     left -= span
-                    at = nextHour
+                    at = next
                 }
             }
             return hours

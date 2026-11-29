@@ -9,6 +9,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.map
@@ -107,7 +108,7 @@ object GamePlaytimeRepository {
                 )
             }
             PlaytimeRecordLogic.historyFor(gameUri, snapshots, ZoneId.systemDefault())
-        })
+        }.flowOn(Dispatchers.Default))
     }.catch { failure ->
         if (failure is CancellationException || failure !is Exception) throw failure
         Log.w(TAG, "Could not observe playtime history; reporting empty history", failure)

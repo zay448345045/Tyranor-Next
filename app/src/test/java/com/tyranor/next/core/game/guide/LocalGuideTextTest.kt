@@ -139,6 +139,16 @@ class LocalGuideTextTest {
     }
 
     @Test
+    fun aSingleLongLineIsPaginatedWithoutBreakingSurrogatePairs() {
+        val text = "x" + "🌕".repeat(40)
+        val chunks = LocalGuideText.layout(text, pageChars = 20)
+            .pages.flatMap { it.blocks }.filterIsInstance<LocalGuideBlock.Paragraph>().map { it.text }
+        assertTrue(chunks.size > 1)
+        assertTrue(chunks.all { it.length <= 20 && !Character.isHighSurrogate(it.last()) })
+        assertEquals(text, chunks.joinToString(""))
+    }
+
+    @Test
     fun emptyTextStillHasOnePage() {
         val doc = LocalGuideText.layout("")
         assertEquals(1, doc.pages.size)
@@ -164,15 +174,19 @@ class LocalGuideTextTest {
         assertTrue(LocalGuideCandidate("a.txt", 0, "/a").empty)
         val ok = LocalGuideCandidate("a.txt", LocalGuideStore.MAX_BYTES, "/a")
         assertTrue(!ok.tooLarge && !ok.empty)
+        val unspecified = LocalGuideCandidate("a.txt", -1, "content://guide")
+        assertTrue(!unspecified.tooLarge && !unspecified.empty)
     }
 
     @Test
     fun metaRoundTripsAndRejectsAnotherGame() {
-        val info = LocalGuideCodec.Info("guide/攻略.txt", 1234, "GB18030", 99L, 7)
+        val info = LocalGuideCodec.Info("guide/攻略.txt", 1234, "GB18030", 99L, 7, bodyExtension = "alt.txt")
         val json = JSONObject(LocalGuideCodec.encode(info, "content://game/a").toString())
         assertEquals(info, LocalGuideCodec.decode(json, "content://game/a"))
         assertNull(LocalGuideCodec.decode(json, "content://game/b"))
         assertNotNull(LocalGuideCodec.decode(JSONObject("""{"uri":"u","file":"x.txt","page":-3}"""), "u"))
-        assertEquals(0, LocalGuideCodec.decode(JSONObject("""{"uri":"u","file":"x.txt","page":-3}"""), "u")!!.page)
+        val legacy = LocalGuideCodec.decode(JSONObject("""{"uri":"u","file":"x.txt","page":-3}"""), "u")!!
+        assertEquals(0, legacy.page)
+        assertEquals("txt", legacy.bodyExtension)
     }
 }

@@ -12,7 +12,7 @@ import java.util.Locale
  * - 编码：有 BOM 按 BOM；没有时先试严格 UTF-8，再在 GB18030 / Shift_JIS / Big5 里按「读出来像不像人写的字」打分挑一个
  *   （假名、常用汉字加分；半角片假名、生僻区、控制符扣分）。都不像文字（二进制、乱码）时拒收。
  * - 排版：按攻略 txt 的常见写法认出章节标题（【…】、■…、第 N 章、下划线式标题）、分隔线、选项 / 步骤行与注释，
- *   用出现最多的一种标题切成章节，长章节再按字数分页（只在块与块之间切，一页不会从一句话中间断开）。
+     *   用标题切成章节，长章节再按字数分页，优先在块与换行之间切分。
  */
 object LocalGuideText {
     /** 一页大约多少字：手机单页滚两三屏，翻页不至于太频繁，单页组合也不重。 */
@@ -312,23 +312,27 @@ object LocalGuideText {
         return null
     }
 
-    /** 按字数分页：只在块之间切；一块本身超过一页（一大段没有空行的字）时按行切开。 */
+    /** 按字数分页：优先保留块与换行，单行超过一页时也限制每页文本量。 */
     internal fun paginate(blocks: List<LocalGuideBlock>, pageChars: Int): List<List<LocalGuideBlock>> {
         val pieces = ArrayList<LocalGuideBlock>()
         for (block in blocks) {
-            if (block is LocalGuideBlock.Paragraph && block.text.length > pageChars) {
-                val chunk = StringBuilder()
-                for (line in block.text.split('\n')) {
-                    if (chunk.isNotEmpty() && chunk.length + line.length > pageChars) {
-                        pieces += LocalGuideBlock.Paragraph(chunk.toString())
-                        chunk.setLength(0)
-                    }
-                    if (chunk.isNotEmpty()) chunk.append('\n')
-                    chunk.append(line)
-                }
-                if (chunk.isNotEmpty()) pieces += LocalGuideBlock.Paragraph(chunk.toString())
-            } else {
+            if (block.chars <= pageChars) {
                 pieces += block
+                continue
+            }
+            when (block) {
+                is LocalGuideBlock.Paragraph -> pieces += splitLongText(block.text, pageChars).map { LocalGuideBlock.Paragraph(it) }
+                is LocalGuideBlock.Choice -> {
+                    val chunks = splitLongText(block.text, (pageChars - 8).coerceAtLeast(2))
+                    pieces += block.copy(text = chunks.first())
+                    pieces += chunks.drop(1).map { LocalGuideBlock.Paragraph(it) }
+                }
+                is LocalGuideBlock.Note -> {
+                    val chunks = splitLongText(block.text, (pageChars - 8).coerceAtLeast(2))
+                    pieces += block.copy(text = chunks.first())
+                    pieces += chunks.drop(1).map { LocalGuideBlock.Paragraph(it) }
+                }
+                else -> pieces += block
             }
         }
         val pages = ArrayList<List<LocalGuideBlock>>()
@@ -355,6 +359,24 @@ object LocalGuideText {
         if (page.isNotEmpty()) pages += page
         return pages.map { it.dropLastWhile { block -> block == LocalGuideBlock.Rule } }.filter { it.isNotEmpty() }
             .ifEmpty { listOf(emptyList()) }
+    }
+
+    private fun splitLongText(text: String, pageChars: Int): List<String> = buildList {
+        val limit = pageChars.coerceAtLeast(2)
+        var start = 0
+        while (text.length - start > limit) {
+            var end = start + limit
+            val newline = text.lastIndexOf('\n', end)
+            if (newline > start) {
+                add(text.substring(start, newline))
+                start = newline + 1
+            } else {
+                if (Character.isSurrogatePair(text[end - 1], text[end])) end--
+                add(text.substring(start, end))
+                start = end
+            }
+        }
+        add(text.substring(start))
     }
 
     private const val HEADING_MAX_CHARS = 32

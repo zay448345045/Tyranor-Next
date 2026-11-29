@@ -19,11 +19,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -39,6 +42,7 @@ data class LocalGuide(
     val importedAt: Long,
     val page: Int,
     val document: LocalGuideDocument,
+    internal val bodyExtension: String = "txt",
 )
 
 /** 游戏目录里的一个 txt：相对路径与大小；[locator] 是读取它用的绝对路径或 SAF 文档 URI。 */
@@ -67,7 +71,7 @@ data class LocalGuideSlot(val guide: LocalGuide?)
  * 「攻略」栏里玩家自己导入的 txt：信息源没有攻略时，可以从游戏目录（及其下 [MAX_DEPTH] 层子文件夹）挑一个 txt。
  * 超过 [MAX_BYTES] 的不收（txt 攻略通常几十到两三百 KB，更大的多半不是攻略，读进来也翻不动）。
  *
- * 导入时复制一份到 `filesDir/game_guides/<游戏 URI 摘要>.txt`（正文，已转成 UTF-8）与同名 `.json`（来源、编码、读到第几页），
+ * 导入时把 UTF-8 正文写入备用文件，再原子替换 JSON 元数据以提交新副本。
  * 原文件之后改动或删除都不影响；副本按游戏 URI 区分，移除库条目后删除。
  */
 object LocalGuideStore {
@@ -91,8 +95,13 @@ object LocalGuideStore {
     fun observe(context: Context, gameUri: String): Flow<LocalGuideSlot> = flow {
         val state = stateOf(gameUri)
         if (state.value == null) {
-            val loaded = withContext(Dispatchers.IO) { read(context.applicationContext, gameUri) }
-            state.compareAndSet(null, LocalGuideSlot(loaded))
+            withContext(Dispatchers.IO) {
+                writeLock.withLock {
+                    if (state.value == null) {
+                        state.compareAndSet(null, LocalGuideSlot(read(context.applicationContext, gameUri)))
+                    }
+                }
+            }
         }
         emitAll(state.filterNotNull())
     }
@@ -129,19 +138,24 @@ object LocalGuideStore {
                 document = LocalGuideText.layout(decoded.text),
             )
             val saved = writeLock.withLock {
-                write(app, gameUri, guide, decoded.text).also { written ->
-                    if (written) stateOf(gameUri).value = LocalGuideSlot(guide)
+                write(app, gameUri, guide, decoded.text)?.also { committed ->
+                    stateOf(gameUri).value = LocalGuideSlot(committed)
                 }
             }
-            if (!saved) return@withContext LocalGuideImport.Failure(LocalGuideError.UNREADABLE)
-            LocalGuideImport.Success(guide)
+            if (saved == null) return@withContext LocalGuideImport.Failure(LocalGuideError.UNREADABLE)
+            LocalGuideImport.Success(saved)
         }
 
     /** 移除导入的攻略（只删本机副本，游戏目录里的原文件不动）。 */
     fun remove(context: Context, gameUri: String) {
-        stateOf(gameUri).value = LocalGuideSlot(null)
+        val state = stateOf(gameUri)
+        state.value = LocalGuideSlot(null)
         writer.launch {
-            attemptBookCleanup({ Log.w(TAG, "Could not remove imported guide", it) }) { removeAndWait(context, gameUri) }
+            attemptBookCleanup({ Log.w(TAG, "Could not remove imported guide", it) }) {
+                writeLock.withLock {
+                    if (state.value?.guide == null) removeLocalGuideFiles(context.applicationContext.filesDir, gameUri)
+                }
+            }
         }
     }
 
@@ -159,14 +173,14 @@ object LocalGuideStore {
         val clamped = page.coerceIn(0, (current.document.pages.size - 1).coerceAtLeast(0))
         if (clamped == current.page) return
         val next = current.copy(page = clamped)
-        state.value = LocalGuideSlot(next)
+        if (!state.compareAndSet(LocalGuideSlot(current), LocalGuideSlot(next))) return
         val app = context.applicationContext
         writer.launch {
             writeLock.withLock {
                 // 落盘前确认还是同一份攻略（期间被移除 / 换掉就不写）
                 val latest = state.value?.guide ?: return@withLock
                 if (latest.importedAt != next.importedAt) return@withLock
-                writeMeta(app, gameUri, latest)
+                attemptBookCleanup({ Log.w(TAG, "Page write failed", it) }) { writeMeta(app, gameUri, latest) }
             }
         }
     }
@@ -210,6 +224,8 @@ object LocalGuideStore {
         val out = ArrayList<LocalGuideCandidate>()
         var visited = 0
         fun walk(documentId: String, prefix: String, depth: Int) {
+            val available = MAX_VISITED - visited
+            if (available <= 0) return
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, documentId)
             val projection = arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -218,13 +234,17 @@ object LocalGuideStore {
                 DocumentsContract.Document.COLUMN_SIZE,
             )
             val rows = ArrayList<Array<Any?>>()
-            runCatching {
+            try {
                 context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
-                    while (cursor.moveToNext()) {
-                        rows += arrayOf(cursor.getString(0), cursor.getString(1), cursor.getString(2), if (cursor.isNull(3)) 0L else cursor.getLong(3))
+                    while (rows.size < available && cursor.moveToNext()) {
+                        rows += arrayOf(cursor.getString(0), cursor.getString(1), cursor.getString(2), if (cursor.isNull(3)) -1L else cursor.getLong(3))
                     }
                 }
-            }.onFailure { Log.w(TAG, "SAF query failed", it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w(TAG, "SAF query failed", failure)
+            }
             for (row in rows.sortedBy { (it[1] as? String).orEmpty().lowercase(Locale.ROOT) }) {
                 if (++visited > MAX_VISITED) return
                 val id = row[0] as? String ?: continue
@@ -265,14 +285,17 @@ object LocalGuideStore {
 
     // ---- 本机副本 ----
 
-    private fun textFile(context: Context, gameUri: String) = localGuideFile(context.filesDir, gameUri, "txt")
     private fun metaFile(context: Context, gameUri: String) = localGuideFile(context.filesDir, gameUri, "json")
 
-    private fun read(context: Context, gameUri: String): LocalGuide? = runCatching {
+    private fun readMeta(context: Context, gameUri: String): LocalGuideCodec.Info? {
         val meta = metaFile(context, gameUri)
-        val text = textFile(context, gameUri)
-        if (!meta.isFile || !text.isFile) return null
-        val info = LocalGuideCodec.decode(JSONObject(meta.readText(StandardCharsets.UTF_8)), gameUri) ?: return null
+        if (!meta.exists()) return null
+        return LocalGuideCodec.decode(JSONObject(meta.readText(StandardCharsets.UTF_8)), gameUri)
+    }
+
+    private fun read(context: Context, gameUri: String): LocalGuide? = runCatching {
+        val info = readMeta(context, gameUri) ?: return null
+        val text = localGuideFile(context.filesDir, gameUri, info.bodyExtension)
         val document = LocalGuideText.layout(text.readText(StandardCharsets.UTF_8))
         LocalGuide(
             fileName = info.fileName,
@@ -281,40 +304,44 @@ object LocalGuideStore {
             importedAt = info.importedAt,
             page = info.page.coerceIn(0, (document.pages.size - 1).coerceAtLeast(0)),
             document = document,
+            bodyExtension = info.bodyExtension,
         )
     }.getOrElse {
+        if (it is CancellationException || it !is Exception) throw it
         Log.w(TAG, "read failed", it)
         null
     }
 
-    private fun write(context: Context, gameUri: String, guide: LocalGuide, text: String): Boolean = runCatching {
+    private fun write(context: Context, gameUri: String, guide: LocalGuide, text: String): LocalGuide? = runCatching {
         val folder = File(context.filesDir, LOCAL_GUIDE_DIR)
-        if (!folder.isDirectory && !folder.mkdirs()) return false
-        replace(textFile(context, gameUri)) { it.writeText(text, StandardCharsets.UTF_8) }
-        writeMeta(context, gameUri, guide)
-        true
+        if (!folder.isDirectory && !folder.mkdirs()) return null
+        val active = try {
+            readMeta(context, gameUri)?.bodyExtension
+        } catch (_: JSONException) {
+            null
+        }
+        val committed = guide.copy(bodyExtension = if (active == "txt") "alt.txt" else "txt")
+        replace(localGuideFile(context.filesDir, gameUri, committed.bodyExtension), text)
+        writeMeta(context, gameUri, committed)
+        committed
     }.getOrElse {
+        if (it is CancellationException || it !is Exception) throw it
         Log.w(TAG, "write failed", it)
-        false
+        null
     }
 
     private fun writeMeta(context: Context, gameUri: String, guide: LocalGuide) {
-        runCatching {
-            val info = LocalGuideCodec.Info(guide.fileName, guide.sourceBytes, guide.charset, guide.importedAt, guide.page)
-            replace(metaFile(context, gameUri)) { it.writeText(LocalGuideCodec.encode(info, gameUri).toString(), StandardCharsets.UTF_8) }
-        }.onFailure { Log.w(TAG, "meta write failed", it) }
+        val info = LocalGuideCodec.Info(guide.fileName, guide.sourceBytes, guide.charset, guide.importedAt, guide.page, guide.bodyExtension)
+        replace(metaFile(context, gameUri), LocalGuideCodec.encode(info, gameUri).toString())
     }
 
-    /** 先写临时文件再替换。 */
-    private fun replace(target: File, block: (File) -> Unit) {
+    private fun replace(target: File, text: String) {
         val tmp = File(target.parentFile, "${target.name}.tmp")
-        block(tmp)
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                error("rename failed")
-            }
+        try {
+            tmp.writeText(text, StandardCharsets.UTF_8)
+            Files.move(tmp.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -329,7 +356,7 @@ internal fun localGuideFile(filesDir: File, gameUri: String, extension: String):
 }
 
 internal fun removeLocalGuideFiles(filesDir: File, gameUri: String) {
-    for (extension in listOf("txt", "json", "txt.tmp", "json.tmp")) {
+    for (extension in listOf("txt", "alt.txt", "json", "txt.tmp", "alt.txt.tmp", "json.tmp")) {
         Files.deleteIfExists(localGuideFile(filesDir, gameUri, extension).toPath())
     }
 }
@@ -346,7 +373,14 @@ internal fun sortCandidates(candidates: List<LocalGuideCandidate>): List<LocalGu
 internal object LocalGuideCodec {
     private const val VERSION = 1
 
-    data class Info(val fileName: String, val sourceBytes: Long, val charset: String, val importedAt: Long, val page: Int)
+    data class Info(
+        val fileName: String,
+        val sourceBytes: Long,
+        val charset: String,
+        val importedAt: Long,
+        val page: Int,
+        val bodyExtension: String = "txt",
+    )
 
     fun encode(info: Info, gameUri: String): JSONObject = JSONObject()
         .put("version", VERSION)
@@ -356,16 +390,20 @@ internal object LocalGuideCodec {
         .put("charset", info.charset)
         .put("imported_at", info.importedAt)
         .put("page", info.page)
+        .put("body", info.bodyExtension)
 
     fun decode(o: JSONObject, gameUri: String): Info? {
         if (o.optString("uri", "") != gameUri) return null
         val file = o.optString("file", "").takeIf { it.isNotBlank() } ?: return null
+        val body = o.optString("body", "txt")
+        if (body != "txt" && body != "alt.txt") return null
         return Info(
             fileName = file,
             sourceBytes = o.optLong("bytes", 0L),
             charset = o.optString("charset", "UTF-8"),
             importedAt = o.optLong("imported_at", 0L),
             page = o.optInt("page", 0).coerceAtLeast(0),
+            bodyExtension = body,
         )
     }
 }
