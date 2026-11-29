@@ -19,6 +19,7 @@ import com.tyranor.next.R
 import com.tyranor.next.core.settings.EngineSettingsStore
 import com.tyranor.next.ui.common.ArrowPreference
 import com.tyranor.next.ui.common.SwitchPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * Ren'Py 外置模块设置卡片（全局）。
@@ -108,8 +109,8 @@ internal fun RenPySettingsCard(
 private fun RenPyGroupLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.titleMedium,
+        color = MiuixTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
     )
 }

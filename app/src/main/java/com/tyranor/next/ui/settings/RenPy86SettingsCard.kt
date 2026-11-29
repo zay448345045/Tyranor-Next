@@ -87,8 +87,8 @@ private fun RenPy86Switch(title: String, checked: Boolean, onCheckedChange: (Boo
 private fun RenPy86GroupLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.titleMedium,
+        color = MiuixTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
     )
 }

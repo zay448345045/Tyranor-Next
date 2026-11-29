@@ -81,6 +81,11 @@ class RenPy86ExternalEngineModuleTest {
         val untitled = request(title = "", path = "/storage/emulated/0/Games/Koi")
         assertEquals("Koi", RenPy86ExternalEngineModule.resolveLaunchTitle(untitled, "/storage/emulated/0/Games/Koi"))
         assertEquals("/", RenPy86ExternalEngineModule.resolveLaunchFolder(request(title = "", path = "/")))
+        // 目录名末尾的空白是路径的一部分，不能去掉
+        assertEquals(
+            "/storage/emulated/0/Games/Koi ",
+            RenPy86ExternalEngineModule.resolveLaunchFolder(request(title = "", path = "/storage/emulated/0/Games/Koi /")),
+        )
     }
 
     @Test

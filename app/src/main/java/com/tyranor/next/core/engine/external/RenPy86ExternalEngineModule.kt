@@ -68,7 +68,8 @@ object RenPy86ExternalEngineModule : ExternalEngineModule {
     }
 
     internal fun resolveLaunchFolder(request: ExternalEngineLaunchRequest): String {
-        val rawFolder = request.gameDirectoryPath.trim()
+        // 不 trim：目录名末尾可以是空白，路径解析器会原样保留
+        val rawFolder = request.gameDirectoryPath
         return rawFolder.trimEnd('/').ifEmpty { if (rawFolder.startsWith("/")) "/" else "" }
     }
 
