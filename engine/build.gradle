@@ -80,6 +80,8 @@ dependencies {
  *   fs 桥只在 v2 会话（MV v2 与 MZ）注册；动作名沿用历史的 `jsHarness`。
  * - `rpg-save-identity.harness.js`：加载仓库真实打包的 MV core 与 `__rpg_v12.js`，
  *   回归「插件改写 info.title 后存档被判成他作」的读档失效。
+ * - `rpg-mz-runtime.harness.js`：MZ v2（`TynMZ-0.2`）会话的注入链与运行时补丁，
+ *   覆盖 Effekseer 闸门、`_stretchHeight`、存档桥、超宽纹理降采样与就绪探针。
  */
 def skipJsHarness = providers.gradleProperty('skipJsHarness').isPresent()
 
@@ -117,9 +119,14 @@ registerNodeHarness(
     'rpg-save-identity.harness.js',
     'Runs the MV save-identity JS harness (requires Node.js).'
 )
+registerNodeHarness(
+    'jsMzRuntimeHarness',
+    'rpg-mz-runtime.harness.js',
+    'Runs the RPG Maker MZ runtime JS harness (requires Node.js).'
+)
 
 tasks.named('check') {
-    dependsOn 'jsHarness', 'jsSaveIdentityHarness'
+    dependsOn 'jsHarness', 'jsSaveIdentityHarness', 'jsMzRuntimeHarness'
 }
 
 // Each filter family owns its registration and assets; no optional filter IDs in shared code.
