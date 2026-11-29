@@ -579,7 +579,8 @@ Column(fillMaxSize)                                // 页面根
 
 ### 3. 例外
 
-- 三态「跟随全局 / 开 / 关」等**非布尔**选择（如 `PerGameSettingsScreen.kt` 的 `OverrideSwitch`）不属于开关按钮范畴，用 Miuix `OverlayDropdownPreference` 实现，不受本节约束。
+- 单游戏布尔覆盖项用 `OverrideSwitch`，按本节第 1 条用 `SwitchPreference` 显示生效的开关状态。跟随全局时显示摘要，单独设置后提供「恢复跟随全局」。覆盖值仍保存为 `null` / `true` / `false`。
+- 非布尔多选项（例如含「跟随全局」的模式选择）用 Miuix `OverlayDropdownPreference`。
 
 - 引擎原生代码（engine 模块）内的开关不属于 Compose 层，不适用本节。
 
