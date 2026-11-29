@@ -221,9 +221,34 @@
                     frame.y = oy;
                     frame.width = ow;
                     frame.height = oh;
-                    // 绘制几何用**独立矩形**：与 texture.frame 共享会连带改采样范围
-                    var geoW = useWholeBitmap ? (bitmap ? bitmap.width : 0) : (ow > 0 ? ow : prevOrigW);
-                    var geoH = useWholeBitmap ? (bitmap ? bitmap.height : 0) : (oh > 0 ? oh : prevOrigH);
+                    // ── 绘制几何必须等于「被裁剪后的采样区域」换算回逻辑尺寸 ──
+                    //
+                    // 原版 `_refresh` 会把越界帧裁到 baseTexture 内（realX/realW 一套
+                    // clamp），所以原生 `texture.orig` 拿到的是**裁剪后**的尺寸。
+                    // 降采样后同样要遵循这个语义：8192x1024 缩成 4096x512 时，
+                    // setFrame(8000,0,1000,100) 只剩 96 纹理像素可采（=192 逻辑像素）；
+                    // 若把 orig 设成未裁剪的 1000，这 192 像素会被拉伸成 1000，画面变形。
+                    //
+                    // **在逻辑空间做同一套 clamp，不要用 sampled/scale 反推**：
+                    // 纹理尺寸是 floor(w*scale)，除法会把取整误差放大
+                    // （1000 → floor 266 → 266/0.2662 = 996.34）。
+                    var logicalW = bitmap ? bitmap.width : prevOrigW;
+                    var logicalH = bitmap ? bitmap.height : prevOrigH;
+                    var geoW;
+                    var geoH;
+                    if (useWholeBitmap) {
+                        geoW = logicalW;
+                        geoH = logicalH;
+                    } else {
+                        var lgX = Math.min(Math.max(ox, 0), logicalW);
+                        var lgY = Math.min(Math.max(oy, 0), logicalH);
+                        geoW = Math.min(Math.max(ow - (lgX - ox), 0), logicalW - lgX);
+                        geoH = Math.min(Math.max(oh - (lgY - oy), 0), logicalH - lgY);
+                        // 完全落在图内时上式的 clamp 不改变 ow/oh（显示尺寸不变）；
+                        // 万一算成 0（帧整体在图外），退回原值以免 orig 退化成 0
+                        if (!(geoW > 0)) geoW = ow > 0 ? ow : prevOrigW;
+                        if (!(geoH > 0)) geoH = oh > 0 ? oh : prevOrigH;
+                    }
                     if (tex && geoW > 0 && geoH > 0) {
                         if (typeof Rectangle === "function") {
                             tex.orig = new Rectangle(0, 0, geoW, geoH);

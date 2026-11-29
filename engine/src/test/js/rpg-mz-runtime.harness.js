@@ -793,6 +793,79 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
             );
         }
 
+        // --- 9m2b: 越界帧的绘制几何必须跟随「裁剪后的采样区域」 ---
+        // MZ 的 _refresh 会把越界帧裁剪到 baseTexture 内（realX/realW 一套 clamp），
+        // 原版 texture.orig 因此等于裁剪后的 realW，而不是未裁剪的 ow。
+        // 降采样把 8192x1024 缩成 4096x512 后，setFrame(8000,0,1000,100) 只剩
+        // 96 纹理像素可采（=192 逻辑像素）；若把 orig 设成 1000，这 192 像素会被
+        // 拉伸成 1000，画面变形。
+        {
+            const env5 = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+            env5.runCode(
+                'window.PIXI = { BaseTexture: function (src) { this.source = src; this.width = src.width; this.height = src.height; } };\n' +
+                'window.Bitmap = function () { this._image = null; };\n' +
+                'Bitmap.prototype._createBaseTexture = function (source) { this._baseTexture = new PIXI.BaseTexture(source); this._baseTexture.width = source.width; this._baseTexture.height = source.height; };\n' +
+                'window.Rectangle = function (x, y, width, height) { this.x = x; this.y = y; this.width = width; this.height = height; };\n' +
+                'window.Sprite = function () { this._bitmap = null; };\n' +
+                // 照搬 MZ Sprite._refresh 的 clamp 逻辑
+                'Sprite.prototype._refresh = function () {\n' +
+                '  var frameX = Math.floor(this._frame.x), frameY = Math.floor(this._frame.y);\n' +
+                '  var frameW = Math.floor(this._frame.width), frameH = Math.floor(this._frame.height);\n' +
+                '  var bt = this._bitmap ? this._bitmap._baseTexture : null;\n' +
+                '  var bW = bt ? bt.width : 0, bH = bt ? bt.height : 0;\n' +
+                '  var realX = Math.min(Math.max(frameX,0), bW), realY = Math.min(Math.max(frameY,0), bH);\n' +
+                '  var realW = Math.min(Math.max(frameW - realX + frameX, 0), bW - realX);\n' +
+                '  var realH = Math.min(Math.max(frameH - realY + frameY, 0), bH - realY);\n' +
+                '  var r = new Rectangle(realX, realY, realW, realH);\n' +
+                '  this.pivot = { x: frameX - realX, y: frameY - realY };\n' +
+                '  this.texture.frame = r;\n' +
+                '  if (!this.texture.trim && !this.texture.rotate) this.texture.orig = r;\n' +
+                '};',
+                'stubs.js',
+            );
+            env5.runCode(MZ_V2_CORE_HOOK_CODE, '__mz_core_hook.js');
+            const out5 = env5.runCode(`
+                (function () {
+                    // 8192x1024 → 4096x512（scale = 0.5）
+                    var fakeImage = { width: 8192, height: 1024, naturalWidth: 8192, naturalHeight: 1024, complete: true };
+                    var bmp = new Bitmap();
+                    bmp._image = fakeImage;
+                    Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
+                    Object.defineProperty(bmp, "height", { get: function () { return fakeImage.height; } });
+                    bmp._createBaseTexture(fakeImage);
+                    // 越界帧：x=8000 起，宽 1000（整图只有 8192 宽）
+                    var sp = new Sprite();
+                    sp._bitmap = bmp;
+                    sp.texture = { orig: null, frame: null };
+                    sp._frame = { x: 8000, y: 0, width: 1000, height: 100 };
+                    sp._refresh();
+                    var overflowing = { orig: [sp.texture.orig.width, sp.texture.orig.height],
+                                        frame: [sp.texture.frame.width, sp.texture.frame.height] };
+                    // 完全在内：应保持 ow/oh 不变
+                    var sp2 = new Sprite();
+                    sp2._bitmap = bmp;
+                    sp2.texture = { orig: null, frame: null };
+                    sp2._frame = { x: 0, y: 0, width: 1000, height: 100 };
+                    sp2._refresh();
+                    var inside = { orig: [sp2.texture.orig.width, sp2.texture.orig.height] };
+                    return JSON.stringify({ overflowing: overflowing, inside: inside, scale: bmp._tyranorTextureScale });
+                })()
+            `, 'clamp.js');
+            let c5 = null;
+            try { c5 = JSON.parse(out5); } catch (e) { c5 = null; }
+            check(
+                '9m2b 越界帧的 orig 跟随裁剪后的采样区域（宽 192 = 只剩 192 逻辑像素可采，不是未裁剪的 1000）',
+                // 宽度越界被裁到 192；高度 100 整段都在图内（图高 1024），保持不变
+                c5 && Math.abs(c5.overflowing.orig[0] - 192) < 1 && Math.abs(c5.overflowing.orig[1] - 100) < 1,
+                String(out5),
+            );
+            check(
+                '9m2b 未越界帧保持原显示尺寸（1000×100 不变）',
+                c5 && Math.abs(c5.inside.orig[0] - 1000) < 1 && Math.abs(c5.inside.orig[1] - 100) < 1,
+                String(out5),
+            );
+        }
+
         // --- 9m3: TilingSprite 的默认整图帧不能被折算成 1x1 ---
         {
             const env3 = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
