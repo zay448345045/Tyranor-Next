@@ -10,8 +10,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.tyranor.next.core.engine.EngineType
-import com.tyranor.next.core.settings.GraphicsFamily
 import com.tyranor.next.R
 import com.tyranor.next.core.settings.GraphicsAnalyzerPosition
 import com.tyranor.next.core.settings.GraphicsCapabilities
@@ -130,20 +128,6 @@ internal fun PerGameGraphicsSettings(
             onChange = { onChange(override.copy(refreshIntervalMs = it)) },
         )
     }
-}
-
-internal fun EngineSettingsKind.graphicsFamily(): GraphicsFamily? = when (this) {
-    EngineSettingsKind.KRKR -> GraphicsFamily.KR
-    EngineSettingsKind.ARTEMIS -> GraphicsFamily.ARTEMIS
-    EngineSettingsKind.SIGLUS -> GraphicsFamily.SIGLUS
-    else -> null
-}
-
-internal fun EngineType.graphicsFamily(): GraphicsFamily? = when (this) {
-    EngineType.KIRIKIRI -> GraphicsFamily.KR
-    EngineType.ARTEMIS -> GraphicsFamily.ARTEMIS
-    EngineType.SIGLUS -> GraphicsFamily.SIGLUS
-    else -> null
 }
 
 @Composable

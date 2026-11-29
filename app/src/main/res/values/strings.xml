@@ -297,7 +297,7 @@
     <string name="engine_settings_siglus_language_value_es">西班牙语（ES）</string>
     <string name="engine_settings_siglus_language_value_fr">法语（FR）</string>
     <string name="engine_settings_siglus_language_value_id">印尼语（ID）</string>
-    <string name="engine_settings_siglus_note">存档位于游戏目录 savedata/；首次启动会生成 key.toml，需开启所有文件访问权限。</string>
+    <string name="engine_settings_siglus_note">存档位于游戏目录 savedata/；首次启动会生成 key.toml，需开启所有文件访问权限。全局画面超分设置与 RealLive / AVG32 / UK2 共用。</string>
     <string name="engine_settings_framebuffer_title">R/A/U引擎设置</string>
     <string name="engine_settings_fb_nls_title">文本编码</string>
     <string name="engine_settings_fb_nls_auto">自动</string>
@@ -306,7 +306,7 @@
     <string name="engine_settings_fb_nls_big5">Big5（繁体汉化）</string>
     <string name="engine_settings_fb_nls_utf8">UTF-8</string>
     <string name="engine_settings_fb_nls_korean">韩语</string>
-    <string name="engine_settings_fb_note">仅对 RealLive / AVG32 / UK2 生效；修改编码后需重新进入游戏。存档位于游戏目录内。</string>
+    <string name="engine_settings_fb_note">编码设置仅对 RealLive / AVG32 / UK2 生效（修改后需重新进入游戏）；全局画面超分设置与 Siglus 共用。存档位于游戏目录内。</string>
     <string name="engine_settings_fvp_title">FVP引擎设置</string>
     <string name="engine_settings_fvp_nls_title">文本编码</string>
     <string name="engine_settings_fvp_nls_sjis">Shift-JIS（日文原版）</string>

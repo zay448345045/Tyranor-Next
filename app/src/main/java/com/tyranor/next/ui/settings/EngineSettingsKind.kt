@@ -3,6 +3,7 @@ package com.tyranor.next.ui.settings
 import androidx.annotation.StringRes
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.settings.GraphicsFamily
 
 /** 引擎细分设置类型：与引擎设置 Activity 共用，标识各引擎配置页。 */
 enum class EngineSettingsKind(@param:StringRes val titleRes: Int) {
@@ -57,5 +58,42 @@ internal fun engineSettingsKindOf(engine: EngineType): EngineSettingsKind? = whe
     EngineType.RUNTIME_MODULE,
     EngineType.ANDROID_APP,
     EngineType.UNKNOWN,
+    -> null
+}
+
+/**
+ * 设置页（全局 / 单游戏）使用的滤镜族投影。
+ *
+ * <p>与 `EngineType.graphicsFamily()`（core/settings，供单游戏设置页投影）
+ * 并列存在的原因只是分层方向：core 不得反向依赖 ui。两者必须一致，
+ * `EngineSettingsKindGraphicsTest` 对每个 `EngineType` 交叉校验（有族引擎两侧取值相同、
+ * 无族引擎两侧皆为 null 且在两份显式白名单内），避免「全局页有卡片、
+ * 单游戏页没卡片」的静默分歧。</p>
+ *
+ * <p>注意：启动编排（`EngineLauncher`）与覆盖解析（`EngineSettingsResolver`）不经这两个
+ * 投影取族，而是直接写 `GraphicsFamily.*` 常量；本函数只服务设置页。</p>
+ */
+internal fun EngineSettingsKind.graphicsFamily(): GraphicsFamily? = when (this) {
+    EngineSettingsKind.KRKR -> GraphicsFamily.KR
+    EngineSettingsKind.ARTEMIS -> GraphicsFamily.ARTEMIS
+    // RealLive / AVG32 / UK2 与 Siglus 共用 libsiglus.so 运行库，滤镜设置共用。
+    EngineSettingsKind.SIGLUS, EngineSettingsKind.FRAMEBUFFER -> GraphicsFamily.SIGLUS
+    EngineSettingsKind.ONS -> GraphicsFamily.ONS
+    // 不写 `else -> null`：新增枚举值必须在此显式表态，否则编译失败（R18-3）。
+    EngineSettingsKind.RPG_MAKER,
+    EngineSettingsKind.TYRANO,
+    EngineSettingsKind.RENPY,
+    EngineSettingsKind.RUFFLE,
+    EngineSettingsKind.IMPACTO,
+    EngineSettingsKind.EASYRPG,
+    EngineSettingsKind.SHIINARIO,
+    EngineSettingsKind.FVP,
+    EngineSettingsKind.ETHORNELL,
+    EngineSettingsKind.CMVS,
+    EngineSettingsKind.SYSTEMNNN,
+    EngineSettingsKind.XSYS35,
+    EngineSettingsKind.XSYS4,
+    EngineSettingsKind.PPSSPP,
+    EngineSettingsKind.WINLATOR,
     -> null
 }

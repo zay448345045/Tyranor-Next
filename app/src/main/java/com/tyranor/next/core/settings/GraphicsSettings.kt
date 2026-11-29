@@ -6,6 +6,7 @@ import com.core.gl.GraphicsFilterDefinitions
 import com.core.gl.ArtemisLibraryIdentity
 import com.core.gl.KirikiroidLibraryIdentity
 import com.core.nativeplugin.NativePluginConstants
+import com.tyranor.next.core.engine.EngineType
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,7 +14,59 @@ import org.json.JSONObject
 enum class GraphicsFamily(val preferenceKey: String, val overrideKey: String) {
     KR("kr_graphics_v1", "kr_graphics_v1"),
     ARTEMIS("artemis_graphics_v1", "artemis_graphics_v1"),
+    // Siglus 本体（wgpu）与 RealLive / AVG32 / UK2（同一 libsiglus.so 运行库的 game_fb_* CPU 帧缓冲模式）
+    // 共用同一套滤镜设置与单游戏覆盖键。
     SIGLUS("siglus_graphics_v1", "siglus_graphics_v1"),
+    ONS("ons_graphics_v1", "ons_graphics_v1"),
+}
+
+/**
+ * 引擎所属的画质滤镜族，**供单游戏设置页投影**（`PerGameSettingsScreen` 是生产代码里
+ * 唯一的调用点）；`null` 表示该引擎没有画质滤镜入口。
+ *
+ * 注意：启动编排（`EngineLauncher`）与覆盖解析（`EngineSettingsResolver`）不经本函数，
+ * 直接写 `GraphicsFamily.*` 常量；全局设置页经 `ui/settings` 下的
+ * `EngineSettingsKind.graphicsFamily()` 投影（core 不得反向依赖 ui）。
+ *
+ * 非显然约定：RealLive / AVG32 / UK2 与 Siglus 共用同一份 `libsiglus.so`（前者走 CPU
+ * 帧缓冲 ABI，后者走 wgpu 舞台），因此共用 `GraphicsFamily.SIGLUS` 的设置与覆盖键，
+ * 不另立偏好键。
+ *
+ * 不写 `else -> null`：新增枚举值必须在此显式表态，否则编译失败（R18-3）；
+ * `GraphicsSettingsCodecTest` 另有一份「显式无族」白名单，漏写两侧任一处都会被测试拦下。
+ */
+fun EngineType.graphicsFamily(): GraphicsFamily? = when (this) {
+    EngineType.KIRIKIRI -> GraphicsFamily.KR
+    EngineType.ARTEMIS -> GraphicsFamily.ARTEMIS
+    EngineType.SIGLUS, EngineType.REALLIVE, EngineType.AVG32, EngineType.UK2 -> GraphicsFamily.SIGLUS
+    EngineType.ONS -> GraphicsFamily.ONS
+    // 不写 `else -> null`：新增枚举值必须在此显式表态，否则编译失败（R18-3）。
+    EngineType.TYRANO,
+    EngineType.RPGMAKER,
+    EngineType.RPG_MV,
+    EngineType.RPG_MZ,
+    EngineType.VN,
+    EngineType.WEB_OTHER,
+    EngineType.XSYS35,
+    EngineType.XSYS4,
+    EngineType.SYSTEMNNN,
+    EngineType.FVP,
+    EngineType.ETHORNELL,
+    EngineType.RENPY,
+    EngineType.RUFFLE,
+    EngineType.RUNTIME_MODULE,
+    EngineType.YURIS,
+    EngineType.CATSYSTEM2,
+    EngineType.IMPACTO,
+    EngineType.EASYRPG,
+    EngineType.SHIINARIO,
+    EngineType.PC,
+    EngineType.ANDROID_APP,
+    EngineType.PSP,
+    EngineType.NINTENDO_SWITCH,
+    EngineType.CMVS,
+    EngineType.UNKNOWN,
+    -> null
 }
 
 enum class GraphicsAnalyzerPosition(val wire: String) {
@@ -143,7 +196,12 @@ data class GraphicsCapabilities(val supported: Boolean, val runtimeDependent: Bo
                     kernel == EngineSettingsStore.ART_KERNEL_OFFICIAL &&
                         ArtemisLibraryIdentity.supports(ArtemisVersion.requested(version)?.libraryFilename)
                 }
+                // 恒可配置：Siglus 走 engine owner + GLES consumer，
+                // RealLive / AVG32 / UK2 经应用自有 GLES 线程上传 CPU 帧；GLES3 不可用时后三者回退经典路径。
                 GraphicsFamily.SIGLUS -> true
+                // ONScripter 经 vendored SDL2 胶水代理接入，恒可配置；
+                // 运行时动态获取脚本逻辑尺寸，SDL 将输出完整画入代理窗口。
+                GraphicsFamily.ONS -> true
             }
             return GraphicsCapabilities(supported)
         }
@@ -217,6 +275,7 @@ object GraphicsSettingsCodec {
                 artEnabled = snapshot[EngineSettingsStore.KEY_ARTEMIS_ANIME4K_ENABLED] as? Boolean ?: false,
                 artMode = EngineSettingsStore.normalizeArtAnime4kMode(snapshot[EngineSettingsStore.KEY_ARTEMIS_ANIME4K_MODE] as? String))
             GraphicsFamily.SIGLUS -> GraphicsSettings.defaults(family)
+            GraphicsFamily.ONS -> GraphicsSettings.defaults(family)
         }
     }
 
@@ -264,6 +323,7 @@ object GraphicsSettingsCodec {
             chain = listOf(GraphicsNode(artMode.takeIf { it in IDS && it != "lanczos" } ?: "s"), GraphicsNode("lanczos")),
         )
         GraphicsFamily.SIGLUS -> GraphicsSettings.defaults(family)
+        GraphicsFamily.ONS -> GraphicsSettings.defaults(family)
     }
 
     fun legacyOverride(json: JSONObject, family: GraphicsFamily): GraphicsOverride = when (family) {
@@ -283,6 +343,7 @@ object GraphicsSettingsCodec {
             )
         }
         GraphicsFamily.SIGLUS -> GraphicsOverride()
+        GraphicsFamily.ONS -> GraphicsOverride()
     }
 
     private fun decodeRefresh(value: Any?): Int? {
