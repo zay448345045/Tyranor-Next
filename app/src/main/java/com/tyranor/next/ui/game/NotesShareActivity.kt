@@ -19,7 +19,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,6 +46,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -54,12 +57,14 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +73,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -75,8 +87,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -237,19 +255,6 @@ internal fun copyNotesText(context: Context, text: String) {
     }
 }
 
-/** 游玩数据预览要用的输入（变了就重新排版、出图）。 */
-private data class PlayPreviewRequest(
-    val assets: NotesCardAssets?,
-    val content: NotesCardContent,
-    val shared: NotesCardOptions,
-    val play: PlayCardOptions,
-    val summary: PlaytimeSummary?,
-    val month: YearMonth,
-    val strings: NotesCardStrings,
-    val playStrings: PlayCardStrings,
-    val widthPx: Float,
-)
-
 @Composable
 private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) {
     val context = LocalContext.current
@@ -261,15 +266,20 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     val stats by remember(game.uri) { GamePlaytimeRepository.observe(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
     val history by remember(game.uri) { GamePlaytimeRepository.observeHistory(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
     var options by remember { mutableStateOf(initialNotesShareOptions(NotesCardPrefs.load(app))) }
-    LaunchedEffect(options) {
-        delay(PREFS_SAVE_DELAY)
-        withContext(Dispatchers.IO) { NotesCardPrefs.save(app, options) }
-    }
     var play by remember { mutableStateOf(initialPlayShareOptions(PlayCardPrefs.load(app))) }
-    LaunchedEffect(play) {
-        delay(PREFS_SAVE_DELAY)
-        withContext(Dispatchers.IO) { PlayCardPrefs.save(app, play) }
+
+    fun updateNotesOptions(next: NotesCardOptions) {
+        if (options == next) return
+        NotesCardPrefs.save(app, next)
+        options = next
     }
+
+    fun updatePlayOptions(next: PlayCardOptions) {
+        if (play == next) return
+        PlayCardPrefs.save(app, next)
+        play = next
+    }
+
     val assets by produceState<NotesCardAssets?>(initialValue = null, game.coverUri) {
         value = withContext(Dispatchers.IO) { NotesCardAssets.load(app, game.coverUri) }
     }
@@ -287,120 +297,141 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     val strings = notesCardStrings()
     val playStrings = playCardStrings()
     val text = notes?.text.orEmpty()
-    val notesLoaded = notes != null
-    val notesIsSample = notesLoaded && text.isBlank()
+    val notesIsSample = notes?.text?.isBlank()
     val sampleNotesBody = stringResource(R.string.game_book_share_sample_notes_body)
-    val content = remember(text, stats, notes?.updatedAt, notes?.reachedEndings, game, original, openTime, frame) {
-        NotesCardContent(
-            title = GameTitleTags.stripAll(game.title).trim().ifEmpty { game.title },
-            original = original,
-            engine = game.engine.displayName,
-            text = text,
-            writtenAt = notes?.updatedAt ?: 0L,
-            reached = notes?.reachedEndings?.values?.sumOf { it.size } ?: 0,
-            playtimeMillis = stats?.totalMillis ?: 0L,
-            lastOpenedAt = openTime,
-            coverUri = game.coverUri,
-            coverFrame = frame,
-        )
-    }
-    val notesRenderContent = remember(notesLoaded, notesIsSample, content, sampleNotesBody) {
-        when {
-            !notesLoaded -> null
-            notesIsSample -> sampleNotesContent(content, sampleNotesBody)
-            else -> content
+    val content by remember(game, original, openTime) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val entry = notes
+            NotesCardContent(
+                title = GameTitleTags.stripAll(game.title).trim().ifEmpty { game.title },
+                original = original,
+                engine = game.engine.displayName,
+                text = entry?.text.orEmpty(),
+                writtenAt = entry?.updatedAt ?: 0L,
+                reached = entry?.reachedEndings?.values?.sumOf { it.size } ?: 0,
+                playtimeMillis = stats?.totalMillis ?: 0L,
+                lastOpenedAt = openTime,
+                coverUri = game.coverUri,
+                coverFrame = frame,
+            )
         }
     }
-    // 游玩数据：按本地日历统计；加载完成且为空时以内置样张渲染（不落盘、不导出），月历默认最近玩过的那个月
-    val summary = remember(history) {
-        history?.let {
-            val zone = ZoneId.systemDefault()
-            PlaytimeSummary.of(it, LocalDate.now(zone), zone)
+    val notesContentState = remember(game, original, openTime, sampleNotesBody) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            when {
+                notes == null -> null
+                content.text.isBlank() -> sampleNotesContent(content, sampleNotesBody)
+                else -> content
+            }
         }
     }
-    val playIsSample = summary?.isEmpty == true
-    val sampleSummary = remember(playIsSample) { if (playIsSample) samplePlaytimeSummary() else null }
-    val effectiveSummary = when {
-        summary == null -> null
-        summary.isEmpty -> sampleSummary
-        else -> summary
+    val notesRenderContent by notesContentState
+    // 加载完成且没有游玩记录时，用内置样张。月份默认最近玩过的那个月。
+    val summary by remember(game.uri) {
+        derivedStateOf {
+            history?.let {
+                val zone = ZoneId.systemDefault()
+                PlaytimeSummary.of(it, LocalDate.now(zone), zone)
+            }
+        }
+    }
+    val sampleSummary = remember { lazy { samplePlaytimeSummary() } }
+    val effectiveSummary by remember(game.uri) {
+        derivedStateOf { summary?.let { if (it.isEmpty) sampleSummary.value else it } }
     }
     val playedMonths = effectiveSummary?.playedMonths.orEmpty()
     var pickedMonth by remember { mutableStateOf<YearMonth?>(null) }
-    val month = pickedMonth?.takeIf { it in playedMonths } ?: playedMonths.firstOrNull() ?: YearMonth.now()
+    val month by remember(game.uri) {
+        derivedStateOf {
+            val months = effectiveSummary?.playedMonths.orEmpty()
+            pickedMonth?.takeIf { it in months } ?: months.firstOrNull() ?: YearMonth.now()
+        }
+    }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(0) }
     var previewWidthPx by remember { mutableFloatStateOf(0f) }
-    val latestContent by rememberUpdatedState(content)
-    val latestNotesContent by rememberUpdatedState(notesRenderContent)
+    val latestNotesContent by rememberUpdatedState(notesContentState)
     val latestStrings by rememberUpdatedState(strings)
     val latestPlayStrings by rememberUpdatedState(playStrings)
-    val latestSummary by rememberUpdatedState(effectiveSummary)
-    val latestMonth by rememberUpdatedState(month)
-    // 预览：排版 + 画出当前这一张。拖动取景时输入一帧一变：做完一张再接最新的那一份（中间的丢掉），不会越积越多
+    val latestLocale by rememberUpdatedState(locale)
+
+    fun currentRequest(shown: Int): PreviewRequest? {
+        val coverAssets = assets ?: return null
+        val width = previewWidthPx.takeIf { it > 0f } ?: return null
+        return if (shown == 0) {
+            val input = latestNotesContent.value ?: return null
+            PreviewRequest.Notes(coverAssets, input, latestStrings, options, latestLocale, page, width, content.text.isBlank())
+        } else {
+            val data = effectiveSummary ?: return null
+            PreviewRequest.Play(
+                coverAssets, content, latestStrings, options, latestLocale, width,
+                latestPlayStrings, play, data, month, summary?.isEmpty == true,
+            )
+        }
+    }
+
+    // 保留正在画的一张，中间的变更合并为最新请求。只有当前请求的结果可以替换预览。
     var preview by remember { mutableStateOf<NotesPreviewFrame?>(null) }
     var playPreview by remember { mutableStateOf<NotesPreviewFrame?>(null) }
-    LaunchedEffect(locale) {
-        snapshotFlow {
-            if (tab != 0 && playPreview == null) null
-            else PreviewRequest(assets, latestNotesContent, options, latestStrings, page, previewWidthPx)
-        }
+    LaunchedEffect(tab) {
+        val shown = tab
+        snapshotFlow { currentRequest(shown) }
             .conflate()
             .collect { request ->
                 request ?: return@collect
-                val a = request.assets ?: return@collect
-                val c = request.content ?: return@collect
-                if (request.widthPx <= 0f) return@collect
-                preview = withContext(Dispatchers.Default) {
-                    val built = createNotesCard(a, c, request.strings, request.options, locale)
-                    val index = request.page.coerceIn(0, built.pageCount - 1)
-                    val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.9f)
-                    NotesPreviewFrame(built, index, built.render(index, scale))
+                val cached = if (shown == 0) preview else playPreview
+                if (cached?.request == request) return@collect
+                val rendered = withContext(Dispatchers.Default) { request.render() }
+                if (shown == tab && request == currentRequest(shown)) {
+                    if (shown == 0) preview = rendered else playPreview = rendered
                 }
             }
     }
-    LaunchedEffect(locale) {
-        snapshotFlow {
-            if (tab == 0 && preview == null) null
-            else PlayPreviewRequest(assets, latestContent, options, play, latestSummary, latestMonth, latestStrings, latestPlayStrings, previewWidthPx)
-        }
-            .conflate()
-            .collect { request ->
-                request ?: return@collect
-                val a = request.assets ?: return@collect
-                val data = request.summary ?: return@collect
-                if (request.widthPx <= 0f) return@collect
-                playPreview = withContext(Dispatchers.Default) {
-                    val built = createPlayCard(a, request.content, request.strings, request.playStrings, request.play, data, request.shared, request.month, locale)
-                    val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.9f)
-                    NotesPreviewFrame(built, 0, built.render(0, scale))
-                }
-            }
-    }
-    val notesPreviewReady by remember { derivedStateOf { preview != null } }
-    val playPreviewReady by remember { derivedStateOf { playPreview != null } }
+
+    fun isActivePreview(shown: Int, displayed: NotesPreviewFrame?): Boolean =
+        displayed != null && shown == tab && displayed === (if (shown == 0) preview else playPreview)
+
+    fun isCurrentPreview(shown: Int, displayed: NotesPreviewFrame?): Boolean =
+        isActivePreview(shown, displayed) && displayed?.request == currentRequest(shown)
+
     val thumbAssets = assets
+    val thumbNotesContent = notesRenderContent
+    val thumbPlayContent = content
+    val thumbSummary = effectiveSummary
+    val thumbMonth = month
+    val playIsSample = summary?.isEmpty
     val sharedOptions = options
     val notesBase = sharedOptions.copy(template = NotesCardTemplate.Custom)
     val notesThumbs = rememberCardThumbs(
         entries = NotesCardTemplate.entries,
-        enabled = tab == 0 && notesPreviewReady && thumbAssets != null && notesRenderContent != null,
-        inputs = listOf(thumbAssets, notesRenderContent, strings, notesBase, locale),
+        enabled = tab == 0 && isCurrentPreview(0, preview),
+        inputs = listOf(thumbAssets, thumbNotesContent, strings, notesBase, locale),
     ) { template ->
-        thumbOf(createNotesCard(checkNotNull(thumbAssets), checkNotNull(notesRenderContent), strings, notesBase.copy(template = template), locale))
+        thumbOf(createNotesCard(checkNotNull(thumbAssets), checkNotNull(thumbNotesContent), strings, notesBase.copy(template = template), locale))
     }
     val playBase = play.copy(template = PlayCardTemplate.Dossier)
     val playThumbs = rememberCardThumbs(
         entries = PlayCardTemplate.entries,
-        enabled = tab == 1 && playPreviewReady && thumbAssets != null && effectiveSummary != null,
-        inputs = listOf(thumbAssets, content, strings, playStrings, sharedOptions, playBase, effectiveSummary, month, locale),
+        enabled = tab == 1 && isCurrentPreview(1, playPreview),
+        inputs = listOf(thumbAssets, thumbPlayContent, strings, playStrings, sharedOptions, playBase, thumbSummary, thumbMonth, locale),
     ) { template ->
-        thumbOf(createPlayCard(checkNotNull(thumbAssets), content, strings, playStrings, playBase.copy(template = template), checkNotNull(effectiveSummary), sharedOptions, month, locale))
+        thumbOf(createPlayCard(checkNotNull(thumbAssets), thumbPlayContent, strings, playStrings, playBase.copy(template = template), checkNotNull(thumbSummary), sharedOptions, thumbMonth, locale))
     }
     var busy by remember { mutableStateOf(false) }
 
-    fun save(target: NotesCard, name: String) {
-        if (busy) return
+    // 默认简洁模式。高级选项与文字编辑从分享页原地打开。
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var editingField by remember { mutableStateOf<ShareTextField?>(null) }
+    var editDraft by remember { mutableStateOf("") }
+
+    fun canExport(shown: Int, displayed: NotesPreviewFrame?): Boolean =
+        !busy && cropSession == null && viewerSession == null && editingField == null &&
+            isActivePreview(shown, displayed) && canExportShareImage(displayed?.request, currentRequest(shown))
+
+    fun save(shown: Int, displayed: NotesPreviewFrame?) {
+        if (displayed == null || !canExport(shown, displayed)) return
+        val target = displayed.card
+        val name = displayed.request.fileName
         busy = true
         scope.launch {
             val result = try {
@@ -423,8 +454,10 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
         }
     }
 
-    fun share(target: NotesCard, name: String) {
-        if (busy) return
+    fun share(shown: Int, displayed: NotesPreviewFrame?) {
+        if (displayed == null || !canExport(shown, displayed)) return
+        val target = displayed.card
+        val name = displayed.request.fileName
         busy = true
         scope.launch {
             val result = try {
@@ -444,24 +477,23 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
         }
     }
 
-    fun openCrop(shown: NotesPreviewFrame?) {
-        if (cropSession != null || viewerSession != null || shown == null) return
-        val region = shown.card.coverRegion(shown.index) ?: return
-        val bitmap = assets?.cover ?: return
+    fun openCrop(shown: Int, displayed: NotesPreviewFrame): Boolean {
+        if (cropSession != null || viewerSession != null || !isCurrentPreview(shown, displayed)) return false
+        val region = displayed.coverRegion ?: return false
+        val bitmap = displayed.request.assets.cover ?: return false
         focus.clearFocus(force = true)
-        cropSession = CoverCropSession(bitmap, region, frame)
+        cropSession = CoverCropSession(bitmap, region, displayed.request.content.coverFrame)
+        return true
     }
 
-    fun openViewer(shown: Int, preview: NotesPreviewFrame, sample: Boolean, onPage: (Int) -> Unit) {
-        if (shown != tab || cropSession != null || viewerSession != null) return
+    fun openViewer(shown: Int, displayed: NotesPreviewFrame): Boolean {
+        if (cropSession != null || viewerSession != null || !isCurrentPreview(shown, displayed)) return false
         focus.clearFocus(force = true)
-        viewerSession = SharePreviewSession(preview.card, preview.index, preview.image, sample, onPage)
+        viewerSession = SharePreviewSession(displayed.card, displayed.index, displayed.image, displayed.request.sample) {
+            if (shown == 0 && isCurrentPreview(shown, displayed)) page = it
+        }
+        return true
     }
-
-    // 默认简洁模式（只呈现预览、模板条与自定义入口）；需要调配色/显示项/署名时同页展开，实时可见预览变化。
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var editingField by remember { mutableStateOf<ShareTextField?>(null) }
-    var editDraft by remember { mutableStateOf("") }
 
     fun openTextEdit(field: ShareTextField) {
         focus.clearFocus(force = true)
@@ -473,10 +505,12 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     }
 
     fun commitTextEdit(field: ShareTextField) {
-        options = when (field) {
-            ShareTextField.Signature -> options.copy(signature = editDraft.take(NotesCardOptions.MAX_SIGNATURE))
-            ShareTextField.Seal -> options.copy(sealText = editDraft.filterNot(Char::isWhitespace).take(NotesCardOptions.MAX_SEAL))
-        }
+        updateNotesOptions(
+            when (field) {
+                ShareTextField.Signature -> options.copy(signature = editDraft.take(NotesCardOptions.MAX_SIGNATURE))
+                ShareTextField.Seal -> options.copy(sealText = editDraft.filterNot(Char::isWhitespace).take(NotesCardOptions.MAX_SEAL))
+            },
+        )
         editingField = null
     }
 
@@ -554,7 +588,7 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                             (paneHeight - previewVerticalPadding * 2) * 0.62f,
                         ).coerceAtLeast(0.dp)
                         val renderWidthPx = with(LocalDensity.current) { renderWidth.toPx() }
-                        LaunchedEffect(renderWidthPx) { previewWidthPx = renderWidthPx }
+                        SideEffect { previewWidthPx = renderWidthPx }
 
                         val previewPane: @Composable (Modifier) -> Unit = { modifier ->
                             SlideSwap(
@@ -563,32 +597,25 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                                 modifier = modifier.padding(horizontal = previewHorizontalPadding, vertical = previewVerticalPadding),
                                 label = "SharePreview",
                             ) { shown ->
-                                if (shown == 0) {
+                                val rendered = if (shown == 0) preview else playPreview
+                                val sample = if (shown == 0) notesIsSample else playIsSample
+                                val displayed = rendered?.takeIf { it.request.sample == sample }
+                                key(sample) {
                                     NotesPreview(
-                                        preview = preview,
-                                        onPage = { page = it },
-                                        empty = notesIsSample,
-                                        emptyText = R.string.game_book_share_sample_notes_hint,
+                                        preview = displayed,
+                                        interactive = isCurrentPreview(shown, displayed),
+                                        onPage = { result, index ->
+                                            if (shown == 0 && isCurrentPreview(shown, result)) page = index
+                                        },
+                                        emptyText = if (shown == 0) R.string.game_book_share_sample_notes_hint else R.string.game_book_share_sample_play_hint,
                                         framed = frame != null,
                                         collapsingHeader = collapsingHeader,
                                         onExpand = expandPreview,
-                                        onOpenViewer = { openViewer(shown, it, notesIsSample, onPage = { index -> page = index }) },
-                                        onOpenCrop = { if (tab == 0) openCrop(preview) },
-                                        onResetFrame = { updateCoverFrame(null) },
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    NotesPreview(
-                                        preview = playPreview,
-                                        onPage = {},
-                                        empty = playIsSample,
-                                        emptyText = R.string.game_book_share_sample_play_hint,
-                                        framed = frame != null,
-                                        collapsingHeader = collapsingHeader,
-                                        onExpand = expandPreview,
-                                        onOpenViewer = { openViewer(shown, it, playIsSample, onPage = {}) },
-                                        onOpenCrop = { if (tab == 1) openCrop(playPreview) },
-                                        onResetFrame = { updateCoverFrame(null) },
+                                        onOpenViewer = { openViewer(shown, it) },
+                                        onOpenCrop = { openCrop(shown, it) },
+                                        onResetFrame = { result ->
+                                            if (isCurrentPreview(shown, result)) updateCoverFrame(null)
+                                        },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -622,9 +649,10 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                                                     notesThumbs,
                                                     ::templateLabel,
                                                     itemWidth = thumbWidth,
+                                                    sample = notesIsSample,
                                                 ) {
                                                     page = 0
-                                                    options = options.copy(template = it)
+                                                    updateNotesOptions(options.copy(template = it))
                                                     if (it == NotesCardTemplate.Custom && !showAdvanced) showAdvanced = true
                                                 }
                                             } else {
@@ -634,8 +662,9 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                                                     playThumbs,
                                                     ::playTemplateLabel,
                                                     itemWidth = thumbWidth,
+                                                    sample = playIsSample,
                                                 ) {
-                                                    play = play.copy(template = it)
+                                                    updatePlayOptions(play.copy(template = it))
                                                 }
                                             }
                                             Spacer(Modifier.height(12.dp))
@@ -664,31 +693,31 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                                                             options = options,
                                                             defaultSeal = strings.defaultSeal,
                                                             onEditText = ::openTextEdit,
-                                                        ) { options = it }
+                                                        ) { updateNotesOptions(it) }
                                                     } else {
-                                                        PlayOptionCards(play) { play = it }
+                                                        PlayOptionCards(play, ::updatePlayOptions)
                                                         SignCard(
                                                             options = options,
                                                             defaultSeal = playStrings.defaultSeal,
                                                             showWritten = false,
                                                             onEditText = ::openTextEdit,
-                                                        ) { options = it }
+                                                        ) { updateNotesOptions(it) }
                                                     }
                                                 }
                                             }
                                             Spacer(Modifier.height(16.dp))
                                         }
-                                        val card = (if (shown == 0) preview else playPreview)?.card
-                                        val isSample = if (shown == 0) notesIsSample else playIsSample
-                                        val brand = if (shown == 0) strings.brand else playStrings.brand
-                                        val fileName = "${brand}_${content.title}"
+                                        val displayed = if (shown == 0) preview else playPreview
                                         ActionBar(
-                                            enabled = card != null && !isSample && !busy,
+                                            enabled = canExport(shown, displayed),
                                             busy = busy,
-                                            onCopy = if (shown == 0) ({ copyNotesText(context, text) }) else null,
-                                            canCopy = text.isNotBlank(),
-                                            onShare = { if (!isSample) card?.let { share(it, fileName) } },
-                                            onSave = { if (!isSample) card?.let { save(it, fileName) } },
+                                            onCopy = if (shown == 0) ({
+                                                val currentText = notes?.text.orEmpty()
+                                                if (tab == 0 && currentText.isNotBlank()) copyNotesText(context, currentText)
+                                            }) else null,
+                                            canCopy = shown == tab && text.isNotBlank(),
+                                            onShare = { share(shown, displayed) },
+                                            onSave = { save(shown, displayed) },
                                         )
                                     }
                                 }
@@ -839,18 +868,68 @@ private fun notesCardStrings(): NotesCardStrings {
 
 // ---- 预览 ----
 
-/** 预览要用的输入（变了就重新排版、出图）。 */
-private data class PreviewRequest(
-    val assets: NotesCardAssets?,
-    val content: NotesCardContent?,
-    val options: NotesCardOptions,
-    val strings: NotesCardStrings,
-    val page: Int,
-    val widthPx: Float,
-)
+/** 每张预览附带完整的渲染请求，供预览操作与导出复核。 */
+internal sealed interface PreviewRequest {
+    val assets: NotesCardAssets
+    val content: NotesCardContent
+    val strings: NotesCardStrings
+    val shared: NotesCardOptions
+    val locale: Locale
+    val widthPx: Float
+    val sample: Boolean
+    val fileName: String
+
+    data class Notes(
+        override val assets: NotesCardAssets,
+        override val content: NotesCardContent,
+        override val strings: NotesCardStrings,
+        override val shared: NotesCardOptions,
+        override val locale: Locale,
+        val page: Int,
+        override val widthPx: Float,
+        override val sample: Boolean,
+    ) : PreviewRequest {
+        override val fileName get() = "${strings.brand}_${content.title}"
+    }
+
+    data class Play(
+        override val assets: NotesCardAssets,
+        override val content: NotesCardContent,
+        override val strings: NotesCardStrings,
+        override val shared: NotesCardOptions,
+        override val locale: Locale,
+        override val widthPx: Float,
+        val playStrings: PlayCardStrings,
+        val options: PlayCardOptions,
+        val summary: PlaytimeSummary,
+        val month: YearMonth,
+        override val sample: Boolean,
+    ) : PreviewRequest {
+        override val fileName get() = "${playStrings.brand}_${content.title}"
+    }
+}
+
+internal fun canExportShareImage(rendered: PreviewRequest?, current: PreviewRequest?): Boolean =
+    rendered != null && !rendered.sample && rendered == current
+
+private fun PreviewRequest.render(): NotesPreviewFrame {
+    val card = when (this) {
+        is PreviewRequest.Notes -> createNotesCard(assets, content, strings, shared, locale)
+        is PreviewRequest.Play -> createPlayCard(assets, content, strings, playStrings, options, summary, shared, month, locale)
+    }
+    val index = if (this is PreviewRequest.Notes) page.coerceIn(0, card.pageCount - 1) else 0
+    val scale = (widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.9f)
+    return NotesPreviewFrame(this, card, index, card.render(index, scale))
+}
 
 /** 排好的书笺图片与画好的当前这一张。 */
-private class NotesPreviewFrame(val card: NotesCard, val index: Int, bitmap: android.graphics.Bitmap) {
+private class NotesPreviewFrame(
+    val request: PreviewRequest,
+    val card: NotesCard,
+    val index: Int,
+    bitmap: android.graphics.Bitmap,
+) {
+    val coverRegion = card.coverRegion(index)
     val paper = NotesPreviewPaper(
         bitmap.asImageBitmap(),
         Color(bitmap.getPixel(bitmap.width / 2, (bitmap.height - 2).coerceAtLeast(0))),
@@ -861,25 +940,25 @@ private class NotesPreviewFrame(val card: NotesCard, val index: Int, bitmap: and
 private class NotesPreviewPaper(val image: ImageBitmap, val edge: Color)
 
 /**
- * 预览：当前这一张，带一点投影像一张纸；多张时「‹ 张数 · 1 / 3 ›」。点图查看大图，取景按钮打开编辑器。
+ * 预览：当前这一张，带一点投影像一张纸；多张时「‹ 张数 · 1 / 3 ›」。点封面调整取景，点其余区域查看大图。
  * 换模板 / 翻页时新的一张从排在它那一侧滑进来、旧的让出去（[SlideSwap]）；同一套模板里改选项、确认取景，
  * 同一张原地换成新画的。竖屏收起时，点预览图先展开预览。
  */
 @Composable
 private fun NotesPreview(
     preview: NotesPreviewFrame?,
-    onPage: (Int) -> Unit,
-    empty: Boolean,
+    interactive: Boolean,
+    onPage: (NotesPreviewFrame, Int) -> Unit,
     emptyText: Int,
     framed: Boolean,
     collapsingHeader: CollapsingHeaderState?,
     onExpand: () -> Unit,
-    onOpenViewer: (NotesPreviewFrame) -> Unit,
-    onOpenCrop: () -> Unit,
-    onResetFrame: () -> Unit,
+    onOpenViewer: (NotesPreviewFrame) -> Boolean,
+    onOpenCrop: (NotesPreviewFrame) -> Boolean,
+    onResetFrame: (NotesPreviewFrame) -> Unit,
     modifier: Modifier,
 ) {
-    val hasCover = preview?.let { it.card.coverRegion(it.index) != null } == true
+    val empty = preview?.request?.sample == true
     // 每个「模板 + 张」一份最新的图：旧的那份留给让出去的那一张，当前这份随选项原地换。
     val images = remember { mutableStateMapOf<PreviewKey, NotesPreviewPaper>() }
     val key: PreviewKey? = preview?.let { PreviewKey(it.card.templateKey, it.index) }
@@ -895,7 +974,7 @@ private fun NotesPreview(
             contentAlignment = Alignment.Center,
         ) {
             SlideSwap(key, direction = PreviewKey::order) { k ->
-                val paper = if (k != null && k == key) preview.paper else k?.let { images[it] }
+                val paper = if (k != null && k == key) preview?.paper else k?.let { images[it] }
                 if (paper != null) {
                     val bitmap = paper.image
                     // 可折叠时，纸的显示尺寸直接跟随分到的空间。
@@ -904,26 +983,26 @@ private fun NotesPreview(
                     } else Modifier
                     Box(
                         modifier = Modifier
-                            .pressSquish(enabled = k == key)
+                            .pressSquish(enabled = k == key && interactive)
                             .shadow(10.dp, PreviewShape)
                             .background(paper.edge, PreviewShape)
                             .then(sizeMotion)
                             .aspectRatio(bitmap.width / bitmap.height.toFloat(), matchHeightConstraintsFirst = bitmap.height > bitmap.width * 1.2f),
                     ) {
                         val collapsed = collapsingHeader?.isCollapsed == true
-                        val imageAction = if (k == key && preview != null) {
-                            Modifier.clickable(
-                                interactionSource = null,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = if (collapsed) onExpand else ({ onOpenViewer(preview) }),
+                        val imageAction = if (k == key && preview != null && (interactive || collapsed)) {
+                            previewImageAction(
+                                preview = preview,
+                                collapsed = collapsed,
+                                interactive = interactive,
+                                onExpand = onExpand,
+                                onOpenViewer = onOpenViewer,
+                                onOpenCrop = onOpenCrop,
                             )
                         } else Modifier
                         Image(
                             bitmap = bitmap,
-                            contentDescription = stringResource(
-                                if (collapsed) R.string.game_book_share_viewer_expand else R.string.game_book_share_viewer_open,
-                            ).takeIf { k == key },
+                            contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize().then(imageAction),
                         )
@@ -951,31 +1030,58 @@ private fun NotesPreview(
             ) {
                 if (empty) ShareSampleBadge()
                 if (card.pageCount > 1) {
-                    NoRippleTextButton(text = "‹", enabled = index > 0, onClick = { onPage(index - 1) })
+                    val label = stringResource(R.string.game_book_share_previous_image)
+                    NoRippleTextButton(
+                        text = "‹",
+                        modifier = Modifier.semantics {
+                            contentDescription = label
+                            role = Role.Button
+                        },
+                        enabled = interactive && index > 0,
+                        onClick = { onPage(preview, index - 1) },
+                    )
                 }
+                val info = if (empty) {
+                    stringResource(emptyText)
+                } else {
+                    stringResource(R.string.game_book_notes_export_info, card.pageCount, NotesCard.CARD_WIDTH, card.pageHeight(index))
+                }
+                val pageLabel = if (card.pageCount > 1) {
+                    stringResource(R.string.game_book_share_viewer_page, index + 1, card.pageCount)
+                } else null
                 Text(
-                    (if (empty) {
-                        stringResource(emptyText)
-                    } else {
-                        stringResource(R.string.game_book_notes_export_info, card.pageCount, NotesCard.CARD_WIDTH, card.pageHeight(index))
-                    }) + if (card.pageCount > 1) "  ·  ${index + 1} / ${card.pageCount}" else "",
+                    if (pageLabel == null) info else "$info  ·  $pageLabel",
                     style = MaterialTheme.typography.bodyMedium,
                     color = PageTextColor.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,
                     modifier = if (empty) Modifier.weight(1f, fill = false) else Modifier,
                 )
                 if (card.pageCount > 1) {
-                    NoRippleTextButton(text = "›", enabled = index < card.pageCount - 1, onClick = { onPage(index + 1) })
+                    val label = stringResource(R.string.game_book_share_next_image)
+                    NoRippleTextButton(
+                        text = "›",
+                        modifier = Modifier.semantics {
+                            contentDescription = label
+                            role = Role.Button
+                        },
+                        enabled = interactive && index < card.pageCount - 1,
+                        onClick = { onPage(preview, index + 1) },
+                    )
                 }
             }
-            if (hasCover) {
+            if (preview.coverRegion != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     NoRippleTextButton(
                         text = stringResource(R.string.game_book_notes_crop_adjust),
-                        onClick = onOpenCrop,
+                        enabled = interactive,
+                        onClick = { onOpenCrop(preview) },
                     )
                     ExpandVisibility(framed) {
-                        NoRippleTextButton(text = stringResource(R.string.game_book_notes_crop_reset), onClick = onResetFrame)
+                        NoRippleTextButton(
+                            text = stringResource(R.string.game_book_notes_crop_reset),
+                            enabled = interactive,
+                            onClick = { onResetFrame(preview) },
+                        )
                     }
                 }
             }
@@ -989,6 +1095,54 @@ private fun NotesPreview(
             }
         }
     }
+}
+
+@Composable
+private fun previewImageAction(
+    preview: NotesPreviewFrame,
+    collapsed: Boolean,
+    interactive: Boolean,
+    onExpand: () -> Unit,
+    onOpenViewer: (NotesPreviewFrame) -> Boolean,
+    onOpenCrop: (NotesPreviewFrame) -> Boolean,
+): Modifier {
+    val label = stringResource(if (collapsed) R.string.game_book_share_viewer_expand else R.string.game_book_share_viewer_open)
+    val cropLabel = stringResource(R.string.game_book_notes_crop_adjust)
+    val open by rememberUpdatedState {
+        if (collapsed) {
+            onExpand()
+            true
+        } else onOpenViewer(preview)
+    }
+    val crop by rememberUpdatedState { onOpenCrop(preview) }
+    val region = preview.coverRegion.takeIf { interactive && !collapsed }
+    return Modifier
+        .semantics {
+            contentDescription = label
+            role = Role.Button
+            onClick { open() }
+            if (region != null) customActions = listOf(CustomAccessibilityAction(cropLabel) { crop() })
+        }
+        .onKeyEvent { event ->
+            when (event.key) {
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Spacebar -> {
+                    if (event.type == KeyEventType.KeyUp) open()
+                    true
+                }
+                else -> false
+            }
+        }
+        .focusable()
+        .pointerInput(preview, region) {
+            detectTapGestures { position ->
+                val image = preview.image
+                val scale = minOf(size.width / image.width.toFloat(), size.height / image.height.toFloat())
+                if (scale <= 0f) return@detectTapGestures
+                val offset = Offset((size.width - image.width * scale) / 2f, (size.height - image.height * scale) / 2f)
+                val point = (position - offset) / scale
+                if (region?.containsBitmapPoint(point.x, point.y) == true) crop() else open()
+            }
+        }
 }
 
 @Composable
@@ -1034,20 +1188,19 @@ private fun <T : Enum<T>> rememberCardThumbs(
     inputs: List<Any?>,
     render: (T) -> ImageBitmap,
 ): List<State<ImageBitmap?>> {
-    val slots = remember(entries) { List(entries.size) { mutableStateOf<ImageBitmap?>(null) } }
+    val hadImages = remember(entries) { booleanArrayOf(false) }
+    val slots = remember(entries, inputs) { List(entries.size) { mutableStateOf<ImageBitmap?>(null) } }
     // 切走时保留已出图的槽位，再切回来接着画。
     val next = remember(inputs) { IntArray(1) }
     LaunchedEffect(inputs, enabled) {
         if (!enabled || next[0] == entries.size) return@LaunchedEffect
-        if (next[0] == 0 && slots.any { it.value != null }) delay(THUMB_DEBOUNCE)
+        if (next[0] == 0 && hadImages[0]) delay(THUMB_DEBOUNCE)
         withFrameNanos { }
         while (next[0] < entries.size) {
             val index = next[0]
             val image = withContext(Dispatchers.Default) { render(entries[index]) }
-            if (index == 0) {
-                for (i in 1 until slots.size) slots[i].value = null
-            }
             slots[index].value = image
+            hadImages[0] = true
             next[0]++
         }
     }
@@ -1062,13 +1215,14 @@ private fun <T : Enum<T>> TemplateStrip(
     thumbs: List<State<ImageBitmap?>>,
     labelOf: (T) -> Int,
     itemWidth: Dp = 86.dp,
+    sample: Boolean?,
     onPick: (T) -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val state = rememberLazyListState()
     LazyRow(
         state = state,
-        modifier = Modifier.fillMaxWidth().staggeredEntrance(1),
+        modifier = Modifier.fillMaxWidth().staggeredEntrance(1).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
     ) {
@@ -1078,7 +1232,13 @@ private fun <T : Enum<T>> TemplateStrip(
                 Modifier
                     .width(itemWidth)
                     .pressSquish(enabled = !isSelected)
-                    .clickable(interactionSource = null, indication = null, role = Role.RadioButton) { if (!isSelected) onPick(template) },
+                    .selectable(
+                        selected = isSelected,
+                        interactionSource = null,
+                        indication = null,
+                        role = Role.RadioButton,
+                        onClick = { if (!isSelected) onPick(template) },
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
@@ -1088,11 +1248,13 @@ private fun <T : Enum<T>> TemplateStrip(
                         .clip(ThumbShape)
                         .border(if (isSelected) 2.5.dp else 0.dp, if (isSelected) primary else Color.Transparent, ThumbShape),
                 ) {
-                    BlurCrossfade(thumbs[template.ordinal].value) { bitmap ->
-                        if (bitmap != null) {
-                            Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        } else {
-                            Box(Modifier.fillMaxSize().breathing())
+                    key(sample) {
+                        BlurCrossfade(thumbs[template.ordinal].value) { bitmap ->
+                            if (bitmap != null) {
+                                Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Box(Modifier.fillMaxSize().breathing())
+                            }
                         }
                     }
                 }
@@ -1475,7 +1637,6 @@ private fun ActionBar(
     }
 }
 
-private const val PREFS_SAVE_DELAY = 400L
 private const val THUMB_DEBOUNCE = 420L
 private const val THUMB_SCALE = 0.2f
 private const val THUMB_ASPECT = 0.62f

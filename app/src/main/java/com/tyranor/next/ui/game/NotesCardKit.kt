@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -14,6 +15,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
 import android.net.Uri
 import android.os.Build
 import android.text.Layout
@@ -43,7 +45,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /** 书笺图片上要印的这本书与书笺正文。[writtenAt] 为书笺最后编辑时间（0 = 用导出时刻）。 */
-internal class NotesCardContent(
+internal data class NotesCardContent(
     val title: String,
     val original: String?,
     val engine: String,
@@ -114,7 +116,38 @@ internal class CardCoverRegion(
     val width: Float,
     val height: Float,
     val shape: CardCoverShape,
-)
+    private val left: Float,
+    private val top: Float,
+    private val bitmapToCover: Matrix,
+) {
+    fun containsBitmapPoint(x: Float, y: Float): Boolean {
+        val point = floatArrayOf(x, y)
+        bitmapToCover.mapPoints(point)
+        return containsCoverPoint(point[0] - left, point[1] - top, width, height, shape)
+    }
+}
+
+/** 封面区域的局部坐标命中，圆形与圆角的透明部分不算封面。 */
+internal fun containsCoverPoint(x: Float, y: Float, width: Float, height: Float, shape: CardCoverShape): Boolean {
+    if (x !in 0f..width || y !in 0f..height) return false
+    return when (shape) {
+        CardCoverShape.Rectangle -> true
+        CardCoverShape.Circle -> {
+            val dx = x * 2f / width - 1f
+            val dy = y * 2f / height - 1f
+            dx * dx + dy * dy <= 1f
+        }
+        is CardCoverShape.Rounded -> {
+            val edgeY = minOf(y, height - y)
+            val edgeX = minOf(x, width - x)
+            val corner = if (y < height / 2f) shape.topRadius else shape.bottomRadius
+            val radius = minOf(corner, width / 2f, height / 2f)
+            val dx = (radius - edgeX).coerceAtLeast(0f)
+            val dy = (radius - edgeY).coerceAtLeast(0f)
+            dx * dx + dy * dy <= radius * radius
+        }
+    }
+}
 
 /** 一张（或几张）排好的书笺图片：构造时排版、量好每一张的高度，再按需画出某一张。 */
 internal abstract class NotesCard(
@@ -385,7 +418,13 @@ internal abstract class NotesCard(
         if (isCover && record) {
             val previous = coverRegions[drawingPage]
             if (previous == null || previous.width * previous.height <= dst.width() * dst.height()) {
-                coverRegions[drawingPage] = CardCoverRegion(dst.width(), dst.height(), shape)
+                // 始终在 renderPage 创建的软件 Canvas 上绘制；矩阵包含渲染缩放和模板内的旋转。
+                @Suppress("DEPRECATION")
+                val transform = canvas.matrix
+                val inverse = Matrix()
+                if (transform.invert(inverse)) {
+                    coverRegions[drawingPage] = CardCoverRegion(dst.width(), dst.height(), shape, dst.left, dst.top, inverse)
+                }
             }
         }
     }
@@ -737,8 +776,8 @@ internal fun staticLayout(
         .setAlignment(if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
         .setLineSpacing(extra, 1f)
         .setIncludePad(false)
-        .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+        .setBreakStrategy(LineBreaker.BREAK_STRATEGY_HIGH_QUALITY)
     if (maxLines != Int.MAX_VALUE) builder.setMaxLines(maxLines).setEllipsize(TextUtils.TruncateAt.END)
-    if (justify && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+    if (justify && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) builder.setJustificationMode(LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
     return builder.build()
 }

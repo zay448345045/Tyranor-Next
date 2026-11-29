@@ -2,11 +2,13 @@ package com.tyranor.next.core.game.notes
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
@@ -18,11 +20,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 一本书的「手记」：玩家自己写的心得 [text]（[updatedAt] 为最后编辑时间，0 = 从没写过），
+ * 一本书的「书笺」：玩家自己写的心得 [text]（[updatedAt] 为最后编辑时间，0 = 从没写过），
  * 以及在攻略里标记为「已达成」的结局（攻略 id → 结局 key）。
  */
 data class GameNotes(
@@ -34,30 +39,31 @@ data class GameNotes(
 }
 
 /**
- * 手记只存在本机：`filesDir/game_notes/<游戏 URI 摘要>.json`，按游戏 URI 区分。删除游戏时**不**清理——
- * 手记是玩家自己写的东西，同一目录重新加回游戏库时还能找回来。写入经内部单线程队列串行落盘
+ * 书笺只存在本机：`filesDir/game_notes/<游戏 URI 摘要>.json`，按游戏 URI 区分。
+ * 同一目录重新加回游戏库时还能找回已有的书笺。写入在 IO 线程串行落盘
  * （先写临时文件再替换），界面上的修改立即反映在 [observe] 的流里，不等落盘。
  */
 object GameNotesStore {
     private const val TAG = "GameNotes"
     private const val DIR = "game_notes"
-    /** 手记长度上限（字符）：足够写长篇心得，又不会把一本书的文件撑到不合理的大小。 */
+    /** 书笺正文长度上限（字符）。 */
     const val MAX_TEXT_CHARS = 20_000
 
-    private val states = ConcurrentHashMap<String, MutableStateFlow<GameNotes?>>()
+    private val states = ConcurrentHashMap<String, GameNotesState>()
     private val writeLock = Mutex()
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private fun stateOf(uri: String) = states.getOrPut(uri) { MutableStateFlow(null) }
+    private fun stateOf(uri: String) = states.getOrPut(uri, ::GameNotesState)
 
-    /** 这本书的手记：第一次订阅时在 IO 线程读盘，之后跟随修改即时更新。 */
+    /** 这本书的书笺：第一次订阅时在 IO 线程读盘，之后跟随修改即时更新。 */
     fun observe(context: Context, gameUri: String): Flow<GameNotes> = flow {
         val state = stateOf(gameUri)
-        if (state.value == null) {
-            val loaded = withContext(Dispatchers.IO) { read(context.applicationContext, gameUri) }
-            state.compareAndSet(null, loaded)
+        if (state.notes.value == null) {
+            withContext(Dispatchers.IO) {
+                writeLock.withLock { initialize(context.applicationContext, gameUri, state) }
+            }
         }
-        emitAll(state.filterNotNull())
+        emitAll(state.notes.filterNotNull())
     }
 
     /** 改写心得正文（超长部分截掉）；与上次相同时什么都不做。 */
@@ -82,20 +88,17 @@ object GameNotesStore {
     private fun update(context: Context, gameUri: String, transform: (GameNotes) -> GameNotes?) {
         val app = context.applicationContext
         val state = stateOf(gameUri)
-        val current = state.value
-        if (current != null) {
-            state.value = transform(current) ?: return
-            writer.launch { writeLock.withLock { state.value?.let { write(app, gameUri, it) } } }
-            return
-        }
+        if (!state.update(transform)) return
         writer.launch {
             writeLock.withLock {
-                val base = state.value ?: read(app, gameUri).also { state.compareAndSet(null, it) }
-                val next = transform(state.value ?: base) ?: return@withLock
-                state.value = next
-                write(app, gameUri, next)
+                initialize(app, gameUri, state)
+                state.notes.value?.let { write(app, gameUri, it) }
             }
         }
+    }
+
+    private fun initialize(context: Context, gameUri: String, state: GameNotesState) {
+        if (state.notes.value == null) state.initialize(read(context, gameUri))
     }
 
     private fun file(context: Context, gameUri: String): File =
@@ -106,6 +109,7 @@ object GameNotesStore {
         if (!file.isFile) return GameNotes()
         GameNotesCodec.decode(JSONObject(file.readText(StandardCharsets.UTF_8)), gameUri) ?: GameNotes()
     }.getOrElse {
+        if (it is CancellationException || it !is Exception) throw it
         Log.w(TAG, "read failed", it)
         GameNotes()
     }
@@ -120,17 +124,46 @@ object GameNotesStore {
                 return
             }
             val tmp = File(dir, "${file.name}.tmp")
-            tmp.writeText(GameNotesCodec.encode(notes, gameUri).toString(), StandardCharsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                if (!tmp.renameTo(file)) tmp.delete()
+            try {
+                tmp.writeText(GameNotesCodec.encode(notes, gameUri).toString(), StandardCharsets.UTF_8)
+                Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally {
+                tmp.delete()
             }
-        }.onFailure { Log.w(TAG, "write failed", it) }
+        }.onFailure {
+            if (it is CancellationException || it !is Exception) throw it
+            Log.w(TAG, "write failed", it)
+        }
     }
 
     private fun digest(value: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(StandardCharsets.UTF_8))
         return bytes.take(16).joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** 冷启动时先按提交顺序合并待处理的编辑，再发布第一份状态。 */
+internal class GameNotesState {
+    private val state = MutableStateFlow<GameNotes?>(null)
+    val notes: StateFlow<GameNotes?> = state
+    private val pending = mutableListOf<(GameNotes) -> GameNotes?>()
+
+    @Synchronized
+    fun update(transform: (GameNotes) -> GameNotes?): Boolean {
+        val current = state.value
+        if (current == null) {
+            pending.add(transform)
+            return pending.size == 1
+        }
+        state.value = transform(current) ?: return false
+        return true
+    }
+
+    @Synchronized
+    fun initialize(loaded: GameNotes) {
+        if (state.value != null) return
+        state.value = pending.fold(loaded) { current, transform -> transform(current) ?: current }
+        pending.clear()
     }
 }
 
@@ -145,7 +178,7 @@ internal fun toggledEndings(
     return if (next.isEmpty()) current - walkthroughId else current + (walkthroughId to next)
 }
 
-/** 手记文件的编解码（纯函数，JVM 可测）。文件里记着游戏 URI，摘要撞车时不会读到别人的手记。 */
+/** 书笺文件的编解码（纯函数，JVM 可测）。解码时核对文件里的游戏 URI。 */
 internal object GameNotesCodec {
     private const val VERSION = 1
 

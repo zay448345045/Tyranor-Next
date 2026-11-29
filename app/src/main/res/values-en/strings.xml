@@ -1333,6 +1333,13 @@
     <string name="game_book_notes_crop_reset">Reset</string>
     <string name="game_book_notes_crop_cancel">Cancel</string>
     <string name="game_book_notes_crop_done">Done</string>
+    <string name="game_book_notes_crop_area">Cover crop area</string>
+    <string name="game_book_notes_crop_zoom_in">Zoom cover in</string>
+    <string name="game_book_notes_crop_zoom_out">Zoom cover out</string>
+    <string name="game_book_notes_crop_move_left">Move cover left</string>
+    <string name="game_book_notes_crop_move_right">Move cover right</string>
+    <string name="game_book_notes_crop_move_up">Move cover up</string>
+    <string name="game_book_notes_crop_move_down">Move cover down</string>
 
     <string name="game_book_notes_export_truncated">Too long: the images hold the first %1$d of %2$d chars.</string>
     <string name="game_book_notes_template_ivory">Ivory</string>
@@ -1826,6 +1833,8 @@
     <string name="game_book_share_viewer_expand">Expand preview</string>
     <string name="game_book_share_viewer_close">Close image viewer</string>
     <string name="game_book_share_viewer_page">%1$d / %2$d</string>
+    <string name="game_book_share_previous_image">Previous image</string>
+    <string name="game_book_share_next_image">Next image</string>
     <string name="game_book_share_sample_notes_body">By the time I finished this chapter, faint daylight was already coming through the window, leaving the quiet echo of the familiar daily BGM behind. I loved how small details tucked into ordinary conversations clicked neatly into place in hindsight. None of the characters\' choices were loud or dramatic, yet they stayed with me long after. Whenever I find a quiet evening, I\'d like to go back and explore the remaining routes and endings.</string>
     <string name="game_book_share_sample_notes_hint">Nothing written yet — showing a sample</string>
     <string name="game_book_share_sample_play_hint">No play records yet — showing a sample</string>

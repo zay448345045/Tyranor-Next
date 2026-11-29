@@ -7,7 +7,7 @@
     <files-path
         name="update_apks_internal"
         path="updates/" />
-    <!-- 书笺分享图：写到 cacheDir/notes_share 后交给系统分享面板，每次分享前清掉上一次的 -->
+    <!-- 书笺分享图：按批次写到 cacheDir/notes_share，交给系统分享面板 -->
     <cache-path
         name="notes_share"
         path="notes_share/" />

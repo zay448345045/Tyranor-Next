@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -156,14 +159,17 @@ internal fun ShelfBookReaderDetailPage(reader: ShelfBookReader, detail: ReaderDe
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
         text = {
-            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            if (detail is ReaderDetail.Screens && work != null) {
+                val images = work.value.screenshots
+                // 刷新后数量变化时，结束旧索引的切换动画。
+                key(images.size) {
+                    ScreensPage(images, detail.start) { WorkDetailFooter(reader, work) }
+                }
+            } else Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 when (detail) {
                     ReaderDetail.Ratings -> guide?.let { RatingsPage(it) }
                     ReaderDetail.Staff -> guide?.let { StaffPage(it) }
-                    is ReaderDetail.Screens -> guide?.let {
-                        // 刷新后数量变化时，结束旧索引的切换动画。
-                        key(it.screenshots.size) { ScreensPage(it.screenshots, detail.start) }
-                    }
+                    is ReaderDetail.Screens -> Unit
                     is ReaderDetail.Character -> CharacterPage(reader, detail)
                     is ReaderDetail.Work -> WorkPeekPage(reader, detail)
                     ReaderDetail.LocalPicker -> LocalGuidePickerPage(reader)
@@ -177,7 +183,7 @@ internal fun ShelfBookReaderDetailPage(reader: ShelfBookReader, detail: ReaderDe
         },
         confirmButton = {},
         showButtonRow = false,
-        textScrollEnabled = true,
+        textScrollEnabled = detail !is ReaderDetail.Screens,
     )
 }
 
@@ -212,7 +218,7 @@ private fun LocalGuidePickerPage(reader: ShelfBookReader) {
             list.forEach { candidate ->
                 val importable = !candidate.tooLarge && !candidate.empty
                 val folder = candidate.relativePath.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }
-                val size = ByteFormats.formatBinarySize(candidate.size)
+                val size = candidate.size.takeIf { it >= 0L }?.let(ByteFormats::formatBinarySize)
                 val subtitle = when {
                     candidate.tooLarge -> stringResource(R.string.game_book_local_too_large, limit)
                     candidate.empty -> stringResource(R.string.game_book_local_empty_file)
@@ -529,8 +535,11 @@ private fun creditRoleLabel(credit: GuideCredit): String = when (credit.roleKey)
 
 /** 截图大图可进入全屏查看。翻张仍走上 / 下一张按钮和缩略图。 */
 @Composable
-private fun ScreensPage(images: List<GuideImage>, start: Int) {
-    if (images.isEmpty()) return
+private fun ScreensPage(images: List<GuideImage>, start: Int, footer: @Composable () -> Unit) {
+    if (images.isEmpty()) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) { footer() }
+        return
+    }
     var index by rememberSaveable { mutableIntStateOf(start.coerceIn(0, images.lastIndex)) }
     val current = index.coerceIn(0, images.lastIndex)
     val viewer = LocalShelfScreenshotViewer.current
@@ -542,64 +551,84 @@ private fun ScreensPage(images: List<GuideImage>, start: Int) {
         MotionHaptics.perform(MotionHaptics.Kind.Tick)
         index = next
     }
-    BlurCrossfade(current, Modifier.fillMaxWidth()) { i ->
-        val image = images[i]
-        val aspect = screenAspect(image)
-        val bitmap = rememberGuideImage(image.url, aspect, CoverDecodeTier.FLOW_LARGE)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(aspect)
-                .then(
-                    if (i == current && viewer != null && leaf != null) {
-                        Modifier.pressSquish()
-                            .clickable(interactionSource = null, indication = null, role = Role.Button) {
-                                viewer.open(leaf, ShelfScreenshotSession(images, i, bitmap.value) { index = it })
-                            }
-                            .semantics { contentDescription = viewDescription }
-                    } else Modifier,
-                ),
-        ) {
-            ReaderPicture(bitmap = bitmap, modifier = Modifier.matchParentSize())
-        }
-    }
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        ReaderLink(
-            stringResource(R.string.game_book_screens_prev),
-            onClick = { go(current - 1) },
-            enabled = current > 0,
-            chevron = false,
-            backChevron = true,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            String.format(Locale.ROOT, "%d / %d", current + 1, images.size),
-            style = ReaderStrong,
-            color = SecondaryTextColor,
-        )
-        Spacer(Modifier.weight(1f))
-        ReaderLink(stringResource(R.string.game_book_screens_next), onClick = { go(current + 1) }, enabled = current < images.lastIndex)
-    }
-    images.chunked(SCREEN_THUMBS_PER_ROW).forEachIndexed { row, chunk ->
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            chunk.forEachIndexed { col, image ->
-                val i = row * SCREEN_THUMBS_PER_ROW + col
-                val selected = i == current
-                val shape = remember { RoundedCornerShape(4.dp) }
+    val rows = remember(images) { images.chunked(SCREEN_THUMBS_PER_ROW) }
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(bottom = 12.dp),
+    ) {
+        item {
+            BlurCrossfade(current, Modifier.fillMaxWidth()) { i ->
+                val image = images[i]
+                val aspect = screenAspect(image)
+                val bitmap = rememberGuideImage(image.url, aspect, CoverDecodeTier.FLOW_LARGE)
                 Box(
-                    Modifier
-                        .weight(1f)
-                        .aspectRatio(16f / 9f)
-                        .pressSquish(enabled = !selected)
-                        .clickable(interactionSource = null, indication = null, role = Role.Tab) { go(i) }
-                        .then(if (selected) Modifier.border(1.5.dp, CurrentBookPaperPalette.dangerInk.copy(alpha = 0.85f), shape) else Modifier)
-                        .padding(if (selected) 2.dp else 0.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(aspect)
+                        .then(
+                            if (i == current && viewer != null && leaf != null) {
+                                Modifier.pressSquish()
+                                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                        viewer.open(leaf, ShelfScreenshotSession(images, i, bitmap.value) { index = it })
+                                    }
+                                    .semantics { contentDescription = viewDescription }
+                            } else Modifier,
+                        ),
                 ) {
-                    ReaderPicture(url = image.url, aspect = 16f / 9f, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                    ReaderPicture(bitmap = bitmap, modifier = Modifier.matchParentSize())
                 }
             }
-            repeat(SCREEN_THUMBS_PER_ROW - chunk.size) { Spacer(Modifier.weight(1f)) }
         }
+        item {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ReaderLink(
+                    stringResource(R.string.game_book_screens_prev),
+                    onClick = { go(current - 1) },
+                    enabled = current > 0,
+                    chevron = false,
+                    backChevron = true,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    stringResource(R.string.game_book_share_viewer_page, current + 1, images.size),
+                    style = ReaderStrong,
+                    color = SecondaryTextColor,
+                )
+                Spacer(Modifier.weight(1f))
+                ReaderLink(stringResource(R.string.game_book_screens_next), onClick = { go(current + 1) }, enabled = current < images.lastIndex)
+            }
+        }
+        items(rows.size) { row ->
+            val chunk = rows[row]
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                chunk.forEachIndexed { col, image ->
+                    val i = row * SCREEN_THUMBS_PER_ROW + col
+                    val selected = i == current
+                    val imageNumber = stringResource(R.string.game_book_share_viewer_page, i + 1, images.size)
+                    val shape = remember { RoundedCornerShape(4.dp) }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .aspectRatio(16f / 9f)
+                            .pressSquish(enabled = !selected)
+                            .selectable(
+                                selected = selected,
+                                interactionSource = null,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { go(i) },
+                            )
+                            .semantics { contentDescription = imageNumber }
+                            .then(if (selected) Modifier.border(1.5.dp, CurrentBookPaperPalette.dangerInk.copy(alpha = 0.85f), shape) else Modifier)
+                            .padding(if (selected) 2.dp else 0.dp),
+                    ) {
+                        ReaderPicture(url = image.url, aspect = 16f / 9f, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                    }
+                }
+                repeat(SCREEN_THUMBS_PER_ROW - chunk.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        item { footer() }
     }
 }
 

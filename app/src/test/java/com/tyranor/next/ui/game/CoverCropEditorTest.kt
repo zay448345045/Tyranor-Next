@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Size
 import com.tyranor.next.core.game.notes.CoverFrame
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,6 +80,34 @@ class CoverCropEditorTest {
         assertEquals(1f, reset.zoom, 0f)
         assertEquals(start.cx, reset.cx, 0.001f)
         assertEquals(start.cy, reset.cy, 0.001f)
+    }
+
+    @Test
+    fun accessibleStepsZoomAroundTheCenterAndPanWithinTheCropLimits() {
+        val geometry = CoverCropGeometry(1000, 1000, 1f)
+        val start = geometry.defaultFrame
+        assertEquals(start, geometry.adjust(start, Offset(0.12f, 0f), zoomBy = 1f))
+
+        val zoomed = geometry.adjust(start, Offset.Zero, zoomBy = 2f)
+        assertEquals(CoverFrame(2f, 0.5f, 0.5f), zoomed)
+
+        val moved = geometry.adjust(zoomed, Offset(-0.12f, 0.12f), zoomBy = 1f)
+        assertEquals(0.56f, moved.cx, 0.001f)
+        assertEquals(0.44f, moved.cy, 0.001f)
+        assertEquals(start, geometry.adjust(moved, Offset.Zero, zoomBy = 0.1f))
+    }
+
+    @Test
+    fun onlyVisibleCoverPixelsHitTheCropAction() {
+        assertFalse(containsCoverPoint(-1f, 2f, 80f, 60f, CardCoverShape.Rectangle))
+        assertTrue(containsCoverPoint(0f, 0f, 80f, 60f, CardCoverShape.Rectangle))
+        assertFalse(containsCoverPoint(2f, 2f, 60f, 60f, CardCoverShape.Circle))
+        assertTrue(containsCoverPoint(30f, 4f, 60f, 60f, CardCoverShape.Circle))
+
+        val rounded = CardCoverShape.Rounded(topRadius = 12f, bottomRadius = 0f)
+        assertFalse(containsCoverPoint(2f, 2f, 80f, 60f, rounded))
+        assertTrue(containsCoverPoint(12f, 2f, 80f, 60f, rounded))
+        assertTrue(containsCoverPoint(2f, 58f, 80f, 60f, rounded))
     }
 
     private fun Rect.edges() = floatArrayOf(left, top, right, bottom)

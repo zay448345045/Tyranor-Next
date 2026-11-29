@@ -2459,8 +2459,8 @@ private fun LaunchFileDialog(
 
     LaunchedEffect(game.uri) {
         val options = withContext(Dispatchers.IO) { EngineLauncher.launchFileOptions(context, game) }
-        files = options.names
-        selected = options.current?.takeIf { options.names.contains(it) }
+        files = options.names.distinct()
+        selected = options.current?.takeIf { it in files }
         loading = false
     }
 

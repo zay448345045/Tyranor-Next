@@ -1333,6 +1333,13 @@
     <string name="game_book_notes_crop_reset">重置</string>
     <string name="game_book_notes_crop_cancel">取消</string>
     <string name="game_book_notes_crop_done">完成</string>
+    <string name="game_book_notes_crop_area">封面取景区域</string>
+    <string name="game_book_notes_crop_zoom_in">放大封面</string>
+    <string name="game_book_notes_crop_zoom_out">缩小封面</string>
+    <string name="game_book_notes_crop_move_left">向左移动封面</string>
+    <string name="game_book_notes_crop_move_right">向右移动封面</string>
+    <string name="game_book_notes_crop_move_up">向上移动封面</string>
+    <string name="game_book_notes_crop_move_down">向下移动封面</string>
 
     <string name="game_book_notes_export_truncated">书笺太长，图片只收前 %1$d 字（全文 %2$d 字）。</string>
     <string name="game_book_notes_template_ivory">素笺</string>
@@ -1826,6 +1833,8 @@
     <string name="game_book_share_viewer_expand">展开预览</string>
     <string name="game_book_share_viewer_close">关闭大图</string>
     <string name="game_book_share_viewer_page">%1$d / %2$d</string>
+    <string name="game_book_share_previous_image">上一张</string>
+    <string name="game_book_share_next_image">下一张</string>
     <string name="game_book_share_sample_notes_body">推完这一章时窗外已经亮起微光，熟悉的日常配乐渐渐淡出，只剩下静悄悄的余韵。很喜欢故事在平淡对话里埋下的细节，回头再看每一处伏笔都刚好严丝合缝。几位角色各自的抉择并不轰烈，却让人记了很久。等有空的时候，再把错过的支线和结局慢慢补齐吧。</string>
     <string name="game_book_share_sample_notes_hint">还没有写过书笺，下面是样张</string>
     <string name="game_book_share_sample_play_hint">还没有游玩记录，下面是样张</string>

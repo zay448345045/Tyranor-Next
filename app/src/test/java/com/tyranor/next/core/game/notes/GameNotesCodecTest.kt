@@ -1,6 +1,7 @@
 package com.tyranor.next.core.game.notes
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,5 +34,20 @@ class GameNotesCodecTest {
         assertEquals(setOf("e1", "e2"), twice["4"])
         val back = toggledEndings(toggledEndings(twice, "4", "e1"), "4", "e2")
         assertTrue(back.isEmpty())
+    }
+
+    @Test
+    fun coldEditsAreAppliedInOrderBeforePublishingLoadedNotes() {
+        val state = GameNotesState()
+        assertTrue(state.update { it.copy(text = "first") })
+        assertFalse(state.update { it.copy(reachedEndings = toggledEndings(it.reachedEndings, "4", "new")) })
+        assertFalse(state.update { it.copy(text = "latest") })
+        assertNull(state.notes.value)
+
+        state.initialize(GameNotes(text = "disk", reachedEndings = mapOf("4" to setOf("existing"))))
+        assertEquals(GameNotes(text = "latest", reachedEndings = mapOf("4" to setOf("existing", "new"))), state.notes.value)
+
+        assertTrue(state.update { it.copy(text = "warm edit") })
+        assertEquals("warm edit", state.notes.value?.text)
     }
 }

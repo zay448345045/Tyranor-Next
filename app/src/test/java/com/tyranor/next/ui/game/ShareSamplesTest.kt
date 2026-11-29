@@ -1,5 +1,6 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.core.game.notes.CoverFrame
 import com.tyranor.next.core.game.notes.NotesCardAccent
 import com.tyranor.next.core.game.notes.NotesCardOptions
 import com.tyranor.next.core.game.notes.NotesCardTemplate
@@ -12,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 /** 分享页样张数据生成测试：非空、日期全在过去、各模板依赖字段齐全。 */
 class ShareSamplesTest {
@@ -99,6 +101,42 @@ class ShareSamplesTest {
         assertEquals(original.playtimeMillis, sampled.playtimeMillis)
         assertEquals(original.lastOpenedAt, sampled.lastOpenedAt)
         assertEquals(original.coverUri, sampled.coverUri)
+    }
+
+    @Test
+    fun exportRequiresTheCurrentRealPreviewRequest() {
+        val content = NotesCardContent(
+            title = "Title", original = null, engine = "Kirikiri", text = "Original note",
+            writtenAt = 1L, reached = 0, playtimeMillis = 0L, lastOpenedAt = 0L, coverUri = null,
+        )
+        val rendered = PreviewRequest.Notes(
+            assets = NotesCardAssets.Empty,
+            content = content,
+            strings = NotesCardStrings(
+                brand = "Notes", continued = "", written = "", statPlaytime = "", statLastOpened = "",
+                statReached = "", statCount = "", creator = "", sharedFrom = "", appName = "",
+                truncated = "", defaultSeal = "", gridSpec = "", menu = emptyList(), admit = "", memo = "", byline = "",
+            ),
+            shared = NotesCardOptions(),
+            locale = Locale.ENGLISH,
+            page = 0,
+            widthPx = 360f,
+            sample = false,
+        )
+        val sample = rendered.copy(content = sampleNotesContent(content, "Sample"), sample = true)
+
+        assertTrue(canExportShareImage(rendered, rendered.copy()))
+        assertFalse(canExportShareImage(null, rendered))
+        assertFalse(canExportShareImage(rendered, null))
+        assertFalse(canExportShareImage(sample, sample.copy()))
+        assertFalse(canExportShareImage(sample, rendered))
+        assertFalse(canExportShareImage(rendered, sample))
+        assertFalse(canExportShareImage(rendered, rendered.copy(content = content.copy(text = "Updated note"))))
+        assertFalse(canExportShareImage(rendered, rendered.copy(content = content.copy(coverFrame = CoverFrame(2f, 0.5f, 0.5f)))))
+        assertFalse(canExportShareImage(rendered, rendered.copy(shared = rendered.shared.copy(template = NotesCardTemplate.Ticket))))
+        assertFalse(canExportShareImage(rendered, rendered.copy(page = 1)))
+        assertFalse(canExportShareImage(rendered, rendered.copy(locale = Locale.JAPANESE)))
+        assertFalse(canExportShareImage(rendered, rendered.copy(widthPx = 640f)))
     }
 
     @Test

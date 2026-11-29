@@ -3,6 +3,7 @@ package com.tyranor.next.ui.game
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,8 +33,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -100,6 +109,12 @@ internal class CoverCropGeometry(val imageWidth: Int, val imageHeight: Int, priv
         )
     }
 
+    fun adjust(frame: CoverFrame, panFraction: Offset, zoomBy: Float): CoverFrame {
+        // 无障碍操作按取景框的比例移动，与屏幕尺寸无关。
+        val unitAperture = Rect(0f, 0f, 1f, 1f)
+        return clamp(transform(frame, unitAperture, unitAperture.center, panFraction, zoomBy))
+    }
+
     fun doubleTap(frame: CoverFrame, aperture: Rect, tap: Offset): CoverFrame {
         val zoom = if (frame.zoom < 1.5f) 2f else 1f
         return clamp(transform(frame, aperture, tap, Offset.Zero, zoom / frame.zoom))
@@ -137,6 +152,7 @@ internal fun CoverCropEditor(
     val crop = remember(session, scope) { CoverCropInteraction(geometry, session.initialFrame, scope) }
     val image = remember(session) { session.bitmap.asImageBitmap() }
     val title = stringResource(R.string.game_book_notes_crop_adjust)
+    val cropDescription = stringResource(R.string.game_book_notes_crop_area)
     ImageViewerSystemBars()
     BackHandler { if (active) onCancel() }
 
@@ -164,6 +180,7 @@ internal fun CoverCropEditor(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .clipToBounds()
+                .then(if (active) cropAccessibility(crop, cropDescription) else Modifier)
                 .pointerInput(crop, active) {
                     if (!active) return@pointerInput
                     detectTapGestures(onDoubleTap = { tap ->
@@ -230,6 +247,43 @@ internal fun CoverCropEditor(
     }
 }
 
+@Composable
+private fun cropAccessibility(crop: CoverCropInteraction, label: String): Modifier {
+    val zoomIn = stringResource(R.string.game_book_notes_crop_zoom_in)
+    val zoomOut = stringResource(R.string.game_book_notes_crop_zoom_out)
+    val left = stringResource(R.string.game_book_notes_crop_move_left)
+    val right = stringResource(R.string.game_book_notes_crop_move_right)
+    val up = stringResource(R.string.game_book_notes_crop_move_up)
+    val down = stringResource(R.string.game_book_notes_crop_move_down)
+    val step = 0.12f
+    val zoomStep = 1.25f
+    return Modifier
+        .semantics {
+            contentDescription = label
+            customActions = listOf(
+                CustomAccessibilityAction(zoomIn) { crop.adjust(zoomBy = zoomStep) },
+                CustomAccessibilityAction(zoomOut) { crop.adjust(zoomBy = 1f / zoomStep) },
+                CustomAccessibilityAction(left) { crop.adjust(panFraction = Offset(-step, 0f)) },
+                CustomAccessibilityAction(right) { crop.adjust(panFraction = Offset(step, 0f)) },
+                CustomAccessibilityAction(up) { crop.adjust(panFraction = Offset(0f, -step)) },
+                CustomAccessibilityAction(down) { crop.adjust(panFraction = Offset(0f, step)) },
+            )
+        }
+        .onKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+            when (event.key) {
+                Key.DirectionLeft -> crop.adjust(panFraction = Offset(-step, 0f))
+                Key.DirectionRight -> crop.adjust(panFraction = Offset(step, 0f))
+                Key.DirectionUp -> crop.adjust(panFraction = Offset(0f, -step))
+                Key.DirectionDown -> crop.adjust(panFraction = Offset(0f, step))
+                Key.Plus, Key.Equals, Key.NumPadAdd -> crop.adjust(zoomBy = zoomStep)
+                Key.Minus, Key.NumPadSubtract -> crop.adjust(zoomBy = 1f / zoomStep)
+                else -> false
+            }
+        }
+        .focusable()
+}
+
 private fun CardCoverRegion.outline(rect: Rect): Path = Path().apply {
     when (val type = shape) {
         CardCoverShape.Rectangle -> addRect(rect)
@@ -288,6 +342,15 @@ private class CoverCropInteraction(
     fun doubleTap(aperture: Rect, tap: Offset) {
         result = geometry.doubleTap(displayed, aperture, tap)
         settle()
+    }
+
+    fun adjust(panFraction: Offset = Offset.Zero, zoomBy: Float = 1f): Boolean {
+        val current = result?.let(geometry::clamp) ?: geometry.defaultFrame
+        val next = geometry.adjust(current, panFraction, zoomBy)
+        if (next == current) return false
+        result = next
+        settle()
+        return true
     }
 
     fun reset() {

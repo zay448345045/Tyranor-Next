@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -190,11 +191,13 @@ internal sealed interface ReaderBinding {
  */
 @Stable
 internal class ShelfBookReader(
-    val game: ScanGame,
+    private val gameState: State<ScanGame>,
     private val context: Context,
     private val scope: CoroutineScope,
     private val onBound: (ScanGame) -> Unit,
 ) {
+    val game: ScanGame get() = gameState.value
+
     var binding by mutableStateOf<ReaderBinding>(ReaderBinding.Resolving)
         private set
     var work by mutableStateOf<ReaderLoad<WorkGuide>>(ReaderLoad.Idle)
@@ -563,8 +566,13 @@ internal fun rememberShelfBookReader(
     val scope = rememberCoroutineScope()
     val latest by rememberUpdatedState(onBindingUpdated)
     // 换了绑定就是换了一本「读本」：资料、攻略、选中项一起重来
-    return remember(game.uri, game.nextmoeId, game.vndbId) {
-        ShelfBookReader(game, context, scope) { updated -> latest(AppSettingsStore.COVER_SOURCE_NEXTMOE, updated) }
+    return key(game.uri, game.nextmoeId, game.vndbId) {
+        val currentGame = rememberUpdatedState(game)
+        remember {
+            ShelfBookReader(currentGame, context, scope) { updated ->
+                latest(AppSettingsStore.COVER_SOURCE_NEXTMOE, updated)
+            }
+        }
     }
 }
 
@@ -1462,17 +1470,20 @@ private fun ReaderScreenshots(images: List<GuideImage>, enabled: Boolean, modifi
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEachIndexed { col, image ->
                     val aspect = screenAspect(image)
-                    ReaderPicture(
-                        url = image.url,
-                        aspect = aspect,
+                    val index = rowIndex * 2 + col
+                    val imageNumber = stringResource(R.string.game_book_share_viewer_page, index + 1, images.size)
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .aspectRatio(aspect)
                             .pressSquish(enabled = enabled)
-                            .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Image) {
-                                onOpen(rowIndex * 2 + col)
-                            },
-                    )
+                            .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button) {
+                                onOpen(index)
+                            }
+                            .semantics { contentDescription = imageNumber },
+                    ) {
+                        ReaderPicture(url = image.url, aspect = aspect, modifier = Modifier.matchParentSize())
+                    }
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
@@ -2182,7 +2193,14 @@ private fun GuideSourceChip(label: String, selected: Boolean, enabled: Boolean, 
         maxLines = 1,
         modifier = Modifier
             .pressSquish(enabled = enabled && !selected)
-            .clickable(interactionSource = null, indication = null, enabled = enabled && !selected, role = Role.Tab, onClick = onClick)
+            .selectable(
+                selected = selected,
+                interactionSource = null,
+                indication = null,
+                enabled = enabled && !selected,
+                role = Role.Tab,
+                onClick = onClick,
+            )
             .border(if (selected) 1.dp else 0.6.dp, TextColor.copy(alpha = if (selected) 0.4f else 0.18f), AppComponentShape)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )

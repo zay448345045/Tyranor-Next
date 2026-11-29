@@ -1333,6 +1333,13 @@
     <string name="game_book_notes_crop_reset">リセット</string>
     <string name="game_book_notes_crop_cancel">キャンセル</string>
     <string name="game_book_notes_crop_done">完了</string>
+    <string name="game_book_notes_crop_area">表紙のトリミング範囲</string>
+    <string name="game_book_notes_crop_zoom_in">表紙を拡大</string>
+    <string name="game_book_notes_crop_zoom_out">表紙を縮小</string>
+    <string name="game_book_notes_crop_move_left">表紙を左に移動</string>
+    <string name="game_book_notes_crop_move_right">表紙を右に移動</string>
+    <string name="game_book_notes_crop_move_up">表紙を上に移動</string>
+    <string name="game_book_notes_crop_move_down">表紙を下に移動</string>
 
     <string name="game_book_notes_export_truncated">長すぎるため、画像には最初の %1$d 文字だけを収めます（全文 %2$d 文字）。</string>
     <string name="game_book_notes_template_ivory">素箋</string>
@@ -1826,6 +1833,8 @@
     <string name="game_book_share_viewer_expand">プレビューを展開</string>
     <string name="game_book_share_viewer_close">拡大表示を閉じる</string>
     <string name="game_book_share_viewer_page">%1$d / %2$d</string>
+    <string name="game_book_share_previous_image">前の画像</string>
+    <string name="game_book_share_next_image">次の画像</string>
     <string name="game_book_share_sample_notes_body">この章を読み終えたころには、窓の外がうっすらと明るくなっていて、聞き慣れた日常のBGMが静かに余韻を残していた。何気ない会話の中に散りばめられていた伏線が、後から振り返るとひとつずつ噛み合っていくのが心地よい。登場人物それぞれの選択は派手ではないけれど、不思議と長く心に残った。時間があるときに、まだ見ていない分岐やエンディングもゆっくり回収していこうと思う。</string>
     <string name="game_book_share_sample_notes_hint">まだ栞文を書いていません。下はサンプルです</string>
     <string name="game_book_share_sample_play_hint">まだプレイ記録がありません。下はサンプルです</string>

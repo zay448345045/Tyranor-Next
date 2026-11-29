@@ -548,18 +548,21 @@ private fun ShelfBookScene(
             }
             Offset(centerX.toPx(), (frame.top + frame.pageHeight / 2).toPx())
         }
-        val activeLeafTab = if (morph.currentMode == ShelfBookLayoutMode.Spread) spreadLeafSource else tabMotion.selected
-        // 单 ↔ 双页（旋转、分屏）：正在读的那一栏跟着走——单页停在导读 / 攻略 / 手记 / 管理时，双页的左页接着显示它，
-        // 回到单页时接回左页最后看的那一栏；单页停在目录时双页照常（右页本来就是目录）。整页正在随形态交叉淡入淡出，直接换栏不另播散墨
-        LaunchedEffect(morph.currentMode) {
-            if (morph.currentMode == ShelfBookLayoutMode.Spread) {
-                val current = tabMotion.selected
-                tabMotion.snapTo(current)
-                leftTabMotion.snapTo(if (current == ShelfBookTab.Contents) leftTabMotion.selected else current)
+        val spread = morph.currentMode == ShelfBookLayoutMode.Spread
+        val activeLeafTab = if (spread) spreadLeafSource else tabMotion.selected
+        var wasSpread by remember(morph) { mutableStateOf(spread) }
+        // 只在跨单双页时接力分栏。整页已有形变动效，分栏直接停在接力位置。
+        LaunchedEffect(spread) {
+            if (wasSpread == spread) return@LaunchedEffect
+            wasSpread = spread
+            if (spread) {
+                val singleTab = tabMotion.selected
+                tabMotion.snapTo(singleTab)
+                leftTabMotion.snapTo(if (singleTab == ShelfBookTab.Contents) leftTabMotion.selected else singleTab)
             } else {
-                val current = leftTabMotion.selected
-                leftTabMotion.snapTo(current)
-                tabMotion.snapTo(if (tabMotion.selected == ShelfBookTab.Contents) ShelfBookTab.Contents else current)
+                val leftTab = leftTabMotion.selected
+                leftTabMotion.snapTo(leftTab)
+                tabMotion.snapTo(leftTab)
             }
         }
         val glowFilter = remember(tint) { ColorFilter.tint(tint.copy(alpha = 1f), BlendMode.Modulate) }

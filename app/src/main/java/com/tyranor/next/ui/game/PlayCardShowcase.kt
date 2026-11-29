@@ -122,7 +122,8 @@ internal abstract class PlayCard(
     protected val sans: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     protected val sansLight: Typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
     protected val sansBold: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
-    protected val signOffText: String? = signature?.takeIf { options.signOff }?.let { "—— $it" }
+    protected val signOffName: String? = signature?.takeIf { options.signOff }
+    protected val signOffText: String? = signOffName?.let { "—— $it" }
 
     // ---- 数据的写法 ----
 
@@ -990,7 +991,7 @@ internal class SaveSlotPlayCard(
             strokeWidth = 1.6f
             color = withAlpha(Color.WHITE, 0.22f)
         })
-        val name = signature ?: ps.brand
+        val name = signOffName ?: ps.brand
         val namePaint = textPaint(bold, 30f, Color.WHITE).apply { letterSpacing = 0.1f }
         val nameW = namePaint.measureText(name) + 64f
         val plate = RectF(box.left + 40f, box.top - 30f, box.left + 40f + nameW, box.top + 30f)
