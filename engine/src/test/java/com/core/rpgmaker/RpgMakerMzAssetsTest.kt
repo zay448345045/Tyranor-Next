@@ -73,14 +73,21 @@ class RpgMakerMzAssetsTest {
      *
      * 用内容哈希而不是「存在且非空」：v0 的运行时行为要在本次改动后**逐字节不变**，
      * 一行语义改动同样会破坏这条不变量，只查存在性抓不到。
+     *
+     * **基准必须取仓库里的字节（LF），并且比较时归一化行尾**：仓库没有 `.gitattributes`，
+     * `core.autocrlf` 会让 Windows 检出成 CRLF、Linux CI 检出成 LF。若直接对工作区文件
+     * 求哈希，同一份提交在两种平台上会得到两个值——基准写死哪一个都会在另一边失败
+     * （曾用 Windows 工作区算出的 CRLF 哈希做基准，CI 上稳定失败）。归一化后两者等价，
+     * 语义仍逐字节锁定（换行内容、任何非行尾改动都会改变哈希）。
      */
     @Test
     fun legacyV0MzAssetsAreUnchanged() {
-        // 内容哈希锁住「逐字节不变」：只查存在性抓不到一行语义改动
+        // 内容哈希锁住「逐字节不变」：只查存在性抓不到一行语义改动。
+        // 基准值为仓库内容（LF）的 SHA-256。
         val expected = mapOf(
-            "__rmmz__.js" to "a9015aa80b6eafbe98296511b713e355e2178a46e3744c2dedd9402d320305bb",
-            "__hook_rmmz_core.js" to "f2fd3cab09262f3222beb430b2f30e040a6f361800fb22b034b34ad92cdc433c",
-            "__hook_rmmz_managers.js" to "a56262fac79a1fb4ffdd3e3e3adef00cf2212dd59e25a29ca473c44b27279171",
+            "__rmmz__.js" to "77ccfd324e95bdd70679c913af4d4713d18865ef67e8849aaa4649dbc692148a",
+            "__hook_rmmz_core.js" to "8fc56907c71c39c1a8825d6e6196237ad56687fce90be327f9794752eb3c9157",
+            "__hook_rmmz_managers.js" to "99935a7f90384394dfbaa112d0f95ebfcf75330b68962263f6d74b5e24bb7540",
         )
         for ((name, sha256) in expected) {
             val file = File("src/main/assets/$name")
@@ -89,7 +96,7 @@ class RpgMakerMzAssetsTest {
                 "$name 是 v0（Tyranor-2.3.4）的运行时资产，本次改动必须逐字节不变；" +
                     "若确需修改，要同时在 TyranoActivity 侧验收并更新这里的基准",
                 sha256,
-                sha256Of(file),
+                sha256OfNormalizedEol(file),
             )
         }
     }
@@ -106,4 +113,20 @@ class RpgMakerMzAssetsTest {
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+
+    /**
+     * 与 [sha256Of] 相同，但先把 CRLF 归一成 LF 再求哈希。
+     *
+     * 仓库无 `.gitattributes`，`core.autocrlf` 会让 Windows 检出 CRLF、Linux CI 检出 LF；
+     * 直接对工作区文件求哈希，同一提交在两种平台得出两个值。归一化只吞掉**行尾差异**，
+     * 任何实质改动（含增删空行）仍会改变哈希，锁定强度不变。
+     */
+    private fun sha256OfNormalizedEol(file: File): String {
+        val text = file.readText()
+        return sha256Of(text.replace("\r\n", "\n").toByteArray(Charsets.UTF_8))
+    }
+
+    private fun sha256Of(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
 }
