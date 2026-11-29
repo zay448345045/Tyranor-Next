@@ -98,6 +98,15 @@ class RpgMakerActivity : Activity() {
     /** MZ 的启动看门狗（见 [armStartupWatchdog]）；每次导航/揭开都要取消，避免跨页误触发。 */
     private var startupWatchdog: Runnable? = null
 
+    /**
+     * 投递/取消看门狗**必须用同一个 Handler 实例**。
+     *
+     * Android 按「Handler 实例 + Runnable」匹配待移除的消息：`removeCallbacks` 只对同一
+     * Handler 投递的任务生效。此前分别 `Handler(Looper.getMainLooper())` 新建实例，
+     * 取消永远不生效，旧任务到期后还会先把 [startupWatchdog] 清空、再检查代次。
+     */
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+
     /** v1/v2 兼容会话（NW.js polyfill、加密资源回退等）；版本缺失的兜底会话按 v0 资源策略。 */
     @Volatile
     private var v12Session = false
@@ -844,7 +853,7 @@ class RpgMakerActivity : Activity() {
             revealStartup()
         }
         startupWatchdog = watchdog
-        Handler(Looper.getMainLooper()).postDelayed(watchdog, RpgMakerStartupGate.TIMEOUT_MS)
+        mainHandler.postDelayed(watchdog, RpgMakerStartupGate.TIMEOUT_MS)
     }
 
     /** 揭开启动页并收掉看门狗：所有揭开路径都走这里，避免看门狗在揭开后再触发一次。 */
@@ -855,7 +864,7 @@ class RpgMakerActivity : Activity() {
     }
 
     private fun cancelStartupWatchdog() {
-        startupWatchdog?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
+        startupWatchdog?.let { mainHandler.removeCallbacks(it) }
         startupWatchdog = null
     }
 

@@ -30,32 +30,42 @@
         };
     }
 
-    // 超出 GPU 纹理上限的图降采样。
+    // ───────────────────────── 超出 GPU 纹理上限的图降采样 ─────────────────────────
     //
     // 真机症状：`WebGL: INVALID_VALUE: texImage2D: width or height out of range`，
     // 该图整张不上传，表现为「部分画面不显示」。实测样本（まもの博物館）542 张图里
     // 156 张宽 > 4096、130 张 > 8192，最大 15400x1000——MZ 的立绘把整段动画压成
     // 一张长条图，宽度很容易越过 GL_MAX_TEXTURE_SIZE。
     //
-    // 做法：在 Bitmap 把 Image 交给 PIXI 之前，按 `maxTextureSize / 长边` 等比缩到
-    // 上限内，并把缩放比记在 Bitmap 上（`_tyranorTextureScale`）。
+    // 做法：在 Bitmap 把 source 交给 PIXI 之前，按 `maxSize / 长边` 等比缩到上限内，
+    // 缩放比记在 Bitmap 上（`_tyranorTextureScale`），帧坐标在采样前折算。
     //
-    // **关键**：PIXI 的 `Texture.setFrame` 在 frame 超出 baseTexture 尺寸时会**直接抛
-    // `Texture Error: frame does not fit inside the base Texture dimensions`**，而 MZ 的
-    // `Sprite.setFrame(0, 0, bitmap.width, bitmap.height)` 用的是**原图**尺寸
-    // （`Bitmap.width` 读 `_image`，不受本补丁影响）。因此 `Sprite.prototype.setFrame`
-    // 必须同步除以缩放比，否则超限图全部变成抛错。反过来，`Bitmap.width/height` 保持
-    // 原值，所以布局、动画帧坐标、碰撞判定都不变。
+    // **三条必须守住的边界**（都是评审指出的真实陷阱）：
     //
-    // 只对**超过上限**的图动手：未超限的图保持原样，不白丢清晰度。
+    // 1. **可变画布不能复制成快照**。MZ 的 `Bitmap._createCanvas` 先建画布、立刻
+    //    `_createBaseTexture(this._canvas)`，之后才 `drawImage` 往上画；`_ensureCanvas`
+    //    同样是先建纹理后画。若这里复制一份，纹理就永远停在空白副本上，后续
+    //    `baseTexture.update()` 读的也不是原画布。所以**只对已加载完成的 Image
+    //    降采样**，画布一律走原路径（画布通常就是屏幕尺寸，越不过上限）。
+    //
+    // 2. **不能把缩放写进 Sprite 的逻辑帧**。MZ 的 `Sprite._frame` 同时是逻辑尺寸
+    //    （`Sprite.width/height` 读它）和被 `_refresh` 用来裁剪的区域。把缩小后的值
+    //    写进 `_frame` 会让精灵显示尺寸一起变小。正确做法是 `_frame` 保持原值，
+    //    在 `_refresh` **采样那一刻**临时折算。
+    //
+    // 3. **加载完成后的刷新也要折算**。`setFrame` 常在图片还没加载完时被调用（此时
+    //    没有缩放比），`_onBitmapLoad` 随后直接 `_refresh()`，不经过 `setFrame`。
+    //    因此折算点必须在 `_refresh`，而不是 `setFrame`。
+    //
+    // 只对**超过上限**的图动手：未超限的保持原样，不白丢清晰度。
     if (window.Bitmap && typeof Bitmap.prototype._createBaseTexture === "function") {
         var detectMaxTextureSize = function () {
             try {
                 if (typeof window.__tyranorMaxTexture !== "number") {
                     var gl = null;
-                    var canvas = document.createElement("canvas");
-                    gl = canvas.getContext("webgl2") || canvas.getContext("webgl") ||
-                        canvas.getContext("experimental-webgl");
+                    var probe = document.createElement("canvas");
+                    gl = probe.getContext("webgl2") || probe.getContext("webgl") ||
+                        probe.getContext("experimental-webgl");
                     window.__tyranorMaxTexture = gl
                         ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096)
                         : 4096;
@@ -68,13 +78,24 @@
             return window.__tyranorMaxTexture;
         };
 
+        /** 已加载完成的图片才有稳定的像素尺寸；画布是变化的，不能复制。 */
+        var isLoadedImage = function (source) {
+            if (!source || typeof source !== "object") return false;
+            // HTMLImageElement / ImageBitmap：有 complete 或 是 ImageBitmap 的构造名。
+            // 画布有 getContext，一律排除。
+            if (typeof source.getContext === "function") return false;
+            if (typeof source.complete === "boolean") return source.complete !== false;
+            var tag = Object.prototype.toString.call(source);
+            return tag === "[object HTMLImageElement]" || tag === "[object ImageBitmap]";
+        };
+
         var origCreateBaseTexture = Bitmap.prototype._createBaseTexture;
         Bitmap.prototype._createBaseTexture = function (source) {
             var maxSize = detectMaxTextureSize();
             var w = (source && (source.width || source.naturalWidth)) || 0;
             var h = (source && (source.height || source.naturalHeight)) || 0;
             var longest = Math.max(w, h);
-            if (!w || !h || longest <= maxSize) {
+            if (!w || !h || longest <= maxSize || !isLoadedImage(source)) {
                 this._tyranorTextureScale = 1;
                 return origCreateBaseTexture.call(this, source);
             }
@@ -86,7 +107,6 @@
             canvas.height = targetH;
             var ctx = canvas.getContext("2d");
             if (!ctx) {
-                // 拿不到 2D 上下文：保持原样（交给 GL 报错，但至少不引入新行为）
                 this._tyranorTextureScale = 1;
                 return origCreateBaseTexture.call(this, source);
             }
@@ -98,41 +118,48 @@
                 this._tyranorTextureScale = 1;
                 return origCreateBaseTexture.call(this, source);
             }
-            // 只影响纹理；this._image 不动，Bitmap.width/height 仍是原图尺寸。
             this._tyranorTextureScale = scale;
             return origCreateBaseTexture.call(this, canvas);
         };
 
-        // 帧坐标同步折算：MZ 用 bitmap.width/height（原图）做 setFrame，
-        // 而 baseTexture 已是缩小后的尺寸，不折算会被 PIXI 判为越界并抛错。
-        //
-        // **必须向下取整**：纹理尺寸是 `Math.floor(w * scale)`，帧宽高若用 round 会
-        // 在 15400x1000 → 4096x265 这类比例上算出 266 > 265，PIXI 立刻抛
-        // "frame does not fit inside the base Texture dimensions"。
-        //
-        // Sprite 与 TilingSprite 是**两套独立的 setFrame 实现**，都要折算；图块集
-        // 走 TilingSprite，超限时同样会撞上限。
-        var patchSetFrame = function (ctor) {
-            if (!ctor || !ctor.prototype || typeof ctor.prototype.setFrame !== "function") return;
-            var orig = ctor.prototype.setFrame;
-            if (orig.__tyranorFrameScaled) return;
-            var patched = function (x, y, width, height) {
-                var scale = (this._bitmap && this._bitmap._tyranorTextureScale) || 1;
-                if (scale !== 1) {
-                    return orig.call(
-                        this,
-                        Math.floor(x * scale),
-                        Math.floor(y * scale),
-                        Math.floor(width * scale),
-                        Math.floor(height * scale),
-                    );
+        /**
+         * 在 `_refresh` 采样那一刻把逻辑帧折算成纹理坐标。
+         *
+         * 折算完立刻还原 `_frame`（`_refresh` 只读它），所以 `Sprite.width/height`、
+         * 动画帧坐标与碰撞判定都还是原图尺寸。向下取整是必须的：纹理尺寸是
+         * `floor(w*scale)`，帧宽若四舍五入会在 15400x1000 → 4096x265 上算出 266，
+         * PIXI 立刻抛 `frame does not fit inside the base Texture dimensions`。
+         */
+        var patchRefresh = function (ctor) {
+            if (!ctor || !ctor.prototype || typeof ctor.prototype._refresh !== "function") return;
+            var orig = ctor.prototype._refresh;
+            if (orig.__tyranorRefreshScaled) return;
+            var patched = function () {
+                var bitmap = this._bitmap;
+                var scale = (bitmap && bitmap._tyranorTextureScale) || 1;
+                if (scale === 1 || !this._frame) return orig.call(this);
+                var frame = this._frame;
+                var ox = frame.x;
+                var oy = frame.y;
+                var ow = frame.width;
+                var oh = frame.height;
+                frame.x = Math.floor(ox * scale);
+                frame.y = Math.floor(oy * scale);
+                frame.width = Math.max(1, Math.floor(ow * scale));
+                frame.height = Math.max(1, Math.floor(oh * scale));
+                try {
+                    return orig.call(this);
+                } finally {
+                    frame.x = ox;
+                    frame.y = oy;
+                    frame.width = ow;
+                    frame.height = oh;
                 }
-                return orig.call(this, x, y, width, height);
             };
-            patched.__tyranorFrameScaled = true;
-            ctor.prototype.setFrame = patched;
+            patched.__tyranorRefreshScaled = true;
+            ctor.prototype._refresh = patched;
         };
-        patchSetFrame(window.Sprite);
-        patchSetFrame(window.TilingSprite);
+        patchRefresh(window.Sprite);
+        patchRefresh(window.TilingSprite);
     }
 })();

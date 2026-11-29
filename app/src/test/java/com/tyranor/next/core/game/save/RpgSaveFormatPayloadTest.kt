@@ -86,4 +86,33 @@ class RpgSaveFormatPayloadTest {
         assertNotNull(RpgSaveFormat.decodeMzPayload(plain))
         assertArrayEquals(plain, RpgSaveFormat.decodeMzPayload(plain))
     }
+
+    /**
+     * **数组根节点也是明文 JSON**，不能只认 `{`。
+     *
+     * `global` 存档就是数组：MZ 的 `DataManager._globalInfo` 初始化为 `[]`，
+     * `saveGlobalInfo` 把它原样交给 `StorageManager.saveObject("global", …)`。
+     * 只认 `{` 会导致：
+     * - 导出时明文数组不被压缩，PC 版读到的 `global.rmmzsave` 不是 deflate 流；
+     * - 导入旧版明文 `global.rmmzsave` 时尝试解压、失败返回 null，转换器抛错，该档不转。
+     *
+     * 判别无歧义：zlib 首字节低 4 位恒为 8，而 `'['` = 0x5B 低 4 位是 0xB。
+     */
+    @Test
+    fun jsonArrayRootIsDetectedAsPlain() {
+        val plain = """[{"globalId":"abc","title":"Chapter 1"}]""".toByteArray()
+        assertArrayEquals(plain, RpgSaveFormat.decodeMzPayload(plain))
+        // 导出侧：数组根的明文必须被真的压缩成 zlib 流（首字节 0x78）
+        val packed = RpgSaveFormat.encodeMzPayload(plain)
+        assertEquals(0x78, packed[0].toInt() and 0xFF)
+        assertArrayEquals(plain, RpgSaveFormat.decodeMzPayload(packed))
+    }
+
+    /** 空数组同样是合法明文（全新存档、尚无任何槽位）。 */
+    @Test
+    fun emptyJsonArrayIsDetectedAsPlain() {
+        val plain = "[]".toByteArray()
+        assertArrayEquals(plain, RpgSaveFormat.decodeMzPayload(plain))
+        assertEquals(0x78, RpgSaveFormat.encodeMzPayload(plain)[0].toInt() and 0xFF)
+    }
 }

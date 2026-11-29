@@ -11,7 +11,14 @@
     StorageManager.saveObject = function (saveName, object) {
         return this.objectToJson(object)
             .then(function (json) {
-                return window.saveDataManager.Save(saveName, json);
+                // 桥用返回值表示成败（不抛异常）：写盘失败时返回 false。
+                // 直接兑现会让 MZ 把「没写进去」当成保存成功——玩家看到保存完成、
+                // 磁盘上还是旧档。与同文件的 loadObject 保持一致：失败走 reject。
+                var ok = window.saveDataManager.Save(saveName, json);
+                if (ok === false) {
+                    return Promise.reject(new Error("Savefile write failed: " + saveName));
+                }
+                return ok;
             });
     };
 

@@ -626,19 +626,37 @@ internal class RpgMakerLocalHttpServer(
                 emptyList()
             }
             // 大条目优先流式：媒体需要 Range/seek，整段 ByteArray 有 OOM 风险（PR review 意见）
-            for (p in listOf(asarRootPrefix + normalizedUri, normalizedUri,
-                    asarRootPrefix + normalizedUri.lowercase(Locale.ROOT), normalizedUri.lowercase(Locale.ROOT)) +
-                asarCandidates) {
+            //
+            // **分轮而非合并成一条列表**：先把直接命中（加密）候选的流式与整读都走完，
+            // 只有全部未命中才看明文候选。合并迭代时，若加密条目小而明文条目大，会先关掉
+            // 加密条目的流、随后返回明文——响应内容取决于两个条目的大小，而不是加密条目
+            // 是否存在。
+            val directCandidates = listOf(
+                asarRootPrefix + normalizedUri,
+                normalizedUri,
+                asarRootPrefix + normalizedUri.lowercase(Locale.ROOT),
+                normalizedUri.lowercase(Locale.ROOT),
+            )
+            for (p in directCandidates) {
                 val streamed = asar.openStream(p) ?: continue
                 if (streamed.second >= ASAR_STREAM_THRESHOLD) {
-                    if (p in asarCandidates) Log.i(TAG, "resource fallback mz-encrypted->plain(asar) $uri -> $p")
                     return ResolvedFile(null, null, streamed.first, streamed.second)
                 }
                 runCatching { streamed.first.close() }
             }
-            val data = asar.read(asarRootPrefix + normalizedUri) ?: asar.read(normalizedUri)
-                ?: asar.read(asarRootPrefix + normalizedUri.lowercase(Locale.ROOT)) ?: asar.read(normalizedUri.lowercase(Locale.ROOT))
-            if (data != null) return ResolvedFile(null, data)
+            for (p in directCandidates) {
+                val bytes = asar.read(p) ?: continue
+                return ResolvedFile(null, bytes)
+            }
+            // 直接命中全部未命中，才回退明文（MZ 混合加密工程里的补丁素材）
+            for (p in asarCandidates) {
+                val streamed = asar.openStream(p) ?: continue
+                if (streamed.second >= ASAR_STREAM_THRESHOLD) {
+                    Log.i(TAG, "resource fallback mz-encrypted->plain(asar) $uri -> $p")
+                    return ResolvedFile(null, null, streamed.first, streamed.second)
+                }
+                runCatching { streamed.first.close() }
+            }
             for (p in asarCandidates) {
                 val fallback = asar.read(p) ?: continue
                 Log.i(TAG, "resource fallback mz-encrypted->plain(asar) $uri -> $p")

@@ -145,8 +145,12 @@ engine/src/main/assets/rpgmaker/mz/            # MZ v2 专有注入脚本（新�
    ```kotlin
    // MZ 加密素材：<原文件名>_（追加在完整 URL 后），如 img/pictures/a.png_、audio/bgm/x.ogg_
    // 它们是只读素材，与 .rpgmvp/.rpgmvo/.rpgmvm 同档（max-age + ETag）。
-   // 去掉尾随 "_" 后按基础扩展名再判一次：a.png_ → a.png。递归一层即收敛（去 "_" 后不再以 "_" 结尾）。
-   if (path.endsWith("_")) return isImmutableAsset(path.dropLast(1))
+   // 去掉尾随 "_" 后按基础扩展名再判一次：a.png_ → a.png
+   // **只剥一层，必须写成一次性赋值**：`a.png__` 剥一层是 `a.png_`，若写成
+   // `return isImmutableAsset(path.dropLast(1))` 会再递归一次、把两个 `_` 都吃掉，
+   // 误把 `a.png__` 当成合法加密名放行。
+   val base = if (mzSession && path.endsWith("_")) path.dropLast(1) else path
+   // 之后按 base 取最后一个 '.' 判扩展名（不要再递归进本函数）
    ```
    > **〔v2〕** 不要写成 `substringBeforeLast('.')`：对 `img/a.png_` 它返回 `img/a`，扩展名已被削掉，
    > 递归进去 `lastIndexOf('.')` 取不到（或取到目录名里的点），永远返回 `false`，与注释描述不符。
@@ -268,7 +272,11 @@ MV 走原路径（逐字节复制，保持流式）。
 
 **仍需真机验证（不能只跑单测）**：
 1. MZ 游戏内存档 → 导出「标准格式」→ 拷到 PC 版 `save/` → PC 版读档成功（**真互通判据**）；
-2. PC 版 `.rmmzsave` → 导入 → 手机读档成功（反向）；
+2. PC 版 `.rmmzsave` → 导入 → **先启动游戏、确认「发现标准存档 → 询问转化」这一步跑过** → 再验证手机读档成功（反向）。
+
+   > ZIP 导入与双向同步都按字节复制、**不转码**（标准存档是 deflate 流，引擎侧读明文 JSON）。
+   > 所以「导入完直接读档」不能作为反向互通的判据——那样读不出来是预期行为，不是缺陷。
+   > 真正要验证的是「走完询问转化这一步之后能读」。
 3. 导出后 Tyranor 自己仍能读（转码只作用于导出副本，不落地回引擎目录）。
 
 ---
@@ -359,18 +367,32 @@ MZ 的 `Graphics._createEffekseerContext()` 对失败**是容忍的**（`try/cat
         <script>window.__tyranorRpg={engine:'MZ',version:'v2',effekseer:$enabled};</script>
         <script>
         if (window.__tyranorRpg && window.__tyranorRpg.effekseer === false) {
+            // 静默桩：**不能**返回 undefined
+            var silent = {
+                initRuntime: function (url, onLoad) {
+                    if (typeof onLoad === "function") onLoad();
+                },
+                createContext: function () { return null; }
+            };
             Object.defineProperty(window, "effekseer", {
                 configurable: true,
-                get: function () { return undefined; },
+                get: function () { return silent; },
                 set: function () { /* 忽略 effekseer.min.js 的自我赋值 */ }
             });
         }
         </script>
     """.trimIndent()
     ```
-    > 为什么必须是 **setter 拦截**而不是置一次 `undefined`：`effekseer.min.js` 求值时会把
-    > `window.effekseer` 赋成对象，只在 hook 里写一次会被库覆盖回去。
-    > 落地时在真机验证 `typeof window.effekseer === "undefined"`（在 `Graphics` 创建之后）。
+    > **为什么必须是带成功回调的静默桩、而不是 `undefined`**：MZ 的 `main.js` 在
+    > `initEffekseerRuntime()` 里**无判空**地调 `effekseer.initRuntime(wasmUrl, onLoad, onError)`，
+    > 而 `onLoad` 是 `SceneManager.run(Scene_Boot)` 的唯一入口。返回 `undefined` 会直接
+    > `TypeError`、启动断在黑屏。桩保留 `initRuntime` 并回调 `onLoad`，只让 `createContext`
+    > 返回 `null`——Graphics 对空 context 是容忍的（`Sprite_Animation` 直接不播），且不会
+    > 实例化 WASM。
+    > 验收条件相应改为：`typeof window.effekseer === "object"`、`initRuntime` 可调用且会调
+    > `onLoad`、`createContext()` 返回 `null`，且启动不中断（**不再要求值为 undefined**）。
+    > 为什么必须是 **setter 拦截**而不是置一次对象：`effekseer.min.js` 求值时会把
+    > `window.effekseer` 赋成它自己的对象，只在 hook 里写一次会被库覆盖回去。
     >
     > 另一个要防的点：`__nwjs_polyfill.js` 注入了 `module` / `define` / `require`，
     > 若 `effekseer.min.js` 是 UMD 包装，它会走 `module.exports = factory()` 分支而**不碰
@@ -478,9 +500,21 @@ private data class RpgSessionProfile(
 **改动**：`RpgMakerActivity` 的 `requestStartupVisualReveal`
 （[`:729-739`](../engine/src/main/java/com/core/rpgmaker/RpgMakerActivity.kt)）对 MZ 会话改为轮询：
 ```js
-(function(){ return !!(window.SceneManager && SceneManager._scene) })()
+(function(){try{
+  if(!window.SceneManager||!SceneManager._scene)return false;
+  if(!window.DataManager||typeof DataManager.isDatabaseLoaded!=='function')return false;
+  if(!DataManager.isDatabaseLoaded())return false;
+  if(!window.Graphics||(!Graphics._app&&!Graphics._renderer))return false;
+  return true;
+}catch(e){return false;}})()
 ```
 成功后才 `startupOverlay?.reveal()`，超时（如 15s）则 reveal 并记 warn（不卡死）。
+
+> **为什么不是只判 `_scene`**（已落地版本的口径，不可退回）：`SceneManager.goto()` 在
+> **构造**场景时就给 `_scene` 赋值，而 `Scene_Boot.create()`（真正发起 data 目录 JSON
+> 请求）在那之后才跑。只判 `_scene` 会在数据库一个字节都没加载时判就绪，真机表现是
+> 黑屏或残缺画面。同时**不能**用 `Graphics._renderer` / `Graphics.frameCount`：
+> MZ 的渲染器是 `Graphics._app`，`frameCount` 只置 0、从不递增。
 
 > 这一条风险很低、体验收益明显，建议**提前到阶段 C 一起做**。
 

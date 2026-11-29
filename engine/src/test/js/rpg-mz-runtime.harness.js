@@ -1,16 +1,26 @@
-// Node.js regression harness for RPG Maker MV save validation across Tyranor-2.3.4 (v0),
-// TynMV-0.1 (v1), and TynMV-0.2 (v2), plus a smoke check for RPG Maker MZ hooks.
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+// RPG Maker MZ 运行时（TynMZ-0.2）的回归 harness。
+//
+// 与 rpg-save-identity.harness.js 的分工：那份只测 MV 的「这是不是本作存档」判定
+// （v0/v1/v2 三种会话），本文件专测 MZ v2 会话的注入链与运行时补丁，两者互不依赖。
+//
+// 覆盖：
+//   Skenario 8 — v0 遗留 hook（__rmmz__.js + __hook_rmmz_managers.js）的冒烟
+//   Skenario 9 — v2 会话（assets/rpgmaker/mz/）的真实注入顺序与各项补丁
+//     9c  Effekseer 闸门（auto/on/off 三档 + 静默桩保留 initRuntime）
+//     9g  _stretchHeight 铺满 + 存档桥往返
+//     9l  __dirname 契约
+//     9m  超宽纹理降采样与帧坐标折算
+//     9n  就绪探针真值表（用真的 vm 执行探针）
+//
+// 运行：node rpg-mz-runtime.harness.js（或 ./gradlew :engine:jsMzRuntimeHarness）
+'use strict';
+
+const nodeRequire = require;
+const fs = nodeRequire('fs');
+const path = nodeRequire('path');
+const vm = nodeRequire('vm');
 
 const ASSETS_DIR = path.join(__dirname, '..', '..', 'main', 'assets');
-const LZ_STRING_CODE = fs.readFileSync(path.join(ASSETS_DIR, 'rpgmaker', 'rpgmv-v1', 'js', 'libs', 'lz-string.js'), 'utf8');
-const RPG_MANAGERS_CODE = fs.readFileSync(path.join(ASSETS_DIR, 'rpgmaker', 'rpgmv-v1', 'js', 'rpg_managers.js'), 'utf8');
-const NWJS_POLYFILL_CODE = fs.readFileSync(path.join(ASSETS_DIR, 'rpgmaker', '__nwjs_polyfill.js'), 'utf8');
-const RPG_V0_HOOK_CODE = fs.readFileSync(path.join(ASSETS_DIR, '__rpg__.js'), 'utf8');
-const RPG_V12_HOOK_CODE = fs.readFileSync(path.join(ASSETS_DIR, 'rpgmaker', '__rpg_v12.js'), 'utf8');
-const MOD_CORE_CODE = fs.readFileSync(path.join(ASSETS_DIR, '__rpgmaker_mod_core.js'), 'utf8');
 const RMMZ_HOOK_CODE = fs.readFileSync(path.join(ASSETS_DIR, '__rmmz__.js'), 'utf8');
 const RMMZ_MANAGERS_HOOK_CODE = fs.readFileSync(path.join(ASSETS_DIR, '__hook_rmmz_managers.js'), 'utf8');
 // MZ v2（TynMZ-0.2）会话专有资产
@@ -18,6 +28,8 @@ const MZ_V2_DIR = path.join(ASSETS_DIR, 'rpgmaker', 'mz');
 const MZ_V2_HOOK_CODE = fs.readFileSync(path.join(MZ_V2_DIR, '__mz_hook.js'), 'utf8');
 const MZ_V2_CORE_HOOK_CODE = fs.readFileSync(path.join(MZ_V2_DIR, '__mz_core_hook.js'), 'utf8');
 const MZ_V2_MANAGERS_HOOK_CODE = fs.readFileSync(path.join(MZ_V2_DIR, '__mz_managers_hook.js'), 'utf8');
+// MZ 1.2+ 的 main.js 会调 nw.Window.get().on(...)，垫片缺事件接口就整套黑屏
+const NWJS_POLYFILL_CODE = fs.readFileSync(path.join(ASSETS_DIR, 'rpgmaker', '__nwjs_polyfill.js'), 'utf8');
 
 let failed = 0;
 function check(name, cond, detail) {
@@ -46,7 +58,7 @@ function createSaveBridgeMock(initialStore) {
         },
         Load(key) {
             this._calls.push(['Load', key]);
-            return Object.prototype.hasOwnProperty.call(store, String(key)) ? store[String(key)] : '';
+            return Object.prototype.hasOwnProperty.call(store, String(key)) ? store[String(key)] : null;
         },
         Exists(key) {
             this._calls.push(['Exists', key]);
@@ -60,459 +72,7 @@ function createSaveBridgeMock(initialStore) {
     };
 }
 
-function createLocalStorageMock() {
-    const data = {};
-    return {
-        setItem(k, v) { data[String(k)] = String(v); },
-        getItem(k) { return Object.prototype.hasOwnProperty.call(data, String(k)) ? data[String(k)] : null; },
-        removeItem(k) { delete data[String(k)]; },
-        clear() { Object.keys(data).forEach((k) => delete data[k]); },
-        key(i) { return Object.keys(data)[i] || null; },
-        get length() { return Object.keys(data).length; },
-    };
-}
-
-function createMvSandbox(options) {
-    const opts = options || {};
-    const windowListeners = {};
-    const documentListeners = {};
-    const timers = new Set();
-    let nextTimerId = 1;
-    let navigatedScene = null;
-    const fsRequireCalls = [];
-
-    const saveDataManager = opts.saveDataManager || createSaveBridgeMock();
-    const localStorage = createLocalStorageMock();
-    const pixi = {
-        dontSayHello: false,
-        CanvasRenderer: function CanvasRenderer() {},
-        WebGLRenderer: function WebGLRenderer() {},
-        autoDetectRenderer: function () { return { textureGC: {} }; },
-    };
-
-    const sandbox = {
-        console,
-        Int32Array,
-        Uint8Array,
-        PIXI: pixi,
-        performance,
-        saveDataManager,
-        localStorage,
-        location: { href: opts.href || 'http://localhost:12345/index.html', reload() {} },
-        navigator: { userAgent: 'Android WebView' },
-        screen: {},
-        document: {
-            readyState: 'loading',
-            documentElement: { style: {} },
-            body: { parentNode: { style: {} }, appendChild() {} },
-            createElement() { return { style: {}, getContext: () => null, addEventListener() {}, appendChild() {} }; },
-            getElementById() { return null; },
-            addEventListener(type, fn) {
-                (documentListeners[type] = documentListeners[type] || []).push(fn);
-            },
-        },
-        addEventListener(type, fn) {
-            (windowListeners[type] = windowListeners[type] || []).push(fn);
-        },
-        removeEventListener(type, fn) {
-            if (!windowListeners[type]) return;
-            windowListeners[type] = windowListeners[type].filter((item) => item !== fn);
-        },
-        dispatchEvent() { return true; },
-        setTimeout(fn) {
-            const id = nextTimerId++;
-            timers.add(id);
-            return id;
-        },
-        clearTimeout(id) { timers.delete(id); },
-        setInterval(fn) {
-            const id = nextTimerId++;
-            timers.add(id);
-            return id;
-        },
-        clearInterval(id) { timers.delete(id); },
-        require(mod) {
-            fsRequireCalls.push(mod);
-            throw new Error('Unexpected Node require(' + mod + ') in Web save mode');
-        },
-        JsonEx: {
-            stringify: JSON.stringify,
-            parse: JSON.parse,
-        },
-        Utils: {
-            isNwjs: () => false,
-            isMobileDevice: () => false,
-            isMobileSafari: () => false,
-            isOptionValid: () => false,
-            generateRuntimeId: () => 1,
-            canReadGameFiles: () => true,
-        },
-        Graphics: {
-            _width: 816,
-            _height: 624,
-            _rendererType: 'auto',
-            _canvas: {},
-        },
-        CacheMap: function CacheMap() {},
-        ImageCache: function ImageCache() {},
-        RequestQueue: function RequestQueue() {},
-        WebAudio: { canPlayOgg: () => true, initialize: () => true },
-        Bitmap: function Bitmap() {},
-        Game_Temp: function Game_Temp() {},
-        Game_System: function Game_System() {
-            this.isSaveEnabled = () => true;
-            this.playtimeText = () => '00:12:34';
-        },
-        Game_Screen: function Game_Screen() {},
-        Game_Timer: function Game_Timer() {},
-        Game_Message: function Game_Message() {},
-        Game_Switches: function Game_Switches() {},
-        Game_Variables: function Game_Variables() { this.marker = 'empty'; },
-        Game_SelfSwitches: function Game_SelfSwitches() {},
-        Game_Actors: function Game_Actors() {},
-        Game_Party: function Game_Party() {
-            this.charactersForSavefile = () => [];
-            this.facesForSavefile = () => [];
-            this.members = () => [];
-            this.battleMembers = () => [];
-            this.gold = () => 0;
-        },
-        Game_Troop: function Game_Troop() { this.members = () => []; },
-        Game_Map: function Game_Map() { this.mapId = () => 1; },
-        Game_Player: function Game_Player() {},
-        Game_Battler: function Game_Battler() {},
-        Game_Action: function Game_Action() {},
-        Window_Message: function Window_Message() {},
-        Scene_Boot: function Scene_Boot() {},
-        Scene_Map: function Scene_Map() {},
-    };
-    sandbox.window = sandbox;
-    sandbox.global = sandbox;
-    sandbox.globalThis = sandbox;
-
-    const context = vm.createContext(sandbox);
-    // MV String.prototype.format from rpg_core.js
-    vm.runInContext(
-        "String.prototype.format = function() { var args = arguments; return this.replace(/%([0-9]+)/g, function(s, n) { return args[Number(n) - 1]; }); };",
-        context,
-    );
-    vm.runInContext(LZ_STRING_CODE, context, { filename: 'lz-string.js' });
-
-    if (opts.version !== 'v0') {
-        sandbox.__tyranorRpg = { engine: 'MV', version: opts.version || 'v1' };
-        vm.runInContext(NWJS_POLYFILL_CODE, context, { filename: '__nwjs_polyfill.js' });
-    }
-
-    vm.runInContext(RPG_MANAGERS_CODE, context, { filename: 'rpg_managers.js' });
-    // rpg_managers.js declares `var $dataSystem = null;` at top level; populate after database load simulation.
-    sandbox.$dataSystem = { gameTitle: opts.gameTitle || 'Game Title', switches: [], variables: [] };
-    // Stub SceneManager.goto cleanly after rpg_managers.js defines SceneManager.
-    sandbox.SceneManager.goto = function (sceneClass) { navigatedScene = sceneClass; };
-
-    if (opts.simulateUpstreamIsThisGameFile) {
-        // Simulate unmodified upstream game rpg_managers.js (used by v0 / v2) with strict title matching.
-        vm.runInContext(
-            `DataManager.isThisGameFile = function(savefileId) {
-                var globalInfo = this.loadGlobalInfo();
-                if (globalInfo && globalInfo[savefileId]) {
-                    if (StorageManager.isLocalMode()) {
-                        return true;
-                    } else {
-                        var savefile = globalInfo[savefileId];
-                        return (savefile.globalId === this._globalId &&
-                                savefile.title === $dataSystem.gameTitle);
-                    }
-                }
-                return false;
-            };`,
-            context,
-        );
-    }
-
-    if (opts.loadHook !== false) {
-        const hookCode = opts.version === 'v0' ? RPG_V0_HOOK_CODE : RPG_V12_HOOK_CODE;
-        const hookName = opts.version === 'v0' ? '__rpg__.js' : '__rpg_v12.js';
-        vm.runInContext(hookCode, context, { filename: hookName });
-    }
-
-    if (opts.loadMod) {
-        vm.runInContext(MOD_CORE_CODE, context, { filename: '__rpgmaker_mod_core.js' });
-    }
-
-    return {
-        sandbox,
-        context,
-        saveDataManager,
-        fsRequireCalls,
-        getNavigatedScene: () => navigatedScene,
-        fireWindowLoad: () => {
-            (windowListeners.load || []).slice().forEach((fn) => fn({}));
-        },
-        runCode: (code, filename) => vm.runInContext(code, context, { filename }),
-    };
-}
-
-function encodeSave(lz, payload) {
-    return lz.compressToBase64(JSON.stringify(payload));
-}
-
-function seedMvSave(env, slotId, options) {
-    const opts = options || {};
-    const globalKey = opts.globalKey || 'RPG Global';
-    const fileKey = opts.fileKey || ('RPG File' + slotId);
-    const globalArr = opts.globalArray || [];
-    if (!opts.skipGlobalEntry) {
-        globalArr[slotId] = {
-            globalId: Object.prototype.hasOwnProperty.call(opts, 'globalId') ? opts.globalId : 'RPGMV',
-            title: Object.prototype.hasOwnProperty.call(opts, 'title') ? opts.title : 'Original Game Title',
-            timestamp: Object.prototype.hasOwnProperty.call(opts, 'timestamp') ? opts.timestamp : 1700000000000,
-            playtime: '01:23:45',
-            characters: [],
-            faces: [],
-        };
-    }
-    const saveContents = {
-        system: { isSaveEnabled: () => true },
-        screen: {},
-        timer: {},
-        switches: {},
-        variables: { loadedSlot: slotId, marker: opts.marker || 'ok' },
-        selfSwitches: {},
-        actors: {},
-        party: {},
-        map: {},
-        player: {},
-    };
-    if (!opts.omitGlobalKey) {
-        env.saveDataManager._store[globalKey] = encodeSave(env.sandbox.LZString, globalArr);
-    }
-    if (!opts.omitSaveFile) {
-        env.saveDataManager._store[fileKey] = encodeSave(env.sandbox.LZString, saveContents);
-    }
-    env.sandbox.DataManager._globalInfo = null;
-}
-
-async function runTests() {
-    console.log('== Skenario 1: global.title berbeda pada MV Tyranor-2.3.4 (v0), TynMV-0.1 (v1), dan TynMV-0.2 (v2) ==');
-    for (const cfg of [
-        { label: 'Tyranor-2.3.4 (v0)', version: 'v0', simulateUpstreamIsThisGameFile: true },
-        { label: 'TynMV-0.1 (v1)', version: 'v1', simulateUpstreamIsThisGameFile: false },
-        { label: 'TynMV-0.2 (v2)', version: 'v2', simulateUpstreamIsThisGameFile: true },
-    ]) {
-        if (cfg.simulateUpstreamIsThisGameFile) {
-            const reproEnv = createMvSandbox({
-                version: cfg.version,
-                gameTitle: 'Localized Game [ID]',
-                simulateUpstreamIsThisGameFile: true,
-                loadHook: false,
-            });
-            seedMvSave(reproEnv, 1, { title: '元のタイトル', globalId: 'RPGMV', marker: cfg.version });
-            // Simulate StorageManager reading from the same savedata without the #148 isThisGameFile fix.
-            reproEnv.sandbox.localStorage.setItem('RPG Global', reproEnv.saveDataManager._store['RPG Global']);
-            reproEnv.sandbox.localStorage.setItem('RPG File1', reproEnv.saveDataManager._store['RPG File1']);
-            reproEnv.sandbox.DataManager._globalInfo = null;
-            check(
-                cfg.label + ' sebelum patch gagal pada judul berbeda (repro #148)',
-                reproEnv.sandbox.DataManager.isThisGameFile(1) === false && reproEnv.sandbox.DataManager.loadGame(1) === false,
-            );
-        }
-
-        const env = createMvSandbox({
-            version: cfg.version,
-            gameTitle: 'Localized Game [ID]',
-            simulateUpstreamIsThisGameFile: cfg.simulateUpstreamIsThisGameFile,
-        });
-        seedMvSave(env, 1, { title: '元のタイトル', globalId: 'RPGMV', marker: cfg.version });
-        const dm = env.sandbox.DataManager;
-        const valid = dm.isThisGameFile(1);
-        const anyExists = dm.isAnySavefileExists();
-        const loaded = dm.loadGame(1);
-        check(
-            cfg.label + ' mengizinkan save walau global.title berbeda',
-            valid === true && anyExists === true && loaded === true && env.sandbox.$gameVariables.marker === cfg.version,
-            `valid=${valid}, anyExists=${anyExists}, loaded=${loaded}`,
-        );
-    }
-
-    console.log('\n== Skenario 2: Validasi globalId berbeda atau tidak valid ==');
-    {
-        const env = createMvSandbox({ version: 'v2', gameTitle: 'Localized Game', simulateUpstreamIsThisGameFile: true });
-        seedMvSave(env, 1, { globalId: 'OTHER_GAME', title: 'Localized Game' });
-        const dm = env.sandbox.DataManager;
-        check('globalId berbeda ditolak oleh isThisGameFile', dm.isThisGameFile(1) === false);
-        check('globalId berbeda ditolak oleh loadGame', dm.loadGame(1) === false);
-
-        dm._globalInfo = [
-            null,
-            { globalId: 12345, title: 'Localized Game', timestamp: 1700000000000 },
-            { title: 'Localized Game', timestamp: 1700000000000 },
-        ];
-        check('globalId non-string ditolak', dm.isThisGameFile(1) === false);
-        check('globalId hilang ditolak', dm.isThisGameFile(2) === false);
-
-        dm._globalId = undefined;
-        dm._globalInfo = [null, { globalId: 'RPGMV', title: 'Localized Game', timestamp: 1700000000000 }];
-        check('DataManager._globalId undefined menolak slot', dm.isThisGameFile(1) === false);
-    }
-
-    console.log('\n== Skenario 3: Edge case globalInfo kosong, korup, null, dan file save hilang ==');
-    for (const version of ['v0', 'v1', 'v2']) {
-        const env = createMvSandbox({ version, simulateUpstreamIsThisGameFile: version !== 'v1' });
-        const dm = env.sandbox.DataManager;
-        check(version + ' globalInfo kosong -> false tanpa error', dm.isThisGameFile(1) === false && dm.loadGame(1) === false);
-
-        env.saveDataManager._store['RPG Global'] = env.sandbox.LZString.compressToBase64('{broken-json');
-        dm._globalInfo = null;
-        check(version + ' globalInfo JSON korup -> false tanpa error', dm.isThisGameFile(1) === false && dm.loadGame(1) === false);
-
-        // Cache globalInfo null atau primitif (simulasi globalInfo korup di runtime)
-        const origLoadGlobal = dm.loadGlobalInfo;
-        dm.loadGlobalInfo = () => null;
-        check(version + ' loadGlobalInfo null -> false', dm.isThisGameFile(1) === false);
-        dm.loadGlobalInfo = () => 'corrupt';
-        check(version + ' loadGlobalInfo primitif -> false', dm.isThisGameFile(0) === false && dm.isThisGameFile(1) === false);
-        dm.loadGlobalInfo = origLoadGlobal;
-
-        // Metadata di global ada, tapi backing file1 tidak ada di StorageManager
-        seedMvSave(env, 1, { omitSaveFile: true, title: 'Old Title' });
-        check(version + ' global ada tetapi file1 hilang -> drop slot & loadGame false', dm.isThisGameFile(1) === false && dm.loadGame(1) === false);
-    }
-
-    console.log('\n== Skenario 4: Integrasi TyranorMod.listSaveSlots() dan TyranorMod.loadGame() ==');
-    for (const version of ['v0', 'v1', 'v2']) {
-        const env = createMvSandbox({
-            version,
-            gameTitle: 'New Translated Title',
-            simulateUpstreamIsThisGameFile: version !== 'v1',
-            loadMod: true,
-        });
-        seedMvSave(env, 1, { title: '旧版本标题', globalId: 'RPGMV', marker: 'from-mod-' + version });
-        seedMvSave(env, 2, {
-            title: 'Other Game',
-            globalId: 'ANOTHER_ID',
-            omitGlobalKey: false,
-            globalArray: JSON.parse(env.sandbox.LZString.decompressFromBase64(env.saveDataManager._store['RPG Global'])),
-        });
-        env.sandbox.DataManager._globalInfo = null;
-
-        const mod = env.sandbox.TyranorMod;
-        const slots = await mod.listSaveSlots();
-        const slot1 = slots.find((s) => s.id === 1);
-        check(version + ' TyranorMod.listSaveSlots melihat slot 1', !!(slot1 && slot1.exists && slot1.title === '旧版本标题'));
-
-        const loadOk = await mod.loadGame(1);
-        check(
-            version + ' TyranorMod.loadGame(1) berhasil saat title berbeda',
-            loadOk === true &&
-                env.sandbox.$gameVariables.marker === 'from-mod-' + version &&
-                env.getNavigatedScene() === env.sandbox.Scene_Map,
-        );
-
-        let rejectedMismatchedGlobal = false;
-        try {
-            await mod.loadGame(2);
-        } catch (err) {
-            rejectedMismatchedGlobal = String(err.message || err).indexOf('读取存档失败') >= 0;
-        }
-        check(version + ' TyranorMod.loadGame(2) tetap menolak globalId yang salah', rejectedMismatchedGlobal);
-    }
-
-    console.log('\n== Skenario 5: Invariansi StorageManager.isLocalMode() === false, jalur saveDataManager, & delegasi local mode ==');
-    {
-        for (const version of ['v0', 'v1', 'v2']) {
-            const env = createMvSandbox({ version, simulateUpstreamIsThisGameFile: version !== 'v1' });
-            seedMvSave(env, 1, { title: 'Title A' });
-            const isLocal = env.sandbox.StorageManager.isLocalMode();
-            const ok = env.sandbox.DataManager.loadGame(1);
-            check(
-                version + ' menjaga isLocalMode() === false dan memakai saveDataManager',
-                isLocal === false && ok === true && env.fsRequireCalls.length === 0 && env.saveDataManager._calls.length > 0,
-            );
-        }
-
-        // Jika runtime secara eksplisit berjalan di local mode true, wrapper mendelegasikan ke original
-        const localEnv = createMvSandbox({ version: 'v0', loadHook: false });
-        let originalCalledWith = null;
-        localEnv.sandbox.StorageManager.isLocalMode = () => true;
-        localEnv.sandbox.DataManager.isThisGameFile = function (id) {
-            originalCalledWith = id;
-            return 'from-original-' + id;
-        };
-        localEnv.runCode(RPG_V0_HOOK_CODE, '__rpg__.js');
-        const delegated = localEnv.sandbox.DataManager.isThisGameFile(7);
-        check('Mode local isLocalMode() === true mendelegasikan ke fungsi asli', originalCalledWith === 7 && delegated === 'from-original-7');
-    }
-
-    console.log('\n== Skenario 6: Fallback save PC global.bin / file1.bin (dan YEP_SaveCore) + judul berbeda ==');
-    {
-        const env = createMvSandbox({
-            version: 'v2',
-            gameTitle: 'Android Release Title',
-            simulateUpstreamIsThisGameFile: true,
-        });
-        const pcGlobal = [];
-        pcGlobal[1] = { globalId: 'RPGMV', title: 'PC Original JP', timestamp: 1700000000000, playtime: '02:00:00' };
-        env.saveDataManager._store.global = encodeSave(env.sandbox.LZString, pcGlobal);
-        env.saveDataManager._store.file1 = encodeSave(env.sandbox.LZString, {
-            system: { isSaveEnabled: () => true },
-            variables: { marker: 'pc-save' },
-            party: {},
-            map: {},
-        });
-
-        check(
-            '__rpg_v12.js membaca global.bin/file1.bin fallback meski title berbeda',
-            env.sandbox.DataManager.isThisGameFile(1) === true &&
-                env.sandbox.DataManager.isAnySavefileExists() === true &&
-                env.sandbox.DataManager.loadGame(1) === true &&
-                env.sandbox.$gameVariables.marker === 'pc-save',
-        );
-
-        // YEP_SaveCore mengubah webStorageKey menjadi 'RPG <Title> Global' / 'RPG <Title> File1'
-        env.sandbox.StorageManager.webStorageKey = (id) => (id === 0 ? 'RPG CustomTitle Global' : 'RPG CustomTitle File' + id);
-        env.sandbox.DataManager._globalInfo = null;
-        check(
-            'Fallback PC + title berbeda tetap bekerja dengan key YEP_SaveCore',
-            env.sandbox.DataManager.isThisGameFile(1) === true && env.sandbox.DataManager.loadGame(1) === true,
-        );
-    }
-
-    console.log('\n== Skenario 7: Plugin menimpa DataManager.isThisGameFile sebelum event load & idempotensi wrapper ==');
-    for (const version of ['v0', 'v1', 'v2']) {
-        const env = createMvSandbox({
-            version,
-            gameTitle: 'New Title',
-            simulateUpstreamIsThisGameFile: version !== 'v1',
-        });
-        seedMvSave(env, 1, { title: 'Old Plugin Title', globalId: 'RPGMV', marker: 'plugin-ok' });
-
-        // Simulasikan plugin yang dimuat PluginManager.loadScript setelah lateHook dan menimpa total isThisGameFile
-        env.runCode(
-            `DataManager.isThisGameFile = function(savefileId) {
-                var globalInfo = this.loadGlobalInfo();
-                var slot = globalInfo && globalInfo[savefileId];
-                return !!(slot && slot.globalId === this._globalId && slot.title === $dataSystem.gameTitle);
-            };`,
-            'ThirdPartySavePlugin.js',
-        );
-        check(version + ' sebelum event load, plugin overwrite menolak title berbeda', env.sandbox.DataManager.isThisGameFile(1) === false);
-
-        env.fireWindowLoad();
-        const patchedFn = env.sandbox.DataManager.isThisGameFile;
-        check(
-            version + ' sesudah event load, wrapper dipasang ulang & meloloskan save',
-            patchedFn.__tyranorTitlePatched === true &&
-                env.sandbox.DataManager.isThisGameFile(1) === true &&
-                env.sandbox.DataManager.loadGame(1) === true,
-        );
-
-        // Idempotensi: re-evaluasi hook & fire load lagi tidak menumpuk wrapper
-        env.runCode(version === 'v0' ? RPG_V0_HOOK_CODE : RPG_V12_HOOK_CODE, 're-eval.js');
-        env.fireWindowLoad();
-        check(version + ' re-evaluasi dan load ulang bersifat idempoten', env.sandbox.DataManager.isThisGameFile === patchedFn);
-    }
-
-    console.log('\n== Skenario 8: Smoke test hook RPG Maker MZ (__rmmz__.js + __hook_rmmz_managers.js) ==');
+async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG Maker MZ (__rmmz__.js + __hook_rmmz_managers.js) ==');
     {
         const saveDataManager = createSaveBridgeMock();
         const sandbox = {
@@ -676,7 +236,12 @@ async function runTests() {
         const allowed = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true });
         allowed.runCode(RpgEffekseerGateStubSource(), 'earlyHtml-stub.js');
         allowed.runCode('window.effekseer = { createContext: function () { return "ctx"; } };', 'effekseer.min.js');
-        check('9c effekseer:true 时放行库的正常挂载', allowed.sandbox.effekseer === undefined ? false : true);
+        // 只断言「不是 undefined」不够：静默桩也会提供对象，误装时测试照样通过。
+        // 断言拿到的是**游戏实现本身**（createContext 返回它自己的 "ctx"）。
+        check(
+            '9c effekseer:true 时保留游戏实现（不是静默桩）',
+            allowed.sandbox.effekseer && allowed.sandbox.effekseer.createContext() === 'ctx',
+        );
 
         // --- 9d: 缺 VorbisDecoder 时不改写 _shouldUseDecoder（否则 BGM 全哑） ---
         const noDecoder = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
@@ -952,7 +517,7 @@ async function runTests() {
             const result = env.runCode(`
                 (function () {
                     var bmp = new Bitmap();
-                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000 };
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
                     bmp._image = fakeImage;
                     bmp._createBaseTexture(fakeImage);
                     var bt = bmp._baseTexture;
@@ -979,7 +544,7 @@ async function runTests() {
             const small = env.runCode(`
                 (function () {
                     var bmp = new Bitmap();
-                    var fakeImage = { width: 800, height: 600, naturalWidth: 800, naturalHeight: 600 };
+                    var fakeImage = { width: 800, height: 600, naturalWidth: 800, naturalHeight: 600, complete: true };
                     bmp._image = fakeImage;
                     bmp._createBaseTexture(fakeImage);
                     return JSON.stringify({ w: bmp._baseTexture.width, h: bmp._baseTexture.height, ratio: bmp._tyranorTextureScale || 1 });
@@ -991,26 +556,26 @@ async function runTests() {
                 String(small),
             );
 
-            // 关键回归：PIXI 的 setFrame 在 frame 超出 baseTexture 时会直接抛
-            // "Texture Error: frame does not fit inside the base Texture dimensions"。
-            // MZ 用 bitmap.width（原图）调 setFrame，所以降采样后必须同步折算帧坐标。
-            //
-            // 时序要点：hook 追加在 rmmz_core.js **末尾**，那时 Sprite 已定义，
-            // 打补丁生效。这里先建一个全新的环境与 Sprite，再装 hook，避免被测试桩覆盖。
+            // 帧折算必须在 `_refresh`（采样那一刻），不是 `setFrame`：
+            //  - `_frame` 同时是逻辑尺寸（Sprite.width/height 读它），改写会让显示变小；
+            //  - `setFrame` 常在图片加载前调用（此时无缩放比），加载后 `_onBitmapLoad`
+            //    直接 `_refresh()`，不经过 `setFrame`。
             const frameEnv = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
             frameEnv.runCode(
                 'window.PIXI = { BaseTexture: function (src) { this.source = src; this.width = src.width; this.height = src.height; } };\n' +
                 'window.Graphics = { width: 816, height: 624, _app: {} };\n' +
                 'window.Bitmap = function () { this._image = null; };\n' +
                 'Bitmap.prototype._createBaseTexture = function (source) { this._baseTexture = new PIXI.BaseTexture(source); this._baseTexture.width = source.width; this._baseTexture.height = source.height; };\n' +
-                'window.Sprite = function () { this._bitmap = null; this._frames = []; };\n' +
-                'Sprite.prototype.setFrame = function (x, y, w, h) { this._frames.push([x, y, w, h]); };',
+                'window.Sprite = function () { this._bitmap = null; this._frame = { x: 0, y: 0, width: 0, height: 0 }; this.sampled = []; };\n' +
+                'Sprite.prototype.setFrame = function (x, y, w, h) { this._frame.x = x; this._frame.y = y; this._frame.width = w; this._frame.height = h; this._refresh(); };\n' +
+                // 记录采样时读到的帧 = 真正交给 PIXI 的坐标
+                'Sprite.prototype._refresh = function () { this.sampled.push([this._frame.x, this._frame.y, this._frame.width, this._frame.height]); };',
                 'stubs.js',
             );
             frameEnv.runCode(MZ_V2_CORE_HOOK_CODE, '__mz_core_hook.js');
             const frameOut = frameEnv.runCode(`
                 (function () {
-                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000 };
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
                     var bmp = new Bitmap();
                     bmp._image = fakeImage;
                     Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
@@ -1020,32 +585,87 @@ async function runTests() {
                     sp._bitmap = bmp;
                     sp.setFrame(0, 0, bmp.width, bmp.height);
                     var bt = bmp._baseTexture;
-                    var c = sp._frames[0];
+                    var sampled = sp.sampled[0];
                     return JSON.stringify({
-                        frame: c,
+                        sampled: sampled,
+                        logical: [sp._frame.width, sp._frame.height],
                         texture: [bt.width, bt.height],
-                        fits: c[2] <= bt.width && c[3] <= bt.height,
+                        fits: sampled[2] <= bt.width && sampled[3] <= bt.height,
                     });
                 })()
             `, 'frame.js');
             let f = null;
             try { f = JSON.parse(frameOut); } catch (e) { f = null; }
             check(
-                '9m 降采样后帧坐标同步折算，不会触发 PIXI 的 frame 越界抛错',
+                '9m 采样时帧坐标折算到纹理尺寸内（不触发 PIXI 的越界抛错）',
                 f && f.fits === true,
                 String(frameOut),
             );
+            check(
+                '9m 逻辑帧保持原图尺寸（Sprite 显示尺寸不变）',
+                f && f.logical[0] === 15400 && f.logical[1] === 1000,
+                f ? String(f.logical) : String(frameOut),
+            );
 
-            // TilingSprite 是**另一套** setFrame 实现（图块集走它），超限时同样要折算
-            const tiling = env.runCode(`
+            // 加载完成后的刷新路径（`_onBitmapLoad` → `_refresh`）也必须折算：
+            // 这条路径不经过 setFrame，只补 setFrame 会在这里失效。
+            const lateLoad = frameEnv.runCode(`
+                (function () {
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
+                    var bmp = new Bitmap();
+                    bmp._image = fakeImage;
+                    Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
+                    Object.defineProperty(bmp, "height", { get: function () { return fakeImage.height; } });
+                    bmp._createBaseTexture(fakeImage);
+                    var sp = new Sprite();
+                    sp._bitmap = bmp;
+                    sp._frame.x = 0; sp._frame.y = 0;
+                    sp._frame.width = 15400; sp._frame.height = 1000;
+                    // 只调刷新（模拟 _onBitmapLoad），不经过 setFrame
+                    sp._refresh();
+                    var s = sp.sampled[sp.sampled.length - 1];
+                    return JSON.stringify({ sampled: s, fits: s[2] <= bmp._baseTexture.width && s[3] <= bmp._baseTexture.height });
+                })()
+            `, 'lateload.js');
+            let ll = null;
+            try { ll = JSON.parse(lateLoad); } catch (e) { ll = null; }
+            check(
+                '9m 加载完成后的 _refresh 也折算（不只 setFrame）',
+                ll && ll.fits === true,
+                String(lateLoad),
+            );
+
+            // **可变画布必须豁免**：MZ 的 _createCanvas 先建纹理、后 drawImage，
+            // 复制一份会让纹理永远停在空白副本上。
+            const canvasCase = frameEnv.runCode(`
+                (function () {
+                    var fakeCanvas = { width: 15400, height: 1000, getContext: function () { return {}; } };
+                    var bmp = new Bitmap();
+                    bmp._createBaseTexture(fakeCanvas);
+                    return JSON.stringify({
+                        isCanvasSource: bmp._baseTexture.source === fakeCanvas,
+                        scale: bmp._tyranorTextureScale || 1,
+                    });
+                })()
+            `, 'canvas.js');
+            let cc = null;
+            try { cc = JSON.parse(canvasCase); } catch (e) { cc = null; }
+            check(
+                '9m 可变画布不降采样（纹理仍指向原画布，后续绘制才可见）',
+                cc && cc.isCanvasSource === true && cc.scale === 1,
+                String(canvasCase),
+            );
+
+            // TilingSprite 是**另一套** _refresh 实现（图块集走它），超限时同样要折算
+            const tiling = frameEnv.runCode(`
                 (function () {
                     if (typeof TilingSprite === 'undefined') return 'no-tilingsprite';
-                    var patched = TilingSprite.prototype.setFrame && TilingSprite.prototype.setFrame.__tyranorFrameScaled === true;
+                    var patched = TilingSprite.prototype._refresh && TilingSprite.prototype._refresh.__tyranorRefreshScaled === true;
                     return String(patched);
                 })()
             `, 'tiling.js');
             check(
-                '9m TilingSprite 的 setFrame 也被折算（图块集走这条路径）',
+                '9m TilingSprite 的 _refresh 也被折算（图块集走这条路径）',
                 tiling === 'true' || tiling === 'no-tilingsprite',
                 String(tiling),
             );
@@ -1128,6 +748,25 @@ async function runTests() {
                 loadedV2 && loadedV2.title === 'MZ v2 Save' &&
                 saves.sandbox.SceneManager.isGameActive() === true,
         );
+
+        // 写盘失败时 saveObject 必须 reject，不能以 false 兑现：
+        // MZ 把「兑现」当保存成功，玩家会看到保存完成而磁盘上还是旧档。
+        const failing = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+        failing.runCode(MZ_V2_MANAGERS_HOOK_CODE, '__mz_managers_hook.js');
+        failing.sandbox.saveDataManager.Save = function () { return false; };
+        let rejected = false;
+        try {
+            await failing.sandbox.StorageManager.saveObject('global', { version: 1 });
+        } catch (e) {
+            rejected = /write failed/i.test(String(e && e.message));
+        }
+        check('9g 写盘失败时 saveObject 拒绝 Promise（不把失败当成功）', rejected === true);
+
+        // 成功路径的兑现值保持原样（桥返回 true 时仍是 true）
+        const okEnv = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+        okEnv.runCode(MZ_V2_MANAGERS_HOOK_CODE, '__mz_managers_hook.js');
+        const okResult = await okEnv.sandbox.StorageManager.saveObject('global', { version: 1 });
+        check('9g 写盘成功时兑现值保持 true', okResult === true);
     }
 }
 
@@ -1153,6 +792,7 @@ function RpgEffekseerGateStubSource() {
         })();
     `;
 }
+
 
 runTests()
     .then(() => {

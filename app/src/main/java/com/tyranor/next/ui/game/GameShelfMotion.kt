@@ -155,10 +155,10 @@ internal class ShelfGeometry(
     private val bevel: Float = kotlin.math.atan2(spineDepth, coverWidth)
 
     /**
-     * 左侧的书转到正中时书脊要从右侧换到左侧：书脊朝外的角度够深时，先转到书脊正对屏幕（封面侧立成一条线）的那一刻换边，
-     * 再把封面从书脊右侧转出来，与右侧的书对称、宽度一路只收不胀；转得浅（书少、两侧也露封面）时直接经过正对换边更短。
+     * 右侧的书转到正中时书脊要从右侧换到左侧：书脊朝外的角度够深时，先转到书脊正对屏幕（封面侧立成一条线）的那一刻换边，
+     * 再把封面从书脊右侧转出来，与左侧的书对称、宽度一路只收不胀；转得浅（书少、两侧也露封面）时直接经过正对换边更短。
      */
-    private val leftTurnsViaSpine: Boolean = maxTurn > HALF_PI - heroYaw
+    private val rightTurnsViaSpine: Boolean = maxTurn > HALF_PI - heroYaw
 
     /** 转过 [turn] 时盒子在屏幕上的可见宽度（正面投影 + 书脊投影）。 */
     fun visibleWidth(turn: Float): Float = coverWidth * cos(turn) + spineDepth * sin(turn)
@@ -176,23 +176,24 @@ internal class ShelfGeometry(
         if (abs(offset) <= 1f) boxWidth(offset) / 2f else spineWidth / 2f
 
     /**
-     * 盒子实际的朝向（弧度，带方向）：正 = 书脊在左。右侧的书由 [boxWidth] 反解，正中是 [heroYaw]（露出左侧书脊）、
-     * 一本以外是 [maxTurn]；左侧的书换边见 [leftTurnsViaSpine]。换边都发生在两种画法看起来完全一样的那一刻
-     * （书脊正对或封面正对），看不到跳变。
+     * 盒子实际的朝向（弧度，带方向）：正 = 书脊在左、封面朝右，负 = 书脊在右、封面朝左。
+     * 两侧的书封面均朝向画面中心（单点透视向中心收拢）：左侧由 [boxWidth] 反解，正中是 [heroYaw]（露出左侧书脊）、
+     * 一本以外是 +[maxTurn]；右侧一本以外是 -[maxTurn]，换边见 [rightTurnsViaSpine]。换边都发生在两种画法
+     * 看起来完全一样的那一刻（书脊正对或封面正对），看不到跳变。
      */
     fun yaw(offset: Float): Float {
         val u = min(abs(offset), 1f)
-        val right = rightYaw(u)
-        if (offset >= 0f) return right
-        if (leftTurnsViaSpine) {
-            val progress = ((right - heroYaw) / (maxTurn - heroYaw).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
+        val direct = directYaw(u)
+        if (offset <= 0f) return direct
+        if (rightTurnsViaSpine) {
+            val progress = ((direct - heroYaw) / (maxTurn - heroYaw).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
             val angle = heroYaw + (PI_F - maxTurn - heroYaw) * progress
             return if (angle <= HALF_PI) angle else angle - PI_F
         }
-        return right * (1f - 2f * smoothstep(u / LEFT_FLIP_RANGE))
+        return direct * (1f - 2f * smoothstep(u / RIGHT_FLIP_RANGE))
     }
 
-    private fun rightYaw(u: Float): Float {
+    private fun directYaw(u: Float): Float {
         val projected = boxWidth(u) / shelfPoseScale(u)
         val c = (projected / faceRadius.coerceAtLeast(1e-4f)).coerceIn(cos(maxTurn - bevel), cos(heroYaw - bevel))
         return (bevel + kotlin.math.acos(c)).coerceIn(heroYaw, maxTurn)
@@ -341,14 +342,18 @@ internal fun Modifier.shelfSlot(
             }
             val shift = screenX - offset * slotPitch
             val x = (slotWidth - placeable.width) / 2f + shift
-            val depth = (-railX / geometry.pitch).coerceIn(-MAX_Z_DEPTH, MAX_Z_DEPTH)
+            val depth = if (rail.isFlat) {
+                (-abs(offset)).coerceIn(-MAX_Z_DEPTH, 0f)
+            } else {
+                (-railX / geometry.pitch).coerceIn(-MAX_Z_DEPTH, MAX_Z_DEPTH)
+            }
             placeable.place(x.roundToInt(), 0, zIndex = depth + HERO_Z * shelfHeroness(offset))
         }
     }
 
 /**
- * 书架单排活跃局部区范围（单位：本，须严格大于 [REFLECTION_RANGE]、[HERO_RANGE]、[FRONT_CLIP_RANGE] 与 `1f`）。
- * 远离该范围的远处书脊共用夹断后的偏移量，避免每帧触发无效的宽度重测与图层/倒影重录。
+ * 书架单排活跃局部区范围（单位：本，须严格大于 [HERO_RANGE]、[FRONT_CLIP_RANGE] 与 `1f`）。
+ * 远离该范围的远处书脊共用夹断后的偏移量，避免每帧触发无效的宽度重测与图层/姿态重录。
  */
 internal const val SHELF_ACTIVE_ZONE = 2.0f
 internal const val SHELF_ACTIVE_ZONE_CLAMP = 2.5f
@@ -471,8 +476,38 @@ internal fun Modifier.shelfVisibleWidth(
 }
 
 /**
- * 书脊面：宽 [ShelfGeometry.spineDepth]，与正面共用一条棱。盒子在右侧时书脊在左（朝向书架中心），反之在右；
- * 正对时书脊侧立成一条线，直接不画。
+ * 视口内倒影透明度：覆盖视口内所有看得见与部分可见的书，边缘随横向距离自然轻衰减但不消失；
+ * 选中（正中）那本始终保持最清楚，完全移出视口外缘后返回 0 跳过离屏层。
+ */
+internal fun shelfViewportReflectionAlpha(
+    centerScreenX: Float,
+    minScreenX: Float,
+    maxScreenX: Float,
+    viewport: Float,
+    baseAlpha: Float,
+    hero: Float,
+    groundAlpha: Float,
+): Float {
+    if (viewport <= 0f || baseAlpha <= 0f || groundAlpha <= 0f) return 0f
+    val margin = viewport * REFLECTION_VIEWPORT_MARGIN_RATIO
+    if (maxScreenX < -margin || minScreenX > viewport + margin) return 0f
+    val half = viewport * 0.5f
+    val distFrac = (abs(centerScreenX - half) / half.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val rawEdgeFade = 1f - REFLECTION_EDGE_ATTENUATION * distFrac * distFrac
+    val heroWeight = hero.coerceIn(0f, 1f)
+    val edgeFade = rawEdgeFade + (1f - rawEdgeFade) * heroWeight
+    val outFade = when {
+        centerScreenX < 0f -> (1f + centerScreenX / margin.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        centerScreenX > viewport -> (1f - (centerScreenX - viewport) / margin.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        else -> 1f
+    }
+    val liftFade = 1f - REFLECTION_LIFT_FADE * heroWeight
+    return (baseAlpha * edgeFade * outFade * liftFade * groundAlpha).coerceIn(0f, 1f)
+}
+
+/**
+ * 书脊面：宽 [ShelfGeometry.spineDepth]，与正面共用一条棱。盒子在左侧时书脊在左、封面朝向书架中心，在右侧时书脊在右、
+ * 封面朝向书架中心；正对时书脊侧立成一条线，直接不画。
  *
  * 只改图层属性（位移 / 转角 / 透明度），书脊内容只录制一次；背光压暗另用 [shelfFaceShade] 覆盖层。
  * 书脊是直角、不裁切：它是这本书的装订边，和封面是一体的，切了角就像两块拼起来的（倒角只在封面开口那一侧）；
@@ -591,7 +626,7 @@ internal fun Modifier.shelfFaceShade(
 
 /**
  * 偏移 [offset] 的盒子正面 / 书脊背光压暗的浓度：正面转得越侧越暗，书脊越朝外越亮。
- * 左侧的书换边时会转过书脊朝外的角度、直到书脊正对，按书脊朝外算。翻开的书起飞时照着它画。
+ * 右侧的书换边时会转过书脊朝外的角度、直到书脊正对，按书脊朝外算。翻开的书起飞时照着它画。
  */
 internal fun ShelfGeometry.faceShade(offset: Float, spine: Boolean): Float {
     val t = (abs(yaw(offset)) / maxTurn).coerceAtMost(1f)
@@ -647,12 +682,18 @@ private fun sharedEdge(geometry: ShelfGeometry, yaw: Float, turn: Float): Float 
 
 /**
  * 搁板上的倒影与接触阴影：在盒子下方镜像绘制一份内容并向下淡出；盒子抬起时倒影随之离开搁板。
- * 放在盒子姿态（抬起 / 缩放）之外，以搁板线 [floorY] 为镜面。
+ * 放在盒子姿态（抬起 / 缩放）之外，以搁板接触线 [floorY] 为镜面。
  *
- * 倒影要一个离屏层做渐隐遮罩，只给当前那盒和左右相邻的书画（离开 [REFLECTION_RANGE] 本以外的书脊倒影
- * 本来就细得看不出，逐本开离屏层会让渲染线程每帧多花好几毫秒），并随距离淡出，不会突然消失。
+ * 视口内（含部分可见）的每本书均绘制倒影，透明度按距视口中心横向距离平滑衰减但不消失，
+ * 并裁剪在接触线与搁板前缘之间。
  */
 internal fun Modifier.shelfReflection(
+    state: PagerState,
+    page: Int,
+    geometry: ShelfGeometry,
+    rowShift: () -> Float,
+    rail: ShelfRail,
+    viewport: Float,
     offsetProvider: () -> Float,
     floorY: Float,
     bookHeight: Float,
@@ -672,12 +713,13 @@ internal fun Modifier.shelfReflection(
     val bodyPaint = Paint()
     val reflectionPaint = Paint()
     val bodyBounds = Rect(0f, 0f, width, height)
+    val sideMargin = maxOf(geometry.coverWidth * 0.35f, width * 0.5f)
     val bleed = REFLECTION_MASK_BLEED * density
     val maskStartY = floorY
     val maskEndY = floorY + reflectionHeight
-    val maskTopLeft = Offset(-bleed, maskStartY - bleed)
-    val maskSize = Size(width + bleed * 2f, reflectionHeight + bleed * 2f)
-    val fullReflectionBounds = Rect(0f, floorY, width, maskEndY)
+    val maskTopLeft = Offset(-sideMargin - bleed, maskStartY - bleed)
+    val maskSize = Size(width + (sideMargin + bleed) * 2f, reflectionHeight + bleed * 2f)
+    val fullReflectionBounds = Rect(-sideMargin, floorY, width + sideMargin, maskEndY)
     val contactRadiusX = width * CONTACT_SPREAD / 2f
     val contactRadiusY = reflectionHeight * SHADOW_HEIGHT_RATIO / 2f
     val contactCenter = Offset(width / 2f, floorY)
@@ -696,6 +738,7 @@ internal fun Modifier.shelfReflection(
     val maskBrush = if (reflectionHeight > 0f) {
         Brush.verticalGradient(
             0f to Color.Black,
+            0.48f to Color.Black.copy(alpha = 0.56f),
             1f to Color.Transparent,
             startY = maskStartY,
             endY = maskEndY,
@@ -713,8 +756,8 @@ internal fun Modifier.shelfReflection(
         val bAlpha = bodyAlpha().coerceIn(0f, 1f)
         val gAlpha = groundAlpha().coerceIn(0f, 1f)
         if (bAlpha <= 0.001f && gAlpha <= 0.001f) return@onDrawWithContent
-        val offset = offsetProvider()
-        val hero = shelfHeroness(offset)
+        val localOffset = offsetProvider()
+        val hero = shelfHeroness(localOffset)
         // 被抽出来的那一盒悬在背板前：身后一团向右下方散开的模糊投影，随书离开/落回平滑淡出渐显
         if (hero > 0.02f && gAlpha > 0.005f) {
             val h = bookHeight * (1f + HERO_SCALE * hero)
@@ -755,24 +798,44 @@ internal fun Modifier.shelfReflection(
             drawContent()
             drawContext.canvas.restore()
         }
-        val nearness = (1f - (abs(offset) - 1f) / (REFLECTION_RANGE - 1f)).coerceIn(0f, 1f)
-        val alpha = reflectionAlpha * nearness * gAlpha
-        if (maskBrush == null || alpha <= 0.01f) return@onDrawWithContent
-        // 固定使用完整倒影离屏尺寸，避免每帧动态变更 Bounds 引发 Skia 反复创建与驱逐 Scratch RenderTarget
-        drawContext.canvas.saveLayer(fullReflectionBounds, reflectionPaint)
-        withTransform({ scale(1f, -1f, pivot = contactCenter) }) {
-            this@onDrawWithContent.drawContent()
-        }
-        drawRect(
-            brush = maskBrush,
-            topLeft = maskTopLeft,
-            size = maskSize,
-            alpha = alpha.coerceIn(0f, 1f),
-            blendMode = BlendMode.DstIn,
+        val realOffset = state.shelfOffset(page)
+        val railX = geometry.centerX(realOffset) + rowShift()
+        val centerScreenX = viewport * 0.5f + rail.screenX(railX)
+        val halfW = 0.5f * geometry.visibleWidth(abs(geometry.yaw(realOffset))) *
+            shelfPoseScale(realOffset) * rail.scale(railX)
+        val alpha = shelfViewportReflectionAlpha(
+            centerScreenX = centerScreenX,
+            minScreenX = centerScreenX - halfW,
+            maxScreenX = centerScreenX + halfW,
+            viewport = viewport,
+            baseAlpha = reflectionAlpha,
+            hero = hero,
+            groundAlpha = gAlpha,
         )
-        drawContext.canvas.restore()
+        if (maskBrush == null || alpha <= 0.01f) return@onDrawWithContent
+        clipRect(left = -sideMargin, top = floorY, right = width + sideMargin, bottom = maskEndY) {
+            // 固定使用完整倒影离屏尺寸，避免每帧动态变更 Bounds 引发 Skia 反复创建与驱逐 Scratch RenderTarget
+            drawContext.canvas.saveLayer(fullReflectionBounds, reflectionPaint)
+            withTransform({
+                val overflow = shelfReflectionOverflow(liftPx * hero, reflectionHeight)
+                if (overflow > 0f) translate(top = -overflow)
+                scale(1f, -1f, pivot = contactCenter)
+            }) {
+                this@onDrawWithContent.drawContent()
+            }
+            drawRect(
+                brush = maskBrush,
+                topLeft = maskTopLeft,
+                size = maskSize,
+                alpha = alpha,
+                blendMode = BlendMode.DstIn,
+            )
+            drawContext.canvas.restore()
+        }
     }
 }
+
+internal fun shelfReflectionOverflow(lift: Float, depth: Float): Float = (lift - depth * 0.8f).coerceAtLeast(0f)
 
 private object ElevationShadowCache {
     private const val SCALE = 0.25f
@@ -911,14 +974,34 @@ internal class ShelfCaseColors(
     val glow: Color,
 )
 
+/** 计算水平搁板上表面后缘纵坐标（位于书背之后，让书脚稳稳落在板面接触线上）。 */
+internal fun shelfBoardBackY(
+    floorY: Float,
+    bookHeight: Float,
+    coverWidth: Float,
+    viewport: Float,
+): Float {
+    val safeHeight = bookHeight.coerceAtLeast(1f)
+    val eyeHeight = (safeHeight * BOARD_EYE_HEIGHT_RATIO).coerceAtLeast(1f)
+    val focalLength = maxOf(
+        safeHeight * BOARD_FOCAL_HEIGHT_RATIO,
+        viewport.coerceAtLeast(0f) * BOARD_FOCAL_VIEWPORT_RATIO,
+    ).coerceAtLeast(1f)
+    val backZ = focalLength + coverWidth.coerceAtLeast(0f) * SHELF_BACK_DEPTH_RATIO
+    return floorY - eyeHeight * (1f - focalLength / backZ)
+}
+
 /**
  * 零 per-frame 分配的书柜搁板修饰符（静态路径与 4 枚背景渐变画刷随尺寸/主题预构建，
- * 每帧仅偏移预缓存的白光单位着色器并通过 [ColorFilter.tint] 调制发光色）。
+ * 搁板上表面从后缘（书背之后）延伸到前缘（接触线 [floorY] 之前），
+ * 接触线处仅压一条柔和环境暗带而不画亮白边线，清晰呈现「书立于水平板面上」的空间关系）。
  */
 internal fun Modifier.shelfCase(
     positionProvider: () -> Float,
     shiftProvider: () -> Float,
     rail: ShelfRail,
+    viewport: Float,
+    coverWidthPx: Float,
     floorY: Float,
     depth: Float,
     edge: Float,
@@ -936,8 +1019,11 @@ internal fun Modifier.shelfCase(
     val rightScale = rail.scale(farX)
     val leftX = width / 2f + rail.screenX(-farX)
     val rightX = width / 2f + rail.screenX(farX)
-    val leftFloor = floorY + rail.lift(-farX)
-    val rightFloor = floorY + rail.lift(farX)
+    val backY = shelfBoardBackY(floorY, bookHeight, coverWidthPx, viewport)
+    val leftBack = backY + rail.lift(-farX)
+    val rightBack = backY + rail.lift(farX)
+    val leftContact = floorY + rail.lift(-farX)
+    val rightContact = floorY + rail.lift(farX)
     val spanX = rightX - leftX
     val invSpan = if (abs(spanX) < 1e-4f) 0f else 1f / spanX
 
@@ -954,10 +1040,10 @@ internal fun Modifier.shelfCase(
     } else null
 
     val aoCenterX = width / 2f
-    val aoFloor = if (invSpan == 0f) leftFloor else leftFloor + (rightFloor - leftFloor) * ((aoCenterX - leftX) * invSpan)
-    val aoCenter = Offset(aoCenterX, aoFloor)
+    val aoContact = if (invSpan == 0f) leftContact else leftContact + (rightContact - leftContact) * ((aoCenterX - leftX) * invSpan)
+    val aoCenter = Offset(aoCenterX, aoContact)
     val aoRadius = width * AO_RADIUS
-    val slantDegrees = Math.toDegrees(kotlin.math.atan2((rightFloor - leftFloor).toDouble(), spanX.toDouble())).toFloat()
+    val slantDegrees = Math.toDegrees(kotlin.math.atan2((rightContact - leftContact).toDouble(), spanX.toDouble())).toFloat()
     val aoBrush = if (aoRadius > 0.5f) {
         Brush.radialGradient(
             0f to colors.wallShade,
@@ -977,18 +1063,45 @@ internal fun Modifier.shelfCase(
         )
     } else null
 
+    val leftFront = leftContact + depth * leftScale
+    val rightFront = rightContact + depth * rightScale
+    val topMinY = minOf(leftBack, rightBack)
+    val topMaxY = maxOf(leftFront, rightFront)
+    val contactStop = ((floorY - topMinY) / (topMaxY - topMinY).coerceAtLeast(1f)).coerceIn(0.05f, 0.9f)
     val boardTopPath = Path().apply {
-        moveTo(leftX, leftFloor)
-        lineTo(rightX, rightFloor)
-        lineTo(rightX, rightFloor + depth * rightScale)
-        lineTo(leftX, leftFloor + depth * leftScale)
+        moveTo(leftX, leftBack)
+        lineTo(rightX, rightBack)
+        lineTo(rightX, rightFront)
+        lineTo(leftX, leftFront)
         close()
     }
+    // 水平板面纵深渐变：后缘（书背处）略暗，越往板前缘越受光，形成清晰的水平透视平面
+    val boardRearColor = androidx.compose.ui.graphics.lerp(colors.board, colors.wallShade, 0.24f)
+        .copy(alpha = (colors.board.alpha * 0.82f).coerceIn(0f, 1f))
+    val boardContactColor = colors.board.copy(alpha = (colors.board.alpha * 0.92f).coerceIn(0f, 1f))
     val boardTopBrush = Brush.verticalGradient(
-        0f to colors.board.copy(alpha = colors.board.alpha * 0.7f),
+        0f to boardRearColor,
+        contactStop to boardContactColor,
         1f to colors.board,
-        startY = minOf(leftFloor, rightFloor),
-        endY = maxOf(leftFloor + depth * leftScale, rightFloor + depth * rightScale),
+        startY = topMinY,
+        endY = topMaxY,
+    )
+
+    // 接触线柔暗带：把一排书的脚稳稳压在水平板面上（中心沿 floorY，向上下自然淡出，没有生硬水平切线）
+    val contactBandHalf = (bookHeight * 0.032f).coerceIn(6f * density, 18f * density)
+    val contactBandPath = Path().apply {
+        moveTo(leftX, leftContact - contactBandHalf)
+        lineTo(rightX, rightContact - contactBandHalf)
+        lineTo(rightX, rightContact + contactBandHalf)
+        lineTo(leftX, leftContact + contactBandHalf)
+        close()
+    }
+    val contactBandBrush = Brush.verticalGradient(
+        0f to Color.Transparent,
+        0.45f to colors.wallShade.copy(alpha = colors.wallShade.alpha * 0.55f),
+        1f to Color.Transparent,
+        startY = minOf(leftContact, rightContact) - contactBandHalf,
+        endY = maxOf(leftContact, rightContact) + contactBandHalf,
     )
 
     val poolRadius = width * POOL_RADIUS
@@ -1003,8 +1116,6 @@ internal fun Modifier.shelfCase(
         )
     } else null
 
-    val leftFront = leftFloor + depth * leftScale
-    val rightFront = rightFloor + depth * rightScale
     val boardEdgePath = Path().apply {
         moveTo(leftX, leftFront)
         lineTo(rightX, rightFront)
@@ -1027,8 +1138,8 @@ internal fun Modifier.shelfCase(
         endY = maxOf(leftFront, rightFront) + edge + under * leftScale,
     )
     val frontRimStroke = 1.2f * density
-    val backRimColor = colors.rim.copy(alpha = colors.rim.alpha * 0.6f)
-    val backRimStroke = 1f * density
+    val backRimColor = colors.rim.copy(alpha = colors.rim.alpha * 0.25f)
+    val backRimStroke = 0.75f * density
 
     var lastGlowRgb = Int.MIN_VALUE
     var lastGlowFilter: ColorFilter? = null
@@ -1049,17 +1160,9 @@ internal fun Modifier.shelfCase(
                 drawCircle(wallBrush, radius = glowRadius, center = glowCenter)
             }
         }
-        if (aoBrush != null) {
-            withTransform({
-                rotate(slantDegrees, pivot = aoCenter)
-                scale(1f, AO_SQUASH, pivot = aoCenter)
-            }) {
-                drawCircle(aoBrush, radius = aoRadius, center = aoCenter)
-            }
-        }
         val settled = 1f - 2f * abs(position - position.roundToInt())
         val heroX = width / 2f + rail.screenX(shift)
-        val heroFloor = if (invSpan == 0f) leftFloor else leftFloor + (rightFloor - leftFloor) * ((heroX - leftX) * invSpan)
+        val heroFloor = if (invSpan == 0f) leftContact else leftContact + (rightContact - leftContact) * ((heroX - leftX) * invSpan)
         if (haloUnitBrush != null) {
             val haloAlpha = (glow.alpha * 0.55f * settled).coerceIn(0f, 1f)
             if (haloAlpha > 0.002f) {
@@ -1070,6 +1173,15 @@ internal fun Modifier.shelfCase(
             }
         }
         drawPath(boardTopPath, boardTopBrush)
+        drawPath(contactBandPath, contactBandBrush)
+        if (aoBrush != null) {
+            withTransform({
+                rotate(slantDegrees, pivot = aoCenter)
+                scale(1f, AO_SQUASH, pivot = aoCenter)
+            }) {
+                drawCircle(aoBrush, radius = aoRadius, center = aoCenter)
+            }
+        }
         if (poolUnitBrush != null) {
             val poolAlpha = (glow.alpha * POOL_STRENGTH * (0.45f + 0.55f * settled)).coerceIn(0f, 1f)
             if (poolAlpha > 0.002f) {
@@ -1085,7 +1197,7 @@ internal fun Modifier.shelfCase(
         drawPath(boardEdgePath, colors.boardEdge)
         drawLine(colors.rim, Offset(leftX, leftFront), Offset(rightX, rightFront), strokeWidth = frontRimStroke)
         drawPath(underPath, underBrush)
-        drawLine(backRimColor, Offset(leftX, leftFloor), Offset(rightX, rightFloor), strokeWidth = backRimStroke)
+        drawLine(backRimColor, Offset(leftX, leftBack), Offset(rightX, rightBack), strokeWidth = backRimStroke)
     }
 }
 
@@ -1251,7 +1363,7 @@ internal fun DrawScope.drawShelfCase(
 }
 
 /** 搁板前沿以下（前沿厚度 + 板下软影）占用的高度（dp）。 */
-internal const val SHELF_BOARD_EDGE = 5f
+internal const val SHELF_BOARD_EDGE = 4f
 internal const val SHELF_BELOW_BOARD = SHELF_BOARD_EDGE + 16f
 
 /** 底部控制条两端橡皮筋视觉拉出位移（渐近阻力曲线，严格有界于 ±[maxPullPx] 内）。 */
@@ -1701,7 +1813,7 @@ internal suspend fun PagerState.settleScrub(page: Int) {
 
 /**
  * 底部滚动控制条的 Q 弹控制器：
- * - 旋钮一动（拖动、点按、跟着书架滑行），轨道上的线与刻度在它附近弹起一个小丘，高度由一根欠阻尼弹簧
+ * - 拖动轨道或点按轨道跳转时，轨道上的线与刻度在旋钮附近弹起一个小丘，高度由一根欠阻尼弹簧
  *   （[railBounce]）驱动：越快越高，停下后还会反向晃一两下再落定；旋钮自己随同一个量上下浮一点，线头始终接在旋钮上；
  * - 两端橡皮筋拉出与松手 Q 弹回位；
  * - 拖动气泡随水平速度柔和微倾。
@@ -1713,6 +1825,11 @@ internal class ShelfScrubberMotion(private val scope: CoroutineScope) {
     private val railBounceState = mutableFloatStateOf(0f)
     private val rubberState = mutableFloatStateOf(0f)
     private val bubbleTiltState = mutableFloatStateOf(0f)
+
+    private val railWakeSignal = Channel<Unit>(Channel.CONFLATED)
+    private var lastRailMoveNanos = 0L
+    private var railTarget = 0f
+    private var railAnimating = false
 
     private var rubberJob: Job? = null
     private var tiltJob: Job? = null
@@ -1727,33 +1844,31 @@ internal class ShelfScrubberMotion(private val scope: CoroutineScope) {
      * 单协程驱动旋钮移动引起的轨道 Q 弹（零每帧协程取消与重建，闲置时零功耗挂起）：
      * 与旧 `Animatable(RAIL_SPRING)` + `delay(70ms)` 回零行为数值同源。
      */
-    suspend fun trackKnob(pagerState: PagerState, knobSeek: ShelfKnobSeek, count: Int) {
-        if (!MotionMode.enhanced || !ValueAnimator.areAnimatorsEnabled()) {
+    suspend fun animateRail(pagerState: PagerState, knobSeek: ShelfKnobSeek, count: Int) {
+        try {
+            if (!MotionMode.enhanced || !ValueAnimator.areAnimatorsEnabled()) return
+            runRailSpring(pagerState, knobSeek, count)
+        } finally {
             railBounceState.floatValue = 0f
-            return
+            railAnimating = false
+            railWakeSignal.tryReceive()
         }
-        val spec = FloatSpringSpec(dampingRatio = 0.34f, stiffness = 380f)
-        val wakeSignal = Channel<Unit>(Channel.CONFLATED)
-        var lastMoveEventNanos = 0L
-        var pendingTarget = 0f
-        var active = false
+    }
 
+    private suspend fun runRailSpring(pagerState: PagerState, knobSeek: ShelfKnobSeek, count: Int) {
+        val spec = FloatSpringSpec(dampingRatio = 0.34f, stiffness = 380f)
         coroutineScope {
             launch {
-                var lastPos = Float.NaN
+                var lastPos: Float? = null
                 var lastSampleNanos = 0L
-                snapshotFlow { knobSeek.position(pagerState.pagePosition()) }.collect { position ->
+                // 只在轨道点按跳转时采样 Pager；拖动轨道的位移由手势直接提交。
+                snapshotFlow {
+                    if (knobSeek.active) knobSeek.position(pagerState.pagePosition()) else null
+                }.collect { position ->
                     val now = System.nanoTime()
-                    if (!lastPos.isNaN() && count > 1) {
-                        val seconds = ((now - lastSampleNanos) / 1e9f).coerceIn(0.004f, 0.12f)
-                        val fps = (position - lastPos) / (count - 1) / seconds
-                        val fraction = (abs(fps) / RAIL_FULL_SPEED).coerceIn(0f, 1f)
-                        pendingTarget = fraction * RAIL_MAX_BOUNCE
-                        lastMoveEventNanos = now
-                        if (!active) {
-                            active = true
-                            wakeSignal.trySend(Unit)
-                        }
+                    val previous = lastPos
+                    if (position != null && previous != null) {
+                        onRailMove(position - previous, count, (now - lastSampleNanos) / 1e9f, RAIL_MAX_BOUNCE)
                     }
                     lastPos = position
                     lastSampleNanos = now
@@ -1761,10 +1876,10 @@ internal class ShelfScrubberMotion(private val scope: CoroutineScope) {
             }
 
             while (true) {
-                wakeSignal.receive()
+                railWakeSignal.receive()
                 var animVal = railBounceState.floatValue
                 var animVel = 0f
-                var segTarget = pendingTarget
+                var segTarget = railTarget
                 var segInitVal = animVal
                 var segInitVel = animVel
                 var segStartNanos = withFrameNanos { it }
@@ -1773,13 +1888,13 @@ internal class ShelfScrubberMotion(private val scope: CoroutineScope) {
                 while (true) {
                     val frameNanos = withFrameNanos { it }
                     val wallNow = System.nanoTime()
-                    val idleNanos = wallNow - lastMoveEventNanos
+                    val idleNanos = wallNow - lastRailMoveNanos
                     val wantTarget = if (idleNanos >= RAIL_REST_MILLIS * 1_000_000L) {
                         resting = true
                         0f
                     } else {
                         resting = false
-                        pendingTarget
+                        railTarget
                     }
                     val playNanos = (frameNanos - segStartNanos).coerceAtLeast(0L)
                     animVal = spec.getValueFromNanos(playNanos, segInitVal, segTarget, segInitVel)
@@ -1793,12 +1908,27 @@ internal class ShelfScrubberMotion(private val scope: CoroutineScope) {
                         segDurationNanos = if (wantTarget == 0f) spec.getDurationNanos(segInitVal, 0f, segInitVel) else Long.MAX_VALUE
                     } else if (resting && segTarget == 0f && playNanos >= segDurationNanos) {
                         railBounceState.floatValue = 0f
-                        active = false
+                        railAnimating = false
                         break
                     }
                     railBounceState.floatValue = animVal
                 }
             }
+        }
+    }
+
+    fun onRailDrag(pageDelta: Float, count: Int, dtSeconds: Float) {
+        onRailMove(pageDelta, count, dtSeconds, RAIL_DRAG_MAX_BOUNCE)
+    }
+
+    private fun onRailMove(pageDelta: Float, count: Int, dtSeconds: Float, maxBounce: Float) {
+        if (pageDelta == 0f || count <= 1 || !ValueAnimator.areAnimatorsEnabled()) return
+        val speed = abs(pageDelta) / (count - 1) / dtSeconds.coerceIn(0.004f, 0.12f)
+        railTarget = (speed / RAIL_FULL_SPEED).coerceIn(0f, 1f) * maxBounce
+        lastRailMoveNanos = System.nanoTime()
+        if (!railAnimating) {
+            railAnimating = true
+            railWakeSignal.trySend(Unit)
         }
     }
 
@@ -2395,12 +2525,22 @@ internal class ShelfRubberBand(private val maxPull: Float, private val scope: Co
  * 按住进度轨道（或在书架上慢慢拖）超过 1.5 秒后，越过每一本的轻点都会被当成「不是手指引起的」而丢掉。
  * 这里在按住期间的每个指针事件上续一次（只观察、不消费）。
  */
-internal fun Modifier.shelfTouchIntent(onTouchDown: () -> Unit = {}): Modifier = pointerInput(Unit) {
+internal fun Modifier.shelfTouchIntent(
+    onTouchDown: () -> Unit = {},
+    /** 书架上有没有手指按着变了（任一指针按下 / 全部抬起或被取消）。 */
+    onTouchingChanged: (touching: Boolean) -> Unit = {},
+): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
+        var touching = false
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             if (event.changes.any { it.changedToDown() }) onTouchDown()
-            if (event.changes.any { it.pressed }) MotionIntent.noteTouch()
+            val pressed = event.changes.any { it.pressed }
+            if (pressed) MotionIntent.noteTouch()
+            if (pressed != touching) {
+                touching = pressed
+                onTouchingChanged(pressed)
+            }
         }
     }
 }
@@ -2495,6 +2635,12 @@ internal val SHELF_SPINE_TURN = Math.toRadians(86.0).toFloat()
 /** 转角小于这个值时书脊几乎侧立成一条线，直接不画。 */
 private const val HIDDEN_SPINE_TURN = 0.02f
 
+/** 水平搁板顶面后缘透视延深参数（与盒高、视口宽及封面宽联动）。 */
+private const val BOARD_EYE_HEIGHT_RATIO = 0.28f
+private const val BOARD_FOCAL_HEIGHT_RATIO = 3.8f
+private const val BOARD_FOCAL_VIEWPORT_RATIO = 1.45f
+private const val SHELF_BACK_DEPTH_RATIO = 1.18f
+
 /** 透视相机距离（× density）：足够远，转动时盒子不夸张变形。 */
 internal const val SHELF_FACE_CAMERA = 28f
 
@@ -2530,8 +2676,8 @@ internal const val RAIL_ANCHOR = 0f
 /** 正中那一盒侧转露出书脊的角度。 */
 internal val HERO_YAW = Math.toRadians(16.0).toFloat()
 
-/** 转得浅时左侧的书经过正对换边：在离正中这么多本以内转完（这一段封面几乎正对，宽度变化很小）。 */
-private const val LEFT_FLIP_RANGE = 0.3f
+/** 转得浅时右侧的书经过正对换边：在离正中这么多本以内转完（这一段封面几乎正对，宽度变化很小）。 */
+private const val RIGHT_FLIP_RANGE = 0.3f
 
 
 /** 悬浮投影：模糊半径、向右偏移、向下错开（dp）与浓度倍数。 */
@@ -2570,8 +2716,10 @@ private const val HERO_Z = 200f
 /** 正面保持倒角裁切的范围（离当前位置多少本以内）。 */
 private const val FRONT_CLIP_RANGE = 0.75f
 
-/** 画倒影的范围（离当前位置多少本以内；1 本以内满强度，之后线性淡出）。 */
-private const val REFLECTION_RANGE = 1.8f
+/** 视口倒影：视口两端边缘衰减比例、抬起时的衰减比例与视口外平滑退场余量（× 视口宽）。 */
+private const val REFLECTION_EDGE_ATTENUATION = 0.45f
+private const val REFLECTION_LIFT_FADE = 0f
+private const val REFLECTION_VIEWPORT_MARGIN_RATIO = 0.15f
 
 /** 倒影遮罩向离屏层外多盖出的宽度（dp）。 */
 private const val REFLECTION_MASK_BLEED = 2f
@@ -2624,6 +2772,7 @@ private const val TRACK_BOUNCE_REACH = 58f
 private const val TRACK_BOUNCE_STEP = 5f
 private const val RAIL_FULL_SPEED = 1.1f
 private const val RAIL_MAX_BOUNCE = 6f
+private const val RAIL_DRAG_MAX_BOUNCE = 4f
 private const val SCRUBBER_DRAG_IDLE_MILLIS = 50L
 
 /**

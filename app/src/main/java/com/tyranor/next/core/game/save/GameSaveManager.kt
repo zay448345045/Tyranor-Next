@@ -215,8 +215,8 @@ class GameSaveManager(private val context: Context) {
         }
         // Ruffle 的 SWF 记录指向文件本身，且外置模块没有 App 可管理的文件存档接口；
         // 先于目录解析返回，避免 SWF 文件 URI 落到「无法解析游戏目录」的误导文案。
-        // Impacto 同理：存档在外置宿主 APK 的私有目录内
-        if (game.engine == EngineType.RUFFLE || game.engine == EngineType.IMPACTO) {
+        // MAGES. 与 ShiinaRio 的存档由各自宿主管理，位于宿主专属目录。
+        if (game.engine == EngineType.RUFFLE || game.engine == EngineType.IMPACTO || game.engine == EngineType.SHIINARIO) {
             return SaveLocation(
                 null,
                 R.string.save_location_engine_no_file_interface,
@@ -341,6 +341,7 @@ class GameSaveManager(private val context: Context) {
             EngineType.ETHORNELL,
             // IMPACTO 的存档在外置宿主 APK 的私有外部目录内，本 App 无法读写，因此不提供文件存档管理
             EngineType.IMPACTO,
+            EngineType.SHIINARIO,
             EngineType.PSP, EngineType.NINTENDO_SWITCH, EngineType.CATSYSTEM2, EngineType.PC,
             // ANDROID_APP 在函数开头已提前返回（无文件存档接口），此分支仅为 when 完备性
             EngineType.ANDROID_APP ->
@@ -611,13 +612,19 @@ class GameSaveManager(private val context: Context) {
         if (!source.isDirectory) throw GameSaveException(SaveErrorCode.NO_EXPORTABLE_FILES)
         val rename = exportRename(game.engine, format)
         val encodePayload = exportPayloadEncoder(game.engine, format)
+        // 只有最终条目名是标准存档名时才转码：重命名映射做不到的键会保留原名
+        // （如插件自定义的 `plugin.bin`），把它的明文 JSON 压成 deflate 会让导入侧
+        // 按字节复制回来后无法还原。
+        val standardNameOnly: (String) -> Boolean = { name ->
+            RpgSaveFormat.isStandardName(name.substringAfterLast('/'), game.engine)
+        }
         val output = appContext.contentResolver.openOutputStream(destinationUri, "w")
             ?: throw GameSaveException(SaveErrorCode.CREATE_EXPORT_ZIP)
         ZipOutputStream(output).use { zip ->
             val entries = mutableSetOf<String>()
             val count = writeZipContents(
                 source, source, zip, entries, excludeFor(game.engine), rename,
-                location.mirrorForced, strictPaths, encodePayload,
+                location.mirrorForced, strictPaths, encodePayload, standardNameOnly,
             )
             if (count == 0) throw GameSaveException(SaveErrorCode.NO_EXPORTABLE_FILES)
             return count
@@ -1699,6 +1706,7 @@ class GameSaveManager(private val context: Context) {
             mirrorForced: Boolean = false,
             strict: Boolean = false,
             encodePayload: ((ByteArray) -> ByteArray)? = null,
+            shouldEncode: ((String) -> Boolean)? = null,
         ): Int {
             var written = 0
             val children = directory.listFiles()
@@ -1708,7 +1716,10 @@ class GameSaveManager(private val context: Context) {
                 if (strict && Files.isSymbolicLink(child.toPath())) throw GameSaveException(SaveErrorCode.SAVE_DIR_UNAVAILABLE)
                 if (child.isDirectory) {
                     if (strict) SavePathSafety.requireSafeRoot(child)
-                    written += writeZipContents(root, child, zip, entries, exclude, rename, mirrorForced, strict, encodePayload)
+                    written += writeZipContents(
+                        root, child, zip, entries, exclude, rename, mirrorForced, strict,
+                        encodePayload, shouldEncode,
+                    )
                 } else if (child.isFile && includesSaveFile(child, mirrorForced)) {
                     if (strict) SavePathSafety.requireSafeFile(root, child)
                     val relative = root.toPath().relativize(child.toPath()).toString()
@@ -1721,9 +1732,13 @@ class GameSaveManager(private val context: Context) {
                     val safeName = if (renamedName != null && renamedName !in entries) renamedName else safeZipEntryName(relative)
                     if (!entries.add(safeName)) return@forEach
                     zip.putNextEntry(ZipEntry(safeName).apply { time = child.lastModified() })
-                    // 载荷转码只改内容、不改条目名；无转码时保持原来的流式复制（大文件不整读进内存）
-                    if (encodePayload != null) {
-                        zip.write(encodePayload(child.readBytes()))
+                    // 载荷转码只改内容、不改条目名；无转码时保持原来的流式复制（大文件不整读进内存）。
+                    // 只有**最终条目名是标准存档名**时才转码：重命名映射做不到的键会保留原名
+                    // （例如插件自定义的 `plugin.bin`），它们的明文 JSON 一旦被压成 deflate，
+                    // 导入侧按字节复制回来、转换层也不会还原，那个文件就永久坏了。
+                    val encodeThis = encodePayload != null && (shouldEncode?.invoke(safeName) ?: true)
+                    if (encodeThis) {
+                        zip.write(encodePayload!!.invoke(child.readBytes()))
                     } else {
                         FileInputStream(child).use { input -> input.copyTo(zip) }
                     }

@@ -173,13 +173,16 @@ object RpgSaveFormat {
     /**
      * 是否为明文 JSON 载荷。
      *
-     * `JsonEx.stringify`/`objectToJson` 的输出以 `{` 起；zlib 容器的首字节固定是 `0x78`
-     * （CM=8, CINFO=7），raw deflate 的首字节低 3 位为 BFINAL+BTYPE（BTYPE ∈ 00/01/10），
-     * 即首字节模 8 ∈ {0,1,2,4,5,6}，而 `'{'` = 0x7B = 123，123 mod 8 = 3——**不可能** collide。
-     * 因此只判首字节即可，无需尝试解压。
+     * 根节点可能是**对象或数组**：`global` 存档就是数组（MZ 的 `DataManager._globalInfo`
+     * 初始化为 `[]`，`saveGlobalInfo` 原样存它）。只认 `{` 会让数组根节点的 `global`
+     * 在导出时不被压缩、在导入时被当作坏载荷拒绝。
+     *
+     * 判据：zlib 容器首字节固定 `0x78`（CM=8, CINFO=7），raw deflate 首字节低 3 位为
+     * BFINAL+BTYPE（BTYPE ∈ 00/01/10），即首字节低 4 位恒为 8；而 `'{'` = 0x7B（mod 8 = 3）、
+     * `'['` = 0x5B（低 4 位 = 0xB），**都不可能** collide。因此只判首字节即可，无需尝试解压。
      */
     private fun looksLikePlainJson(payload: ByteArray): Boolean =
-        payload.isNotEmpty() && payload[0] == '{'.code.toByte()
+        payload.isNotEmpty() && (payload[0] == '{'.code.toByte() || payload[0] == '['.code.toByte())
 
     // ===== 路径解析 =====
 
