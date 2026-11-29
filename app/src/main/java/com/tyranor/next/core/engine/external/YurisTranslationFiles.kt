@@ -8,7 +8,9 @@ import android.os.Build
 import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -30,8 +32,21 @@ object YurisTranslationFiles {
     /** 翻译文件格式标识，与宿主导出的模板一致；改格式必须两端同步。 */
     private const val SCHEMA = "yuris-translate-1"
 
+    /** 导入文件扩展名（小写比较）；新导入文件沿用该扩展名。 */
+    private const val DOT_JSON = ".json"
+
     /** 导出默认文件名的标题长度上限（码点数）。 */
     private const val MAX_NAME_CODE_POINTS = 80
+
+    /** 导入文件基础名的长度上限（码点数），为时间戳后缀留出字节余量。 */
+    private const val MAX_IMPORT_BASE_CODE_POINTS = 64
+
+    /** 按码点截断到 [max] 个字符，不劈开代理对（扩展汉字 / emoji）。 */
+    private fun takeCodePoints(s: String, max: Int): String {
+        val count = s.codePointCount(0, s.length)
+        if (count <= max) return s
+        return s.substring(0, s.offsetByCodePoints(0, max))
+    }
 
     /**
      * 导入结果按失败原因分型：UI 按类型映射文案（超限 / 格式无效 / 读取失败是三种
@@ -51,54 +66,80 @@ object YurisTranslationFiles {
     }
 
     /**
-     * 把用户选择的翻译文件（任意文件名，须为 `.json`）复制到
-     * `filesDir/yuris/translate/<game-hash>/`，保留原文件名以便设置页显示来源。
+     * 把用户选择的翻译文件（任意文件名，须为 `.json`）导入到
+     * `filesDir/yuris/translate/<game-hash>/`。同名旧导入**不会被覆盖**：
+     * 新文件追加导入时间戳，正在被现有配置引用的旧翻译在校验失败 / 取消 /
+     * 放弃保存时都原样保留，直到配置替换后才成为孤儿（可重新导入同路径找回）。
      *
-     * 所有失败路径（超限、格式不符、IO 异常、取消）都会删除已写入的半截文件，
-     * 不在私有目录留垃圾；取消原样抛出（不属于失败）。
+     * 所有失败路径——超限、格式不符、IO 异常、取消（含成功结果在 `withContext`
+     * 返回调度阶段被取消丢弃）——都只删除本次导入创建的文件；取消原样抛出。
      */
-    suspend fun importToPrivate(context: Context, gameId: String, uri: Uri): TranslationImport =
-        withContext(Dispatchers.IO) {
-            // dest 提到 try 外：每条失败路径都经 finally 清理，成功时 accepted 已置位跳过。
-            val name = displayName(context, uri).substringAfterLast('/').substringAfterLast('\\')
-            val dir = File(context.filesDir, "yuris/translate/${gameHash(gameId)}")
-            val dest = File(dir, name)
-            var accepted = false
-            try {
+    suspend fun importToPrivate(context: Context, gameId: String, uri: Uri): TranslationImport {
+        // created 提到 withContext 外：成功结果被取消丢弃时（coroutines 1.10.2 的
+        // withContext 会在返回调度阶段抛取消并丢掉结果），外层 catch 负责清掉本次文件。
+        var created: File? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val name = displayName(context, uri).substringAfterLast('/').substringAfterLast('\\')
                 if (!name.endsWith(".json", ignoreCase = true)) {
                     return@withContext TranslationImport.InvalidFormat
                 }
+                val dir = File(context.filesDir, "yuris/translate/${gameHash(gameId)}")
                 if (!dir.exists() && !dir.mkdirs()) return@withContext TranslationImport.Failed
-                // 边写边限长：先整份复制再查大小会让超大文件把应用私有目录写满。
-                val written = context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            total += read
-                            if (total > MAX_BYTES) return@withContext TranslationImport.TooLarge
-                            output.write(buffer, 0, read)
+                // 独立暂存文件：绝不截断可能正被现有配置引用的旧翻译；
+                // 本函数的失败清理只删除这一个新文件。基础名做空值兜底并按码点
+                // 限长（ext4 单文件名上限 255 字节，CJK 每字 3 字节，时间戳后缀
+                // 还要占 14 字节，超长会在创建时报 ENAMETOOLONG）。
+                val base = takeCodePoints(
+                    name.substring(0, name.length - DOT_JSON.length).ifBlank { "translate" },
+                    MAX_IMPORT_BASE_CODE_POINTS,
+                )
+                val staging = File(dir, "$base.${System.currentTimeMillis()}$DOT_JSON")
+                created = staging
+                var accepted = false
+                try {
+                    // 边写边限长：先整份复制再查大小会让超大文件把应用私有目录写满；
+                    // 循环内检查取消，长复制不至于无视取消请求跑完。
+                    val written = context.contentResolver.openInputStream(uri)?.use { input ->
+                        staging.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_BYTES) return@withContext TranslationImport.TooLarge
+                                output.write(buffer, 0, read)
+                            }
+                            total
                         }
-                        total
+                    } ?: return@withContext TranslationImport.Failed
+                    if (written <= 0L) return@withContext TranslationImport.InvalidFormat
+                    val root = try {
+                        JSONObject(staging.readText())
+                    } catch (_: JSONException) {
+                        // 解析失败属于格式问题，按 InvalidFormat 分类，不落 IO 失败。
+                        return@withContext TranslationImport.InvalidFormat
                     }
-                } ?: return@withContext TranslationImport.Failed
-                if (written <= 0L) return@withContext TranslationImport.InvalidFormat
-                val root = JSONObject(dest.readText())
-                if (root.optString("schema") != SCHEMA) {
-                    return@withContext TranslationImport.InvalidFormat
+                    if (root.optString("schema") != SCHEMA) {
+                        return@withContext TranslationImport.InvalidFormat
+                    }
+                    accepted = true
+                    TranslationImport.Success(staging.absolutePath)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    TranslationImport.Failed
+                } finally {
+                    if (!accepted) staging.delete()
                 }
-                accepted = true
-                TranslationImport.Success(dest.absolutePath)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                TranslationImport.Failed
-            } finally {
-                if (!accepted) dest.delete()
             }
+        } catch (cancelled: CancellationException) {
+            created?.delete()
+            throw cancelled
         }
+    }
 
     /**
      * 显式组件启动宿主导出（与 `ACTION_RUN` 共用 [YurisHostContract.LAUNCH_ACTIVITY]）。
@@ -151,9 +192,7 @@ object YurisTranslationFiles {
             .replace(Regex("""[\\/:*?"<>|]+"""), "_")
         // 按码点截断：直接 take(80) 会把落在边界上的代理对劈成孤立代理
         // （扩展汉字 / emoji 标题），系统拒绝创建这样的文件名。
-        val codePointCount = base.codePointCount(0, base.length)
-        val endIndex = base.offsetByCodePoints(0, minOf(codePointCount, MAX_NAME_CODE_POINTS))
-        return base.substring(0, endIndex) + "-translate.json"
+        return takeCodePoints(base, MAX_NAME_CODE_POINTS) + "-translate.json"
     }
 
     private fun displayName(context: Context, uri: Uri): String = try {

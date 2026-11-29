@@ -319,7 +319,9 @@ private fun PerGameSettingsView(
     val yuris = yurisOverride ?: YurisOverride()
     var importingYurisTranslate by remember(gid) { mutableStateOf(false) }
     var exportingYurisTranslate by remember(gid) { mutableStateOf(false) }
-    var pendingYurisExport by remember(gid) { mutableStateOf<Uri?>(null) }
+    // 导出目标跨进程回收保存（Uri 是 Parcelable 可入 Bundle，同 PcGameAddDialog 的 dirUri）：
+    // 宿主在独立进程生成模板，返回时若本进程已被回收重启，丢掉目标会让成功导出白跑。
+    var pendingYurisExport by rememberSaveable(gid) { mutableStateOf<Uri?>(null) }
 
     val onsOverride = remember { mutableStateOf(PerGameSettingsStore.loadOnsOverride(ctx, gid) ?: JSONObject()) }
     var onsScoped by remember { mutableStateOf(onsBool(onsOverride.value, "scopedsavedir")) }
@@ -532,7 +534,10 @@ private fun PerGameSettingsView(
                 try {
                     when (val imported = YurisTranslationFiles.importToPrivate(ctx, gid, uri)) {
                         is YurisTranslationFiles.TranslationImport.Success -> {
-                            yurisOverride = yuris.copy(
+                            // 从当前覆盖状态更新，不用回调捕获的快照：导入期间其它覆盖项
+                            // （fps、破译开关等）仍可编辑，完成时若整对象回写会把这段
+                            // 等待里的修改悄悄回滚。
+                            yurisOverride = (yurisOverride ?: YurisOverride()).copy(
                                 translate = true,
                                 translateFile = imported.path,
                             )
