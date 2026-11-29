@@ -927,7 +927,7 @@ internal class ColumnNotesCard(
             canvas?.drawText(strings.brand, margin, y + 34f, brand)
             val titleX = margin + brand.measureText(strings.brand) + 28f
             canvas?.drawText(ellipsize(content.title, smallPaint, W - margin - titleX - 160f), titleX, y + 32f, smallPaint)
-            canvas?.let { drawRight(it, "VOL. $issue", W - margin, y + 32f, smallPaint) }
+            if (options.written) canvas?.let { drawRight(it, "VOL. $issue", W - margin, y + 32f, smallPaint) }
             canvas?.drawRect(margin, y + 56f, W - margin, y + 60f, rule)
             canvas?.drawRect(margin, y + 67f, W - margin, y + 68.5f, rule)
             return y + 68f + 60f
@@ -937,7 +937,7 @@ internal class ColumnNotesCard(
         canvas?.drawText(strings.brand, margin - 4f, y + 88f, mast)
         val meta = textPaint(bold, 23f, ink).apply { letterSpacing = 0.22f }
         canvas?.let {
-            drawRight(it, "VOL. $issue", W - margin, y + 46f, meta)
+            if (options.written) drawRight(it, "VOL. $issue", W - margin, y + 46f, meta)
             if (options.engine) drawRight(it, content.engine, W - margin, y + 82f, smallPaint)
         }
         y += 112f
@@ -1059,6 +1059,7 @@ internal fun verticalCells(text: String, rows: Int, signOff: String?, date: Stri
             if (row == 0 && wrapped && unit in HANGING_PUNCTUATION && cells.lastOrNull()?.column == column - 1) {
                 cells += VerticalCell(column - 1, rows, verticalForm(unit), VerticalMode.Hanging)
                 i++
+                if (i == units.size) column--
                 wrapped = false
                 continue
             }
@@ -1121,11 +1122,13 @@ internal fun verticalCells(text: String, rows: Int, signOff: String?, date: Stri
                     k++
                 }
             }
-            val start = (rows - units.size).coerceAtLeast(0)
-            units.take(rows).forEachIndexed { n, (u, mode) ->
-                cells += VerticalCell(col, start + n, u, if (mode == VerticalMode.Paired) VerticalMode.Paired else VerticalMode.Signature)
+            units.chunked(rows).forEach { chunk ->
+                val start = rows - chunk.size
+                chunk.forEachIndexed { n, (unit, mode) ->
+                    cells += VerticalCell(col, start + n, unit, mode)
+                }
+                col++
             }
-            col++
         }
         columns = col
     }

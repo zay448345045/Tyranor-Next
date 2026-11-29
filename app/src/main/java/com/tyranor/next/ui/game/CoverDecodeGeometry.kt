@@ -47,6 +47,8 @@ internal enum class CoverDecodeTier(val maxWidthPx: Int, val maxHeightPx: Int) {
     }
 
     companion object {
+        private val coverTiers = listOf(GRID, CARD, FLOW, FLOW_LARGE)
+
         /** 按卡片宽度取档位：档位数量有限，缓存 key 不会随窗口宽度无限膨胀。 */
         fun forWidth(widthPx: Int): CoverDecodeTier = when {
             widthPx <= GRID.maxWidthPx -> GRID
@@ -57,7 +59,7 @@ internal enum class CoverDecodeTier(val maxWidthPx: Int, val maxHeightPx: Int) {
 
         fun forCoverBox(widthPx: Int, targetAspect: Float): CoverDecodeTier {
             val heightPx = (widthPx / targetAspect).roundToInt()
-            return entries.firstOrNull { tier ->
+            return coverTiers.firstOrNull { tier ->
                 val (decodedWidth, decodedHeight) = coverTargetSize(tier, targetAspect)
                 decodedWidth >= widthPx && decodedHeight >= heightPx
             } ?: FLOW_LARGE

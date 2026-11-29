@@ -154,7 +154,7 @@ internal fun CoverCropEditor(
     val title = stringResource(R.string.game_book_notes_crop_adjust)
     val cropDescription = stringResource(R.string.game_book_notes_crop_area)
     ImageViewerSystemBars()
-    BackHandler { if (active) onCancel() }
+    BackHandler(enabled = active, onBack = onCancel)
 
     Column(
         Modifier

@@ -549,8 +549,8 @@ private fun ShelfBookScene(
             Offset(centerX.toPx(), (frame.top + frame.pageHeight / 2).toPx())
         }
         val spread = morph.currentMode == ShelfBookLayoutMode.Spread
-        val activeLeafTab = if (spread) spreadLeafSource else tabMotion.selected
         var wasSpread by remember(morph) { mutableStateOf(spread) }
+        val activeLeafTab = if (spread || (wasSpread && pages.turned)) spreadLeafSource else tabMotion.selected
         // 只在跨单双页时接力分栏。整页已有形变动效，分栏直接停在接力位置。
         LaunchedEffect(spread) {
             if (wasSpread == spread) return@LaunchedEffect
@@ -562,7 +562,7 @@ private fun ShelfBookScene(
             } else {
                 val leftTab = leftTabMotion.selected
                 leftTabMotion.snapTo(leftTab)
-                tabMotion.snapTo(leftTab)
+                tabMotion.snapTo(if (pages.turned) spreadLeafSource else leftTab)
             }
         }
         val glowFilter = remember(tint) { ColorFilter.tint(tint.copy(alpha = 1f), BlendMode.Modulate) }
@@ -1371,6 +1371,7 @@ private fun shelfPaperGrain(dark: Boolean): ImageBitmap {
 }
 
 internal val LocalShelfBookBackTarget = compositionLocalOf<ShelfBookLeaf?> { null }
+internal val LocalShelfBookPageScroll = compositionLocalOf<ScrollState?> { null }
 
 @Composable
 internal fun ShelfBookLeafBackHandler(enabled: Boolean, onBack: () -> Unit) {
@@ -1984,7 +1985,9 @@ private fun ShelfBookSpreadLeftPage(
                 val pageScroll = rememberScrollState()
                 Column(Modifier.fillMaxSize().shelfBookScrollFade(pageScroll).verticalScroll(pageScroll)) {
                     header()
-                    body(true, Modifier)
+                    CompositionLocalProvider(LocalShelfBookPageScroll provides pageScroll) {
+                        body(true, Modifier)
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
@@ -2193,9 +2196,11 @@ private fun ShelfBookFramedCover(
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current.applicationContext
-    val sourceAspect by produceState(initialValue = game.coverUri?.let { shelfBookCoverAspects[it] }, game.coverUri) {
-        val uri = game.coverUri
-        value = if (uri.isNullOrBlank()) null else withContext(Dispatchers.IO) { readShelfBookCoverAspect(context, uri) }
+    val uri = game.coverUri
+    val sourceAspect by key(uri) {
+        produceState(initialValue = uri?.let { shelfBookCoverAspects[it] }, context) {
+            value = if (uri.isNullOrBlank()) null else withContext(Dispatchers.IO) { readShelfBookCoverAspect(context, uri) }
+        }
     }
     val aspect = (sourceAspect ?: (1f / BOOK_COVER_PLATE_ASPECT)).coerceIn(BOOK_PLATE_MIN_ASPECT, BOOK_PLATE_MAX_ASPECT)
     val plateWidth = minOf(width, maxHeight * aspect)
@@ -2545,7 +2550,9 @@ private fun ShelfBookPage(
         if (compact) {
             val pageScroll = rememberScrollState()
             Column(Modifier.fillMaxSize().shelfBookScrollFade(pageScroll).verticalScroll(pageScroll)) {
-                renderHeaderAndBody(true, Modifier)
+                CompositionLocalProvider(LocalShelfBookPageScroll provides pageScroll) {
+                    renderHeaderAndBody(true, Modifier)
+                }
             }
         } else {
             Column(Modifier.fillMaxSize()) {

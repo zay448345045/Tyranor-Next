@@ -33,14 +33,19 @@ object LocalGuideText {
         // 不是 UTF-16 却有 NUL：二进制文件
         if (bytes.any { it.toInt() == 0 }) return null
         strict(Charsets.UTF_8, bytes, 0)?.let { return accept(it, "UTF-8") }
-        val best = LEGACY_CHARSETS.mapNotNull { name ->
+        return LEGACY_CHARSETS.mapNotNull { name ->
             val charset = runCatching { Charset.forName(name) }.getOrNull() ?: return@mapNotNull null
-            val text = lenient(charset, bytes)
-            Triple(name, text, readabilityScore(text))
-        }.maxByOrNull { it.third } ?: return null
-        if (best.third <= 0) return null
-        return accept(best.second, best.first)
+            val text = strict(charset, bytes, 0) ?: return@mapNotNull null
+            val decoded = accept(text, name) ?: return@mapNotNull null
+            val score = readabilityScore(text)
+            if (score > 0 || (name == "windows-31j" && hasHalfWidthKanaText(decoded.text))) decoded to score else null
+        }.maxByOrNull { it.second }?.first
     }
+
+    private fun hasHalfWidthKanaText(text: String): Boolean =
+        text.count { !it.isWhitespace() } > 1 &&
+            text.any { it in '\uFF61'..'\uFF9F' } &&
+            text.all { it in ' '..'~' || it == '\n' || it in '\uFF61'..'\uFF9F' }
 
     /** 读出来的字像不像人写的：越高越像。只用于在几种旧编码之间挑一个。 */
     internal fun readabilityScore(text: String): Int {
@@ -122,13 +127,6 @@ object LocalGuideText {
     } catch (_: CharacterCodingException) {
         null
     }
-
-    private fun lenient(charset: Charset, bytes: ByteArray): String =
-        charset.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPLACE)
-            .onUnmappableCharacter(CodingErrorAction.REPLACE)
-            .decode(ByteBuffer.wrap(bytes))
-            .toString()
 
     private val LEGACY_CHARSETS = listOf("GB18030", "windows-31j", "Big5")
 
@@ -366,7 +364,8 @@ object LocalGuideText {
         var start = 0
         while (text.length - start > limit) {
             var end = start + limit
-            val newline = text.lastIndexOf('\n', end)
+            var newline = end
+            while (newline > start && text[newline] != '\n') newline--
             if (newline > start) {
                 add(text.substring(start, newline))
                 start = newline + 1

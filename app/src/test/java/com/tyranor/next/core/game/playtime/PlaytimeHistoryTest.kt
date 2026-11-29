@@ -110,6 +110,84 @@ class PlaytimeHistoryTest {
     }
 
     @Test
+    fun wallClockRollbackChangesCalendarTimeWithoutChangingSessionOrder() {
+        val firstLaunch = instant("2025-01-02T12:00:00Z")
+        val secondLaunch = instant("2025-01-01T10:00:00Z")
+        val records = listOf(
+            record("first", "first", 60_000, firstLaunch).copy(
+                wallStartedAtMillis = firstLaunch,
+                endedAtMillis = firstLaunch + 60_000,
+            ),
+            record("second", "second", 120_000, firstLaunch + 1).copy(
+                wallStartedAtMillis = secondLaunch,
+                endedAtMillis = secondLaunch + 120_000,
+            ),
+        )
+
+        val history = PlaytimeRecordLogic.historyFor("game://one", records, shanghai)
+
+        assertEquals(
+            listOf(PlaytimeSession("first", firstLaunch, 60_000), PlaytimeSession("second", secondLaunch, 120_000)),
+            history.sessions,
+        )
+        assertEquals(secondLaunch, history.firstPlayedAt)
+        assertEquals(firstLaunch + 60_000, history.lastPlayedAt)
+        assertEquals(listOf(PlaytimeDay(firstDay, 120_000), PlaytimeDay(firstDay + 1, 60_000)), history.days)
+        assertEquals(120_000L, PlaytimeRecordLogic.statsFor("game://one", records).lastSessionMillis)
+        val hours = PlaytimeSummary.hourSpread(history.sessions, shanghai)
+        assertEquals(120_000L, hours[18])
+        assertEquals(60_000L, hours[20])
+    }
+
+    @Test
+    fun lastPlayedAtUsesResumedSegmentEndAndKeepsOnlyActiveTime() {
+        val start = instant("2025-01-01T12:00:00Z")
+        val resumedEnd = instant("2025-01-02T12:10:00Z")
+        val records = listOf(
+            record("first", "session", 600_000, start, PlaytimeDay(firstDay, 600_000)).copy(
+                wallStartedAtMillis = start,
+                endedAtMillis = start + 600_000,
+            ),
+            record("resumed", "session", 600_000, start, PlaytimeDay(firstDay + 1, 600_000)).copy(
+                wallStartedAtMillis = start,
+                endedAtMillis = resumedEnd,
+            ),
+        )
+
+        val history = PlaytimeRecordLogic.historyFor("game://one", records, shanghai)
+
+        assertEquals(listOf(PlaytimeSession("session", start, 1_200_000)), history.sessions)
+        assertEquals(resumedEnd, history.lastPlayedAt)
+        assertEquals(1_200_000L, history.totalMillis)
+        assertDaysMatchTotal(history)
+    }
+
+    @Test
+    fun legacySegmentsRetainTheirEstimatedSessionEnd() {
+        val start = instant("2025-01-01T12:00:00Z")
+        val records = listOf(
+            record("first", "session", 600_000, start),
+            record("resumed", "session", 600_000, start),
+        )
+
+        val history = PlaytimeRecordLogic.historyFor("game://one", records, shanghai)
+
+        assertEquals(start + 1_200_000, history.lastPlayedAt)
+    }
+
+    @Test
+    fun closingCheckpointCanEndEarlierThanAnOlderSampleAfterClockRollback() {
+        val checkpoint = record("one", "session", 60_000, 100_000).copy(
+            wallStartedAtMillis = 100_000,
+            endedAtMillis = 160_000,
+        )
+        val closed = checkpoint.copy(closed = true, endedAtMillis = 110_000)
+
+        assertEquals(listOf(closed), PlaytimeRecordLogic.merge(listOf(closed, checkpoint)))
+        assertEquals(listOf(closed), PlaytimeRecordLogic.merge(listOf(checkpoint, closed)))
+    }
+
+    @Test
     fun legacyRecordCrossingMidnightIsSplitFromItsStart() {
         // 上海 23:30 开始，连续 90 分钟：当天 30 分钟、次日 60 分钟
         val start = instant("2025-01-01T15:30:00Z")
@@ -283,9 +361,9 @@ class PlaytimeHistoryTest {
         recordId: String,
         sessionId: String,
         durationMillis: Long,
-        startedAtMillis: Long,
+        sessionOrderMillis: Long,
         vararg days: PlaytimeDay,
     ) = PlaytimeRecordSnapshot(
-        recordId, sessionId, "game://one", durationMillis, startedAtMillis, false, 1, days.toList(),
+        recordId, sessionId, "game://one", durationMillis, sessionOrderMillis, false, 1, days.toList(),
     )
 }

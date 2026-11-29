@@ -1841,4 +1841,10 @@
     <!-- Book reader refresh footer -->
     <string name="game_book_reader_source_nextmoe">From NextMoe · updated %1$s</string>
     <string name="game_book_reader_refresh_failed">Couldn’t refresh. Previously loaded information was kept.</string>
+    <string name="game_book_notes_layout_grid_summary">Manuscript grid uses a fixed layout. Change the line style to restore the full-width cover.</string>
+    <string name="game_book_notes_vertical_fields_summary">The Vertical template omits the original title and playtime.</string>
+    <string name="game_book_local_remove_failed">Could not remove the imported guide. Try again.</string>
+    <string name="game_book_notes_read_failed">Could not read the letter. Try again.</string>
+    <string name="game_book_notes_write_failed">The letter has not been saved. Try again.</string>
+    <string name="game_book_screens_load_failed">Could not load the screenshot.</string>
 </resources>

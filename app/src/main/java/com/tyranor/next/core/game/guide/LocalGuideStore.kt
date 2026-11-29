@@ -45,7 +45,7 @@ data class LocalGuide(
     internal val bodyExtension: String = "txt",
 )
 
-/** 游戏目录里的一个 txt：相对路径与大小；[locator] 是读取它用的绝对路径或 SAF 文档 URI。 */
+/** 游戏目录里的一个 txt：[size] 为负数表示未知，[locator] 是绝对路径或 SAF 文档 URI。 */
 data class LocalGuideCandidate(
     val relativePath: String,
     val size: Long,
@@ -147,23 +147,27 @@ object LocalGuideStore {
         }
 
     /** 移除导入的攻略（只删本机副本，游戏目录里的原文件不动）。 */
-    fun remove(context: Context, gameUri: String) {
-        val state = stateOf(gameUri)
-        state.value = LocalGuideSlot(null)
-        writer.launch {
-            attemptBookCleanup({ Log.w(TAG, "Could not remove imported guide", it) }) {
-                writeLock.withLock {
-                    if (state.value?.guide == null) removeLocalGuideFiles(context.applicationContext.filesDir, gameUri)
-                }
-            }
+    suspend fun remove(context: Context, gameUri: String): Boolean = withContext(Dispatchers.IO) {
+        var removed = false
+        attemptBookCleanup({ Log.w(TAG, "Could not remove imported guide", it) }) {
+            removeAndWait(context, gameUri, ::reportBodyCleanupFailure)
+            removed = true
+        }
+        removed
+    }
+
+    internal suspend fun removeAndWait(context: Context, gameUri: String, report: (Exception) -> Unit) {
+        writeLock.withLock {
+            val filesDir = context.applicationContext.filesDir
+            // 元数据决定哪份正文会在重启后打开，删除它才算提交移除。
+            Files.deleteIfExists(localGuideFile(filesDir, gameUri, "json").toPath())
+            stateOf(gameUri).value = LocalGuideSlot(null)
+            removeUncommittedBodies(filesDir, gameUri, report)
         }
     }
 
-    internal suspend fun removeAndWait(context: Context, gameUri: String) {
-        writeLock.withLock {
-            stateOf(gameUri).value = LocalGuideSlot(null)
-            removeLocalGuideFiles(context.applicationContext.filesDir, gameUri)
-        }
+    private fun reportBodyCleanupFailure(failure: Exception) {
+        Log.w(TAG, "Could not clean up uncommitted guide body", failure)
     }
 
     /** 记下读到第几页：界面立即翻过去，落盘排在写入队列里（只改小小的 .json）。 */
@@ -253,7 +257,8 @@ object LocalGuideStore {
                 if (row[2] == DocumentsContract.Document.MIME_TYPE_DIR) {
                     if (depth < MAX_DEPTH) walk(id, "$prefix$name/", depth + 1)
                 } else if (isTxt(name)) {
-                    out += LocalGuideCandidate("$prefix$name", row[3] as Long, DocumentsContract.buildDocumentUriUsingTree(uri, id).toString())
+                    val size = (row[3] as Long).takeIf { it > 0L } ?: -1L
+                    out += LocalGuideCandidate("$prefix$name", size, DocumentsContract.buildDocumentUriUsingTree(uri, id).toString())
                 }
             }
         }
@@ -294,6 +299,10 @@ object LocalGuideStore {
     }
 
     private fun read(context: Context, gameUri: String): LocalGuide? = runCatching {
+        if (Files.notExists(metaFile(context, gameUri).toPath())) {
+            removeUncommittedBodies(context.filesDir, gameUri, ::reportBodyCleanupFailure)
+            return null
+        }
         val info = readMeta(context, gameUri) ?: return null
         val text = localGuideFile(context.filesDir, gameUri, info.bodyExtension)
         val document = LocalGuideText.layout(text.readText(StandardCharsets.UTF_8))
@@ -355,9 +364,15 @@ internal fun localGuideFile(filesDir: File, gameUri: String, extension: String):
     return File(File(filesDir, LOCAL_GUIDE_DIR), "$key.$extension")
 }
 
-internal fun removeLocalGuideFiles(filesDir: File, gameUri: String) {
-    for (extension in listOf("txt", "alt.txt", "json", "txt.tmp", "alt.txt.tmp", "json.tmp")) {
-        Files.deleteIfExists(localGuideFile(filesDir, gameUri, extension).toPath())
+private fun removeUncommittedBodies(filesDir: File, gameUri: String, report: (Exception) -> Unit) {
+    for (extension in listOf("txt", "alt.txt", "txt.tmp", "alt.txt.tmp", "json.tmp")) {
+        try {
+            Files.deleteIfExists(localGuideFile(filesDir, gameUri, extension).toPath())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            report(failure)
+        }
     }
 }
 

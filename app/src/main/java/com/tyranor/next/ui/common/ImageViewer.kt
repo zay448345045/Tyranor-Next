@@ -66,7 +66,11 @@ import com.tyranor.next.ui.common.motion.zoomAround
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 
-internal class ImageViewerPage(val image: ImageBitmap?, val sourceSize: Size)
+internal class ImageViewerPage(
+    val image: ImageBitmap?,
+    val sourceSize: Size,
+    val placeholder: (@Composable (Size) -> Unit)? = null,
+)
 
 @Composable
 internal fun rememberImageViewerPager(initialPage: Int, pageCount: Int): PagerState =
@@ -151,7 +155,7 @@ internal fun ImageViewer(
             ImageViewerContent(
                 image = source.image,
                 sourceSize = source.sourceSize,
-                placeholder = placeholder,
+                placeholder = source.placeholder ?: placeholder,
                 active = active,
                 hasMultiplePages = pager.pageCount > 1,
                 canTransform = { pager.settledPage == index && !pager.isScrollInProgress },

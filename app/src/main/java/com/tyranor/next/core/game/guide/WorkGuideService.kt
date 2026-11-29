@@ -48,14 +48,14 @@ object WorkGuideService {
         if (ref.length < 2 || !ref.drop(1).all(Char::isDigit)) return GuideResult.Success(null)
         val key = "vndb_$ref"
         readCache(context, key)?.let { (body, _) ->
-            body.optNonBlankString("id")?.let { id ->
+            body.optNonBlankString("id")?.let(::safeId)?.let { id ->
                 return GuideResult.Success(id)
             }
         }
         val result = request(context, "$API/works?refs=${"vndb:$ref".urlEncode()}&nsfw=true&limit=1")
         val error = errorOf(result)
         if (error != null) return if (error == GuideErrorCode.NOT_FOUND) GuideResult.Success(null) else GuideResult.Failure(error)
-        val id = result.json?.optJSONArray("items").objects().firstOrNull()?.optNonBlankString("id")
+        val id = result.json?.optJSONArray("items").objects().firstOrNull()?.optNonBlankString("id")?.let(::safeId)
             ?: return GuideResult.Success(null)
         writeCache(context, key, JSONObject().put("id", id), System.currentTimeMillis())
         return GuideResult.Success(id)
@@ -86,7 +86,10 @@ object WorkGuideService {
 
     fun cachedCharacter(context: Context, characterId: String): CharacterGuide? {
         val id = safeId(characterId) ?: return null
-        return cached(context, "character_$id", CharacterGuideParser::parse)
+        return cached(context, "character_$id") { body, at ->
+            // Older builds could persist a profile alone after the appearances request failed.
+            if (body.optJSONObject("appearances") == null) null else CharacterGuideParser.parse(body, at)
+        }
     }
 
     /** 角色详情 + 出场作品（出场取不到时照样给出角色本身）。 */
@@ -94,16 +97,24 @@ object WorkGuideService {
         val id = safeId(characterId) ?: return GuideResult.Failure(GuideErrorCode.NOT_FOUND)
         val path = id.urlEncodePathSegment()
         val main = request(context, "$API/characters/$path?nsfw=true&view=full&include=$CHARACTER_INCLUDE")
-        errorOf(main)?.let { return GuideResult.Failure(it) }
+        errorOf(main)?.let { error ->
+            // 旧版本可能只缓存了主体，离线时继续展示主体，下次打开仍可回源补全。
+            val (cached, at) = readCache(context, "character_$id") ?: return GuideResult.Failure(error)
+            val profile = if (cached.optJSONObject("appearances") == null) CharacterGuideParser.parse(cached, at) else null
+            return if (profile != null) GuideResult.Success(profile) else GuideResult.Failure(error)
+        }
         val body = main.json ?: return GuideResult.Failure(GuideErrorCode.NETWORK)
         val appearances = request(context, "$API/characters/$path/appearances?nsfw=true&limit=30")
         val appearanceError = errorOf(appearances)
-        if (appearanceError != null && readCache(context, "character_$id") != null) {
-            return GuideResult.Failure(appearanceError)
-        }
         val combined = JSONObject().put("character", body)
-        if (appearanceError == null) combined.put("appearances", appearances.json)
-        return commit(context, "character_$id", combined) { b, at -> CharacterGuideParser.parse(b, at) }
+        if (appearanceError != null) {
+            if (cachedCharacter(context, id) != null) return GuideResult.Failure(appearanceError)
+            val profile = CharacterGuideParser.parse(combined, System.currentTimeMillis())
+                ?: return GuideResult.Failure(GuideErrorCode.NOT_FOUND)
+            return GuideResult.Success(profile)
+        }
+        combined.put("appearances", appearances.json)
+        return commit(context, "character_$id", combined, CharacterGuideParser::parse)
     }
 
     /** 攻略列表及其页脚显示的更新时间。 */
@@ -173,7 +184,18 @@ object WorkGuideService {
 
     private fun writeCache(context: Context, key: String, body: JSONObject, fetchedAt: Long) {
         val data = JSONObject().put("fetched_at", fetchedAt).put("body", body).toString()
-        if (!diskCache(context).write(key, data)) Log.w(TAG, "cache write failed: $key")
+        if (!diskCache(context).write(key, data)) {
+            Log.w(TAG, "cache write failed: $key")
+            return
+        }
+        try {
+            val app = context.applicationContext
+            retryCatalogImageCleanup(app.filesDir, app.cacheDir)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not retry guide image cleanup", failure)
+        }
     }
 
     /** 目录 id 都是十进制字符串；其它形状一律拒绝（同时挡住路径穿越）。 */

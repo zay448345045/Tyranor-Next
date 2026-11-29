@@ -80,7 +80,7 @@ class GamePlaytimeLogicTest {
         sessionId = sessionId,
         gameUri = "game://one",
         durationMillis = duration,
-        startedAtMillis = startedAt,
+        sessionOrderMillis = startedAt,
         closed = false,
         processId = 1,
     )

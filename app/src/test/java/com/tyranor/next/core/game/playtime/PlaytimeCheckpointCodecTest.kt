@@ -49,6 +49,19 @@ class PlaytimeCheckpointCodecTest {
         assertEquals(legacy, decode(encode(legacy)))
     }
 
+    @Test
+    fun wallTimeExtensionPreservesTheVersionTwoPrefix() {
+        val snapshot = legacy.copy(days = listOf(PlaytimeDay(20_000, 180_000)))
+        val timed = snapshot.copy(wallStartedAtMillis = -100, endedAtMillis = 80_000)
+        val legacyBytes = encode(snapshot)
+        val timedBytes = encode(timed)
+
+        assertEquals(legacyBytes.toList(), timedBytes.take(legacyBytes.size))
+        assertEquals(timed, decode(timedBytes))
+        val legacyIntent = timed.copy(wallStartedAtMillis = null)
+        assertEquals(legacyIntent, decode(encode(legacyIntent)))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsDailyDurationsThatDoNotAddUpToTheTotal() {
         decode(encode(legacy.copy(days = listOf(PlaytimeDay(20_000, 179_999)))))

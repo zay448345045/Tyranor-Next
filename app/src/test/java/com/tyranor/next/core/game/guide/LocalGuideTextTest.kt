@@ -38,6 +38,13 @@ class LocalGuideTextTest {
     }
 
     @Test
+    fun windows31jWithOnlyAsciiAndHalfWidthKanaDecodes() {
+        val text = "1. ｱ\n2. ｲ"
+        val decoded = LocalGuideText.decode(text.toByteArray(Charset.forName("windows-31j")))
+        assertEquals(LocalGuideText.Decoded(text, "windows-31j"), decoded)
+    }
+
+    @Test
     fun legacyChineseIsReadAsGb18030() {
         val text = "第一章 共通线\n选择：去学校的路上\n→ 和她一起回家\n结局：好结局，这是我们的选择"
         val decoded = LocalGuideText.decode(text.toByteArray(Charset.forName("GB18030")))!!

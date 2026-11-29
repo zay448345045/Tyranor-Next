@@ -25,8 +25,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -160,11 +160,7 @@ internal fun ShelfBookReaderDetailPage(reader: ShelfBookReader, detail: ReaderDe
         },
         text = {
             if (detail is ReaderDetail.Screens && work != null) {
-                val images = work.value.screenshots
-                // 刷新后数量变化时，结束旧索引的切换动画。
-                key(images.size) {
-                    ScreensPage(images, detail.start) { WorkDetailFooter(reader, work) }
-                }
+                ScreensPage(work.value.screenshots, detail.start) { WorkDetailFooter(reader, work) }
             } else Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 when (detail) {
                     ReaderDetail.Ratings -> guide?.let { RatingsPage(it) }
@@ -389,7 +385,7 @@ private fun RatingBlock(rating: GuideRating) {
 private fun RatingHistogram(rating: GuideRating, modifier: Modifier = Modifier) {
     val buckets = remember(rating) { filledDistribution(rating) }
     val max = buckets.maxOf { it.count }.coerceAtLeast(1)
-    val hit = remember(buckets) { buckets.indices.minByOrNull { abs(buckets[it].score - rating.score) } ?: -1 }
+    val hit = remember(buckets, rating.score) { buckets.indices.minByOrNull { abs(buckets[it].score - rating.score) } ?: -1 }
     val ink = CurrentBookPaperPalette.dangerInk
     val bar = ReaderLink.copy(alpha = 0.42f)
     Column(modifier.fillMaxWidth()) {
@@ -536,20 +532,30 @@ private fun creditRoleLabel(credit: GuideCredit): String = when (credit.roleKey)
 /** 截图大图可进入全屏查看。翻张仍走上 / 下一张按钮和缩略图。 */
 @Composable
 private fun ScreensPage(images: List<GuideImage>, start: Int, footer: @Composable () -> Unit) {
+    var index by rememberSaveable { mutableIntStateOf(start) }
+    var selectedUrl by rememberSaveable { mutableStateOf(images.getOrNull(start)?.url) }
     if (images.isEmpty()) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) { footer() }
         return
     }
-    var index by rememberSaveable { mutableIntStateOf(start.coerceIn(0, images.lastIndex)) }
-    val current = index.coerceIn(0, images.lastIndex)
+    val current = retainedScreenshotIndex(images, selectedUrl, index)
+    val currentImage = images[current]
+    SideEffect {
+        index = current
+        selectedUrl = currentImage.url
+    }
     val viewer = LocalShelfScreenshotViewer.current
     val leaf = LocalShelfBookBackTarget.current
     val viewDescription = stringResource(R.string.game_book_share_viewer_open)
+    fun select(next: Int) {
+        index = next
+        selectedUrl = images[next].url
+    }
     fun go(to: Int) {
         val next = to.coerceIn(0, images.lastIndex)
         if (next == current) return
         MotionHaptics.perform(MotionHaptics.Kind.Tick)
-        index = next
+        select(next)
     }
     val rows = remember(images) { images.chunked(SCREEN_THUMBS_PER_ROW) }
     LazyColumn(
@@ -557,8 +563,7 @@ private fun ScreensPage(images: List<GuideImage>, start: Int, footer: @Composabl
         contentPadding = PaddingValues(bottom = 12.dp),
     ) {
         item {
-            BlurCrossfade(current, Modifier.fillMaxWidth()) { i ->
-                val image = images[i]
+            BlurCrossfade(currentImage, Modifier.fillMaxWidth()) { image ->
                 val aspect = screenAspect(image)
                 val bitmap = rememberGuideImage(image.url, aspect, CoverDecodeTier.FLOW_LARGE)
                 Box(
@@ -566,10 +571,10 @@ private fun ScreensPage(images: List<GuideImage>, start: Int, footer: @Composabl
                         .fillMaxWidth()
                         .aspectRatio(aspect)
                         .then(
-                            if (i == current && viewer != null && leaf != null) {
+                            if (image == currentImage && viewer != null && leaf != null) {
                                 Modifier.pressSquish()
                                     .clickable(interactionSource = null, indication = null, role = Role.Button) {
-                                        viewer.open(leaf, ShelfScreenshotSession(images, i, bitmap.value) { index = it })
+                                        viewer.open(leaf, ShelfScreenshotSession(images, current, bitmap.value, ::select))
                                     }
                                     .semantics { contentDescription = viewDescription }
                             } else Modifier,
@@ -630,6 +635,12 @@ private fun ScreensPage(images: List<GuideImage>, start: Int, footer: @Composabl
         }
         item { footer() }
     }
+}
+
+internal fun retainedScreenshotIndex(images: List<GuideImage>, selectedUrl: String?, previousIndex: Int): Int {
+    if (images.getOrNull(previousIndex)?.url == selectedUrl && selectedUrl != null) return previousIndex
+    val matching = images.indexOfFirst { it.url == selectedUrl }
+    return if (matching >= 0) matching else previousIndex.coerceIn(0, images.lastIndex.coerceAtLeast(0))
 }
 
 internal fun screenAspect(image: GuideImage): Float =

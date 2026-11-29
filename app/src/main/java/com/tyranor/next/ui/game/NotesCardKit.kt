@@ -681,7 +681,9 @@ private fun boxBlur(pixels: IntArray, w: Int, h: Int, r: Int) {
 /** 按目标宽高比裁出的源区域：有取景按取景，没有就居中（竖图偏上取：人物的脸多在上半）。 */
 internal fun cropRect(bitmap: Bitmap, aspect: Float, frame: CoverFrame? = null): Rect {
     val r = cropBox(bitmap.width, bitmap.height, aspect, frame)
-    return Rect(r[0].roundToInt(), r[1].roundToInt(), r[2].roundToInt(), r[3].roundToInt())
+    val left = r[0].roundToInt().coerceAtMost(bitmap.width - 1)
+    val top = r[1].roundToInt().coerceAtMost(bitmap.height - 1)
+    return Rect(left, top, r[2].roundToInt().coerceAtLeast(left + 1), r[3].roundToInt().coerceAtLeast(top + 1))
 }
 
 /** 宽高比 [aspect] 的框在 [w]×[h] 的图上放到最大时的宽高。 */

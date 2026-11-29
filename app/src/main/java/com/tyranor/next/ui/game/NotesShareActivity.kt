@@ -1,9 +1,11 @@
 package com.tyranor.next.ui.game
 
 import android.content.ClipData
+import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -15,7 +17,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.border
@@ -53,6 +54,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -101,6 +103,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tyranor.next.R
@@ -108,6 +113,7 @@ import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.model.ScanGameIntents
 import com.tyranor.next.core.game.notes.CoverFrame
+import com.tyranor.next.core.game.notes.GameNotesFailure
 import com.tyranor.next.core.game.notes.GameNotesStore
 import com.tyranor.next.core.game.notes.NotesCardAccent
 import com.tyranor.next.core.game.notes.NotesCardFrame
@@ -121,6 +127,7 @@ import com.tyranor.next.core.game.notes.NotesCardTextSize
 import com.tyranor.next.core.game.notes.NotesImageError
 import com.tyranor.next.core.game.notes.NotesImageResult
 import com.tyranor.next.core.game.notes.NotesImageSaver
+import com.tyranor.next.core.game.notes.takeCodePoints
 import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
 import com.tyranor.next.core.i18n.AppLocaleController
 import com.tyranor.next.theme.AppComponentCornerRadius
@@ -263,6 +270,7 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     val scope = rememberCoroutineScope()
     val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
     val notes by remember(game.uri) { GameNotesStore.observe(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
+    val notesFailure by remember(game.uri) { GameNotesStore.observeFailure(game.uri) }.collectAsStateWithLifecycle()
     val stats by remember(game.uri) { GamePlaytimeRepository.observe(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
     val history by remember(game.uri) { GamePlaytimeRepository.observeHistory(app, game.uri) }.collectAsStateWithLifecycle(initialValue = null)
     var options by remember { mutableStateOf(initialNotesShareOptions(NotesCardPrefs.load(app))) }
@@ -327,24 +335,28 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     }
     val notesRenderContent by notesContentState
     // 加载完成且没有游玩记录时，用内置样张。月份默认最近玩过的那个月。
+    val shareDate by rememberShareDate()
     val summary by remember(game.uri) {
         derivedStateOf {
-            history?.let {
-                val zone = ZoneId.systemDefault()
-                PlaytimeSummary.of(it, LocalDate.now(zone), zone)
-            }
+            val (today, zone) = shareDate
+            history?.let { PlaytimeSummary.of(it, today, zone) }
         }
     }
-    val sampleSummary = remember { lazy { samplePlaytimeSummary() } }
+    val sampleSummary by remember {
+        derivedStateOf {
+            val (today, zone) = shareDate
+            samplePlaytimeSummary(today, zone)
+        }
+    }
     val effectiveSummary by remember(game.uri) {
-        derivedStateOf { summary?.let { if (it.isEmpty) sampleSummary.value else it } }
+        derivedStateOf { summary?.let { if (it.isEmpty) sampleSummary else it } }
     }
     val playedMonths = effectiveSummary?.playedMonths.orEmpty()
     var pickedMonth by remember { mutableStateOf<YearMonth?>(null) }
     val month by remember(game.uri) {
         derivedStateOf {
             val months = effectiveSummary?.playedMonths.orEmpty()
-            pickedMonth?.takeIf { it in months } ?: months.firstOrNull() ?: YearMonth.now()
+            pickedMonth?.takeIf { it in months } ?: months.firstOrNull() ?: YearMonth.from(shareDate.first)
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -490,7 +502,11 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
         if (cropSession != null || viewerSession != null || !isCurrentPreview(shown, displayed)) return false
         focus.clearFocus(force = true)
         viewerSession = SharePreviewSession(displayed.card, displayed.index, displayed.image, displayed.request.sample) {
-            if (shown == 0 && isCurrentPreview(shown, displayed)) page = it
+            val viewed = displayed.request as? PreviewRequest.Notes
+            val current = currentRequest(shown) as? PreviewRequest.Notes
+            if (shown == tab && viewed != null && current != null && viewed.copy(widthPx = current.widthPx) == current) {
+                page = it
+            }
         }
         return true
     }
@@ -507,8 +523,8 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     fun commitTextEdit(field: ShareTextField) {
         updateNotesOptions(
             when (field) {
-                ShareTextField.Signature -> options.copy(signature = editDraft.take(NotesCardOptions.MAX_SIGNATURE))
-                ShareTextField.Seal -> options.copy(sealText = editDraft.filterNot(Char::isWhitespace).take(NotesCardOptions.MAX_SEAL))
+                ShareTextField.Signature -> options.copy(signature = editDraft.takeCodePoints(NotesCardOptions.MAX_SIGNATURE))
+                ShareTextField.Seal -> options.copy(sealText = editDraft.filterNot(Char::isWhitespace).takeCodePoints(NotesCardOptions.MAX_SEAL))
             },
         )
         editingField = null
@@ -608,6 +624,9 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                                             if (shown == 0 && isCurrentPreview(shown, result)) page = index
                                         },
                                         emptyText = if (shown == 0) R.string.game_book_share_sample_notes_hint else R.string.game_book_share_sample_play_hint,
+                                        onRetryLoad = if (shown == 0 && notesFailure == GameNotesFailure.Read) {
+                                            { GameNotesStore.retry(app, game.uri) }
+                                        } else null,
                                         framed = frame != null,
                                         collapsingHeader = collapsingHeader,
                                         onExpand = expandPreview,
@@ -781,13 +800,40 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
             label = "SharePreviewViewer",
         ) {
             // 只在进退场的组合内保留会话，退场完成后释放卡片和位图引用。
-            val enteringSession = remember { viewerSession }
-            val session = viewerSession ?: enteringSession
+            val session = rememberLastNonNull(viewerSession)
             if (session != null) {
-                SharePreviewViewer(session, active = viewerSession != null, onClose = { viewerSession = null })
+                key(session) {
+                    SharePreviewViewer(session, active = viewerSession != null, onClose = { viewerSession = null })
+                }
             }
         }
     }
+}
+
+@Composable
+private fun rememberShareDate(): State<Pair<LocalDate, ZoneId>> {
+    fun currentDate(): Pair<LocalDate, ZoneId> {
+        val zone = ZoneId.systemDefault()
+        return LocalDate.now(zone) to zone
+    }
+    val context = LocalContext.current
+    val date = remember { mutableStateOf(currentDate()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { date.value = currentDate() }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                date.value = currentDate()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return date
 }
 
 /** 游玩数据分享图上的固定字样。 */
@@ -952,6 +998,7 @@ private fun NotesPreview(
     interactive: Boolean,
     onPage: (NotesPreviewFrame, Int) -> Unit,
     emptyText: Int,
+    onRetryLoad: (() -> Unit)?,
     framed: Boolean,
     collapsingHeader: CollapsingHeaderState?,
     onExpand: () -> Unit,
@@ -962,21 +1009,14 @@ private fun NotesPreview(
 ) {
     val empty = preview?.request?.sample == true
     // 每个「模板 + 张」一份最新的图：旧的那份留给让出去的那一张，当前这份随选项原地换。
-    val images = remember { mutableStateMapOf<PreviewKey, NotesPreviewPaper>() }
     val key: PreviewKey? = preview?.let { PreviewKey(it.card.templateKey, it.index) }
-    if (preview != null && key != null) {
-        SideEffect {
-            images[key] = preview.paper
-            if (images.size > 2) images.keys.filter { it != key }.dropLast(1).forEach(images::remove)
-        }
-    }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
             SlideSwap(key, direction = PreviewKey::order) { k ->
-                val paper = if (k != null && k == key) preview?.paper else k?.let { images[it] }
+                val paper = rememberLastNonNull(preview?.paper?.takeIf { k != null && k == key })
                 if (paper != null) {
                     val bitmap = paper.image
                     // 可折叠时，纸的显示尺寸直接跟随分到的空间。
@@ -1008,6 +1048,15 @@ private fun NotesPreview(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize().then(imageAction),
                         )
+                    }
+                } else if (onRetryLoad != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            stringResource(R.string.game_book_notes_read_failed),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = PageTextColor,
+                        )
+                        NoRippleTextButton(stringResource(R.string.common_retry), onClick = onRetryLoad)
                     }
                 } else {
                     Text(
@@ -1220,7 +1269,7 @@ private fun <T : Enum<T>> TemplateStrip(
     sample: Boolean?,
     onPick: (T) -> Unit,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
+    val primary = MiuixTheme.colorScheme.primary
     val state = rememberLazyListState()
     LazyRow(
         state = state,
@@ -1362,6 +1411,10 @@ private fun OptionCards(
                         stringResource(R.string.game_book_notes_style_layout),
                         NotesCardLayout.entries, style.layout, ::layoutLabel,
                         enabled = style.lines != NotesCardLines.Grid,
+                        showValue = style.lines != NotesCardLines.Grid || style.layout != NotesCardLayout.Hero,
+                        summary = if (style.lines == NotesCardLines.Grid && style.layout == NotesCardLayout.Hero) {
+                            stringResource(R.string.game_book_notes_layout_grid_summary)
+                        } else null,
                     ) { v -> update(options.customize { it.copy(layout = v) }) }
                     Dropdown(
                         stringResource(R.string.game_book_notes_style_lines),
@@ -1394,9 +1447,15 @@ private fun OptionCards(
         MiuixCard(modifier = cardModifier.pressSquishGroup(), cornerRadius = AppComponentCornerRadius) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 Toggle(R.string.game_book_notes_show_cover, options.cover) { update(options.copy(cover = it)) }
-                Toggle(R.string.game_book_notes_show_original, options.original) { update(options.copy(original = it)) }
+                val vertical = options.template == NotesCardTemplate.Vertical
+                Toggle(
+                    R.string.game_book_notes_show_original,
+                    options.original && !vertical,
+                    enabled = !vertical,
+                    summary = if (vertical) stringResource(R.string.game_book_notes_vertical_fields_summary) else null,
+                ) { update(options.copy(original = it)) }
                 Toggle(R.string.game_book_notes_show_engine, options.engine) { update(options.copy(engine = it)) }
-                Toggle(R.string.game_book_notes_show_playtime, options.playtime) { update(options.copy(playtime = it)) }
+                Toggle(R.string.game_book_notes_show_playtime, options.playtime && !vertical, enabled = !vertical) { update(options.copy(playtime = it)) }
                 Toggle(R.string.game_book_notes_show_last_opened, options.lastOpened) { update(options.copy(lastOpened = it)) }
                 Toggle(R.string.game_book_notes_show_reached, options.reached) { update(options.copy(reached = it)) }
                 Toggle(R.string.game_book_notes_show_count, options.count) { update(options.copy(count = it)) }
@@ -1477,7 +1536,7 @@ private fun ShareTextEditDialog(
                         query = draft,
                         onQueryChange = { raw ->
                             onDraftChange(
-                                if (isSignature) raw.take(maxLength) else raw.filterNot(Char::isWhitespace).take(maxLength),
+                                (if (isSignature) raw else raw.filterNot(Char::isWhitespace)).takeCodePoints(maxLength),
                             )
                         },
                         onSearch = onConfirm,
@@ -1488,7 +1547,7 @@ private fun ShareTextEditDialog(
                     )
                 }
                 Text(
-                    "${draft.length} / $maxLength",
+                    "${draft.codePointCount(0, draft.length)} / $maxLength",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
@@ -1553,19 +1612,30 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun <T> Dropdown(title: String, values: List<T>, selected: T, labelOf: (T) -> Int, enabled: Boolean = true, onPick: (T) -> Unit) {
+private fun <T> Dropdown(
+    title: String,
+    values: List<T>,
+    selected: T,
+    labelOf: (T) -> Int,
+    enabled: Boolean = true,
+    showValue: Boolean = true,
+    summary: String? = null,
+    onPick: (T) -> Unit,
+) {
     OverlayDropdownPreference(
         title = title,
         items = values.map { stringResource(labelOf(it)) },
         selectedIndex = values.indexOf(selected).coerceAtLeast(0),
         enabled = enabled,
-        onSelectedIndexChange = { i -> values.getOrNull(i)?.let(onPick) },
+        showValue = showValue,
+        summary = summary,
+        onSelectedIndexChange = { i -> if (i in values.indices) onPick(values[i]) },
     )
 }
 
 @Composable
-private fun Toggle(label: Int, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    SwitchPreference(checked = checked, onCheckedChange = onChange, title = stringResource(label), enabled = enabled)
+private fun Toggle(label: Int, checked: Boolean, enabled: Boolean = true, summary: String? = null, onChange: (Boolean) -> Unit) {
+    SwitchPreference(checked = checked, onCheckedChange = onChange, title = stringResource(label), summary = summary, enabled = enabled)
 }
 
 private fun paperLabel(v: NotesCardPaper): Int = when (v) {

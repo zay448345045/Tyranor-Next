@@ -1,5 +1,7 @@
 package com.core.engine
 
+import android.content.Intent
+
 /**
  * App（`com.tyranor.next`）→ engine 内置引擎宿主的启动 Intent 契约常量（P1-7）。
  *
@@ -26,6 +28,25 @@ object LaunchContract {
     const val PLAYTIME_SESSION_ID = "playtimeSessionId"
     /** Monotonic launch ordering timestamp shared by activities in a playtime session. */
     const val PLAYTIME_SESSION_STARTED_AT = "playtimeSessionStartedAt"
+    /** Wall-clock launch instant shared by activities in a playtime session. */
+    const val PLAYTIME_SESSION_WALL_STARTED_AT = "playtimeSessionWallStartedAt"
+
+    fun forwardPlaytimeSession(source: Intent, destination: Intent) {
+        val sessionId = source.getStringExtra(PLAYTIME_SESSION_ID)?.takeIf(String::isNotBlank) ?: return
+        destination.putExtra(PLAYTIME_SESSION_ID, sessionId)
+        val sessionOrder = source.getLongExtra(PLAYTIME_SESSION_STARTED_AT, 0L)
+        if (sessionOrder > 0L) {
+            destination.putExtra(PLAYTIME_SESSION_STARTED_AT, sessionOrder)
+        } else {
+            destination.removeExtra(PLAYTIME_SESSION_STARTED_AT)
+        }
+        if (source.hasExtra(PLAYTIME_SESSION_WALL_STARTED_AT)) {
+            destination.putExtra(PLAYTIME_SESSION_WALL_STARTED_AT, source.getLongExtra(PLAYTIME_SESSION_WALL_STARTED_AT, 0L))
+        } else {
+            destination.removeExtra(PLAYTIME_SESSION_WALL_STARTED_AT)
+        }
+    }
+
     const val LAUNCH_TARGET = "launchTarget"
     const val LAUNCH_MODE = "launchMode"
     const val ORIGINAL_PROJECT_ROOT = "originalProjectRoot"

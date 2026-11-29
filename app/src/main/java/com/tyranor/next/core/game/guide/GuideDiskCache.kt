@@ -10,6 +10,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 internal class GuideDiskCache(filesDir: File, cacheDir: File) {
     private val dir = File(filesDir, "book_guide/v2")
     private val legacyDir = File(cacheDir, "book_guide/v2")
+    private val pendingImagesFile = File(dir, "image_cleanup.pending")
 
     fun read(key: String): String? = synchronized(fileLock) {
         val file = File(dir, "$key.json")
@@ -21,33 +22,63 @@ internal class GuideDiskCache(filesDir: File, cacheDir: File) {
     }
 
     fun write(key: String, data: String): Boolean = synchronized(fileLock) {
-        if (!dir.isDirectory && !dir.mkdirs()) return@synchronized false
+        try {
+            replace(File(dir, "$key.json"), data)
+            true
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    private fun replace(target: File, data: String) {
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Cannot create guide cache: $dir")
         var temp: File? = null
         try {
             val staged = File.createTempFile("response_", ".tmp", dir)
             temp = staged
             staged.writeText(data)
-            Files.move(staged.toPath(), File(dir, "$key.json").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-            true
-        } catch (_: IOException) {
-            false
+            Files.move(staged.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             temp?.delete()
         }
     }
 
-    /** Decide from a consistent snapshot, including entries that have yet to migrate. */
-    fun removeEntries(
-        select: (Map<String, String>) -> Set<String>,
-        afterRemove: () -> Unit,
+    data class Removal(val entries: Set<String>, val images: Set<String>)
+
+    /** Journal image candidates before deleting entries. [cleanImages] returns any deferred candidates. */
+    fun cleanup(
+        select: ((Map<String, String?>) -> Removal)? = null,
+        checkActive: () -> Unit = {},
+        cleanImages: (Set<String>, Map<String, String?>) -> Set<String>,
     ) = synchronized(fileLock) {
+        val previous = if (Files.notExists(pendingImagesFile.toPath())) emptySet() else
+            pendingImagesFile.readLines().filterTo(HashSet(), imageFileName::matches)
+        if (select == null && previous.isEmpty()) return@synchronized
         val files = legacyDir.entries() + dir.entries()
-        val removed = select(files.mapValues { (_, file) -> file.readText() })
+        val entries = files.mapValues { (_, file) ->
+            checkActive()
+            file.readOrNull()
+        }
+        val removal = select?.invoke(entries)
+        val removed = removal?.entries.orEmpty()
+        val pending = previous + removal?.images.orEmpty()
+        checkActive()
+        if (pending != previous) savePendingImages(pending)
         for (key in removed) {
+            checkActive()
             Files.deleteIfExists(File(legacyDir, "$key.json").toPath())
             Files.deleteIfExists(File(dir, "$key.json").toPath())
         }
-        if (removed.isNotEmpty()) afterRemove()
+        if (pending.isNotEmpty()) {
+            checkActive()
+            val deferred = cleanImages(pending, entries - removed)
+            if (deferred != pending) savePendingImages(deferred)
+        }
+    }
+
+    private fun savePendingImages(images: Set<String>) {
+        if (images.isEmpty()) Files.deleteIfExists(pendingImagesFile.toPath())
+        else replace(pendingImagesFile, images.joinToString("\n"))
     }
 
     private fun File.entries(): Map<String, File> {
@@ -61,10 +92,13 @@ internal class GuideDiskCache(filesDir: File, cacheDir: File) {
         if (isFile) readText() else null
     } catch (_: IOException) {
         null
+    } catch (_: SecurityException) {
+        null
     }
 
     private companion object {
         val fileLock = Any()
+        val imageFileName = Regex("guide_[a-f0-9]{16}\\.jpg")
     }
 }
 

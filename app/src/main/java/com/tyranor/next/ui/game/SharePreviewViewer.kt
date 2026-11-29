@@ -1,5 +1,6 @@
 package com.tyranor.next.ui.game
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +63,7 @@ internal fun SharePreviewViewer(session: SharePreviewSession, active: Boolean, o
             session.onPage(it)
             onClose()
         },
+        backHandler = { dismiss -> BackHandler(enabled = active, onBack = dismiss) },
         badge = { if (session.sample) ShareSampleBadge(it) },
         loadingText = R.string.game_book_notes_export_rendering,
     ) { page ->

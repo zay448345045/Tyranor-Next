@@ -8,6 +8,7 @@ import java.time.LocalDate
 internal object PlaytimeCheckpointCodec {
     private const val MAGIC_V1 = 0x54595054
     private const val MAGIC_V2 = 0x54595055
+    private const val WALL_TIMES_EXTENSION = 1
     private val validEpochDays = LocalDate.MIN.toEpochDay()..LocalDate.MAX.toEpochDay()
 
     fun write(output: DataOutputStream, snapshot: PlaytimeRecordSnapshot) {
@@ -16,13 +17,21 @@ internal object PlaytimeCheckpointCodec {
         output.writeUTF(snapshot.sessionId)
         output.writeUTF(snapshot.gameUri)
         output.writeLong(snapshot.durationMillis.coerceAtLeast(0))
-        output.writeLong(snapshot.startedAtMillis)
+        output.writeLong(snapshot.sessionOrderMillis)
         output.writeBoolean(snapshot.closed)
         output.writeInt(snapshot.processId)
         output.writeInt(snapshot.days.size)
         for (day in snapshot.days) {
             output.writeLong(day.epochDay)
             output.writeLong(day.millis)
+        }
+        // Older readers stop at the daily entries and can still import the order key and active time.
+        if (snapshot.wallStartedAtMillis != null || snapshot.endedAtMillis != null) {
+            output.writeByte(WALL_TIMES_EXTENSION)
+            output.writeBoolean(snapshot.wallStartedAtMillis != null)
+            snapshot.wallStartedAtMillis?.let(output::writeLong)
+            output.writeBoolean(snapshot.endedAtMillis != null)
+            snapshot.endedAtMillis?.let(output::writeLong)
         }
     }
 
@@ -34,15 +43,20 @@ internal object PlaytimeCheckpointCodec {
             sessionId = input.readUTF(),
             gameUri = input.readUTF(),
             durationMillis = input.readLong().coerceAtLeast(0),
-            startedAtMillis = input.readLong(),
+            sessionOrderMillis = input.readLong(),
             closed = input.readBoolean(),
             processId = input.readInt(),
         )
-        return if (magic == MAGIC_V2) {
-            record.copy(days = readDays(input, record.durationMillis))
-        } else {
-            record
-        }
+        if (magic == MAGIC_V1) return record
+        val days = readDays(input, record.durationMillis)
+        val extension = input.read()
+        if (extension == -1) return record.copy(days = days)
+        require(extension == WALL_TIMES_EXTENSION)
+        return record.copy(
+            days = days,
+            wallStartedAtMillis = if (input.readBoolean()) input.readLong() else null,
+            endedAtMillis = if (input.readBoolean()) input.readLong() else null,
+        )
     }
 
     private fun readDays(input: DataInputStream, totalMillis: Long): List<PlaytimeDay> = buildList {

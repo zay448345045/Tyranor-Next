@@ -1,6 +1,7 @@
 package com.tyranor.next.core.game.guide
 
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -90,6 +91,25 @@ class WalkthroughParserTest {
         // sv01 一开始就存，sv02 存在第二个选项之后（小标题不计步）
         assertEquals(WalkthroughSaveOrigin(segmentIndex = 0, stepNumber = 0), w.saveOrigins["sv01"])
         assertEquals(WalkthroughSaveOrigin(segmentIndex = 0, stepNumber = 2), w.saveOrigins["sv02"])
+    }
+
+    @Test
+    fun saveOriginsCountChoiceAlternativesWithoutMainText() {
+        val guide = JSONObject(chart.toString())
+        val segment = guide.getJSONObject("chart").getJSONArray("segments").getJSONObject(0)
+        segment.put("steps", JSONArray("""[
+            {"step_type":"choice","text":null,"alternatives":[{"text":"学校に行く"}]},
+            {"step_type":"choice","text":" "},
+            {"step_type":"save","save_key":"sv01"}
+        ]"""))
+
+        val walkthrough = WalkthroughParser.parse(guide, 0L)!!
+        val steps = walkthrough.segments.first().steps
+        assertEquals(2, steps.size)
+        assertTrue(steps.first().isNumbered)
+        assertNull(steps.first().text)
+        assertEquals("学校に行く", steps.first().alternatives.single().original.value)
+        assertEquals(WalkthroughSaveOrigin(segmentIndex = 0, stepNumber = 1), walkthrough.saveOrigins["sv01"])
     }
 
     @Test

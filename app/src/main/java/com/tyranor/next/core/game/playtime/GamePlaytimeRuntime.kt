@@ -94,10 +94,11 @@ object GamePlaytimeRuntime {
                 return
             }
         val sessionKey = "$sessionId\u0000$gameUri"
-        val sessionStartedAtMillis = activity.intent?.getLongExtra(
-            LaunchContract.PLAYTIME_SESSION_STARTED_AT,
-            0L,
-        )?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val sessionOrderMillis = activity.intent?.getLongExtra(LaunchContract.PLAYTIME_SESSION_STARTED_AT, 0L)
+            ?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val wallStartedAtMillis = activity.intent
+            ?.takeIf { it.hasExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT) }
+            ?.getLongExtra(LaunchContract.PLAYTIME_SESSION_WALL_STARTED_AT, 0L)
         if (!isScreenUsable(activity)) {
             synchronized(lock) {
                 detach(activity)
@@ -120,12 +121,13 @@ object GamePlaytimeRuntime {
                     key = key,
                     sessionId = sessionId,
                     gameUri = gameUri,
-                    sessionStartedAtMillis = sessionStartedAtMillis,
+                    sessionOrderMillis = sessionOrderMillis,
+                    wallStartedAtMillis = wallStartedAtMillis,
                 )
             }
             state.activeActivities.add(activity)
             activitySessions[activity] = state
-            val segment = state.segment ?: newSegment(state).also { state.segment = it }
+            val segment = state.segment ?: newSegment().also { state.segment = it }
             segment.clock.resume(activity, SystemClock.elapsedRealtime())
             ensureCheckpointing()
         }
@@ -158,9 +160,8 @@ object GamePlaytimeRuntime {
         }
     }
 
-    private fun newSegment(state: SessionState) = Segment(
+    private fun newSegment() = Segment(
         recordId = "$processInstanceId-${UUID.randomUUID()}",
-        startedAtMillis = state.sessionStartedAtMillis,
         clock = PlaytimeSessionClock(),
     )
 
@@ -254,10 +255,12 @@ object GamePlaytimeRuntime {
                     sessionId = state.sessionId,
                     gameUri = state.gameUri,
                     durationMillis = segment.attributedMillis,
-                    startedAtMillis = segment.startedAtMillis,
+                    sessionOrderMillis = state.sessionOrderMillis,
                     closed = closed,
                     processId = Process.myPid(),
                     days = segment.dayMillis.map { (day, millis) -> PlaytimeDay(day, millis) },
+                    wallStartedAtMillis = state.wallStartedAtMillis,
+                    endedAtMillis = nowWallMillis,
                 ),
             )
         } catch (cancelled: CancellationException) {
@@ -313,14 +316,14 @@ object GamePlaytimeRuntime {
         val key: String,
         val sessionId: String,
         val gameUri: String,
-        val sessionStartedAtMillis: Long,
+        val sessionOrderMillis: Long,
+        val wallStartedAtMillis: Long?,
         val activeActivities: MutableSet<Activity> = Collections.newSetFromMap(IdentityHashMap<Activity, Boolean>()),
         var segment: Segment? = null,
     )
 
     private data class Segment(
         val recordId: String,
-        val startedAtMillis: Long,
         val clock: PlaytimeSessionClock,
         var attributedMillis: Long = 0L,
         val dayMillis: MutableMap<Long, Long> = mutableMapOf(),

@@ -51,7 +51,7 @@ object GamePlaytimeRepository {
     fun supports(engine: EngineType): Boolean = engine in supportedEngines
 
     /** Returns a persisted ordering key; wall-clock rollback cannot move a new session backwards. */
-    fun nextSessionStartedAt(context: Context): Long = synchronized(sessionOrderLock) {
+    internal fun nextSessionOrder(context: Context, wallStartedAtMillis: Long): Long = synchronized(sessionOrderLock) {
         val preferences = try {
             context.applicationContext.getSharedPreferences(ORDER_PREFS, Context.MODE_PRIVATE)
         } catch (failure: Exception) {
@@ -67,7 +67,7 @@ object GamePlaytimeRepository {
             }
         } ?: 0L
         val previous = maxOf(storedOrder, lastSessionOrderInProcess)
-        val next = nextSessionOrder(System.currentTimeMillis(), previous)
+        val next = nextSessionOrder(wallStartedAtMillis, previous)
         lastSessionOrderInProcess = next
         if (preferences != null) {
             try {
@@ -132,7 +132,9 @@ object GamePlaytimeRepository {
                                     sessionId = snapshot.sessionId,
                                     gameUri = snapshot.gameUri,
                                     durationMillis = snapshot.durationMillis,
-                                    startedAtMillis = snapshot.startedAtMillis,
+                                    sessionOrderMillis = snapshot.sessionOrderMillis,
+                                    wallStartedAtMillis = snapshot.wallStartedAtMillis,
+                                    endedAtMillis = snapshot.endedAtMillis,
                                 ),
                             )
                             for (day in snapshot.days) {

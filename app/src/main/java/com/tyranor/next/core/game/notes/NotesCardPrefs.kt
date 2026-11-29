@@ -103,15 +103,19 @@ data class NotesCardOptions(
     val resolvedAccent: NotesCardAccent get() = accent ?: template.defaultAccent
 
     /** 署名去掉首尾空白、限长。 */
-    val signatureText: String get() = signature.trim().take(MAX_SIGNATURE)
+    val signatureText: String get() = signature.trim().takeCodePoints(MAX_SIGNATURE)
 
     /** 印文：去掉空白后最多四个字。 */
-    val sealCharacters: String get() = sealText.filterNot { it.isWhitespace() }.take(MAX_SEAL)
+    val sealCharacters: String get() = sealText.filterNot(Char::isWhitespace).takeCodePoints(MAX_SEAL)
 
     /** 在信笺模板上改一个部件：从当前这套出发，变成玩家自己的「自定义」。成品版式上调用不改动。 */
     fun customize(change: (NotesCardStyle) -> NotesCardStyle): NotesCardOptions {
         val base = style ?: return this
-        return copy(template = NotesCardTemplate.Custom, custom = change(base))
+        return copy(
+            template = NotesCardTemplate.Custom,
+            custom = change(base),
+            accent = accent ?: resolvedAccent.takeIf { it != NotesCardTemplate.Custom.defaultAccent },
+        )
     }
 
     companion object {
@@ -119,6 +123,9 @@ data class NotesCardOptions(
         const val MAX_SEAL = 4
     }
 }
+
+internal fun String.takeCodePoints(limit: Int): String =
+    substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
 
 /** 书笺图片的选项只存一份（不分游戏）：`shared_prefs/notes_card.xml` 里一段 JSON。 */
 object NotesCardPrefs {
@@ -232,8 +239,8 @@ internal object NotesCardOptionsCodec {
             seal = j.optBoolean("seal", d.seal),
             creator = j.optBoolean("creator", d.creator),
             app = j.optBoolean("app", d.app),
-            signature = j.optString("signature", "").trim().take(NotesCardOptions.MAX_SIGNATURE),
-            sealText = j.optString("seal_text", "").filterNot { it.isWhitespace() }.take(NotesCardOptions.MAX_SEAL),
+            signature = j.optString("signature", "").trim().takeCodePoints(NotesCardOptions.MAX_SIGNATURE),
+            sealText = j.optString("seal_text", "").filterNot(Char::isWhitespace).takeCodePoints(NotesCardOptions.MAX_SEAL),
         )
     }
 

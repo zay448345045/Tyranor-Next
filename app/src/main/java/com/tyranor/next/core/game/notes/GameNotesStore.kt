@@ -19,8 +19,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
@@ -58,12 +60,22 @@ object GameNotesStore {
     /** 这本书的书笺：第一次订阅时在 IO 线程读盘，之后跟随修改即时更新。 */
     fun observe(context: Context, gameUri: String): Flow<GameNotes> = flow {
         val state = stateOf(gameUri)
-        if (state.notes.value == null) {
+        if (state.notes.value == null || state.failure.value != null) {
             withContext(Dispatchers.IO) {
-                writeLock.withLock { initialize(context.applicationContext, gameUri, state) }
+                writeLock.withLock { flush(context.applicationContext, gameUri, state) }
             }
         }
         emitAll(state.notes.filterNotNull())
+    }
+
+    fun observeFailure(gameUri: String): StateFlow<GameNotesFailure?> = stateOf(gameUri).failure
+
+    fun retry(context: Context, gameUri: String) {
+        val app = context.applicationContext
+        val state = stateOf(gameUri)
+        writer.launch {
+            writeLock.withLock { flush(app, gameUri, state) }
+        }
     }
 
     /** 改写心得正文（超长部分截掉）；与上次相同时什么都不做。 */
@@ -86,53 +98,64 @@ object GameNotesStore {
      * 只在主线程调用（界面事件），写盘在内部 IO 队列里串行。
      */
     private fun update(context: Context, gameUri: String, transform: (GameNotes) -> GameNotes?) {
-        val app = context.applicationContext
         val state = stateOf(gameUri)
-        if (!state.update(transform)) return
-        writer.launch {
-            writeLock.withLock {
-                initialize(app, gameUri, state)
-                state.notes.value?.let { write(app, gameUri, it) }
-            }
-        }
+        if (state.update(transform) || state.failure.value != null) retry(context, gameUri)
     }
 
-    private fun initialize(context: Context, gameUri: String, state: GameNotesState) {
-        if (state.notes.value == null) state.initialize(read(context, gameUri))
+    private fun flush(context: Context, gameUri: String, state: GameNotesState) {
+        if (state.notes.value == null) {
+            val loaded = try {
+                read(context, gameUri)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "read failed", e)
+                state.failure.value = GameNotesFailure.Read
+                return
+            }
+            state.initialize(loaded)
+        }
+        val current = checkNotNull(state.notes.value)
+        if (current != state.persisted) {
+            try {
+                write(context, gameUri, current)
+                state.persisted = current
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "write failed", e)
+                state.failure.value = GameNotesFailure.Write
+                return
+            }
+        }
+        state.failure.value = null
     }
 
     private fun file(context: Context, gameUri: String): File =
         File(File(context.filesDir, DIR), "${digest(gameUri)}.json")
 
-    private fun read(context: Context, gameUri: String): GameNotes = runCatching {
-        val file = file(context, gameUri)
-        if (!file.isFile) return GameNotes()
-        GameNotesCodec.decode(JSONObject(file.readText(StandardCharsets.UTF_8)), gameUri) ?: GameNotes()
-    }.getOrElse {
-        if (it is CancellationException || it !is Exception) throw it
-        Log.w(TAG, "read failed", it)
-        GameNotes()
+    private fun read(context: Context, gameUri: String): GameNotes {
+        val bytes = try {
+            Files.readAllBytes(file(context, gameUri).toPath())
+        } catch (_: NoSuchFileException) {
+            return GameNotes()
+        }
+        return GameNotesCodec.decode(JSONObject(String(bytes, StandardCharsets.UTF_8)), gameUri)
+            ?: throw IOException("Book notes URI does not match")
     }
 
     private fun write(context: Context, gameUri: String, notes: GameNotes) {
-        runCatching {
-            val file = file(context, gameUri)
-            val dir = file.parentFile ?: return
-            if (!dir.isDirectory && !dir.mkdirs()) return
-            if (notes.text.isEmpty() && notes.reachedEndings.isEmpty()) {
-                file.delete()
-                return
-            }
-            val tmp = File(dir, "${file.name}.tmp")
-            try {
-                tmp.writeText(GameNotesCodec.encode(notes, gameUri).toString(), StandardCharsets.UTF_8)
-                Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-            } finally {
-                tmp.delete()
-            }
-        }.onFailure {
-            if (it is CancellationException || it !is Exception) throw it
-            Log.w(TAG, "write failed", it)
+        val file = file(context, gameUri)
+        if (notes.text.isEmpty() && notes.reachedEndings.isEmpty()) {
+            Files.deleteIfExists(file.toPath())
+            return
+        }
+        val dir = checkNotNull(file.parentFile)
+        Files.createDirectories(dir.toPath())
+        val tmp = File(dir, "${file.name}.tmp")
+        try {
+            tmp.writeText(GameNotesCodec.encode(notes, gameUri).toString(), StandardCharsets.UTF_8)
+            Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -142,10 +165,15 @@ object GameNotesStore {
     }
 }
 
+enum class GameNotesFailure { Read, Write }
+
 /** 冷启动时先按提交顺序合并待处理的编辑，再发布第一份状态。 */
 internal class GameNotesState {
     private val state = MutableStateFlow<GameNotes?>(null)
     val notes: StateFlow<GameNotes?> = state
+    val failure = MutableStateFlow<GameNotesFailure?>(null)
+    // 只在 GameNotesStore 的 IO 锁内读写。
+    var persisted: GameNotes? = null
     private val pending = mutableListOf<(GameNotes) -> GameNotes?>()
 
     @Synchronized
@@ -162,6 +190,7 @@ internal class GameNotesState {
     @Synchronized
     fun initialize(loaded: GameNotes) {
         if (state.value != null) return
+        persisted = loaded
         state.value = pending.fold(loaded) { current, transform -> transform(current) ?: current }
         pending.clear()
     }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 
@@ -27,7 +28,7 @@ internal suspend fun cleanupRemovedBooks(
         val targets = removed.filterNot { it.uri in retainedUris }
         for (game in targets) {
             currentCoroutineContext().ensureActive()
-            attemptBookCleanup(report) { LocalGuideStore.removeAndWait(context, game.uri) }
+            attemptBookCleanup(report) { LocalGuideStore.removeAndWait(context, game.uri, report) }
         }
         if (targets.isNotEmpty()) {
             val coroutine = currentCoroutineContext()
@@ -54,73 +55,108 @@ internal fun removeUnusedCatalogEntries(
     retained: List<ScanGame>,
     checkActive: () -> Unit = {},
 ) {
-    var imagesToRemove = emptySet<String>()
-    GuideDiskCache(filesDir, cacheDir).removeEntries(
-        select = { entries ->
-            val index = CatalogReferences(entries, checkActive)
-            // An unresolved VNDB-only binding could still refer to a candidate work.
-            if (retained.any(index::hasUnknownBinding)) return@removeEntries emptySet()
+    cleanupCatalog(filesDir, cacheDir, checkActive) { entries ->
+        val index = CatalogReferences(entries, checkActive)
+        val kept = index.reachableFrom(retained)
+        // Unresolved bindings or damaged retained responses may point to candidate entries.
+        val deleted = if (retained.any(index::hasUnknownBinding) || index.mayHaveUnknownLinks(kept)) {
+            emptySet()
+        } else {
             val candidates = index.reachableFrom(removed)
-            val kept = index.reachableFrom(retained)
-            val deleted = entries.keys.intersect(candidates - kept)
-            imagesToRemove = index.imagesFrom(deleted) - index.imagesFrom(entries.keys - deleted)
-            checkActive()
-            deleted
-        },
-        afterRemove = {
-            checkActive()
-            CoverImageCache.deleteGuideImages(filesDir, cacheDir, imagesToRemove)
-        },
-    )
+            candidates.toList().asReversed().filterTo(LinkedHashSet()) { it in entries && it !in kept && it !in index.corruptEntries }
+        }
+        GuideDiskCache.Removal(deleted, index.imagesFrom(deleted))
+    }
 }
 
-private class CatalogReferences(entries: Map<String, String>, checkActive: () -> Unit) {
+/** Refreshing a damaged response can make previously deferred images eligible for removal. */
+internal fun retryCatalogImageCleanup(filesDir: File, cacheDir: File) = cleanupCatalog(filesDir, cacheDir, {})
+
+private fun cleanupCatalog(
+    filesDir: File,
+    cacheDir: File,
+    checkActive: () -> Unit,
+    select: ((Map<String, String?>) -> GuideDiskCache.Removal)? = null,
+) {
+    GuideDiskCache(filesDir, cacheDir).cleanup(
+        select = select,
+        checkActive = checkActive,
+    ) { pending, remaining ->
+        val index = CatalogReferences(remaining, checkActive)
+        if (index.hasUnknownImages()) return@cleanup pending
+        val referenced = index.imagesFrom(remaining.keys)
+        checkActive()
+        CoverImageCache.deleteGuideImages(filesDir, cacheDir, pending - referenced)
+        emptySet()
+    }
+}
+
+private class CatalogReferences(entries: Map<String, String?>, checkActive: () -> Unit) {
     private val links = mutableMapOf<String, MutableSet<String>>()
     private val images = mutableMapOf<String, Set<String>>()
     private val aliases = mutableMapOf<String, String>()
+    private val incompleteCharacters = mutableSetOf<String>()
+    val corruptEntries = mutableSetOf<String>()
 
     init {
         for ((key, raw) in entries) {
             checkActive()
-            val body = JSONObject(raw).getJSONObject("body")
-            when {
-                key.startsWith("work_") -> {
-                    val work = requireNotNull(WorkGuideParser.parse(body, 0L))
-                    link(key, workKey(work.workId))
-                    work.characters.forEach { link(key, "character_${it.id}") }
-                    work.relations.filter { it.medium.isEmpty() || it.medium == "galgame" }
-                        .forEach { link(key, workKey(it.workId)) }
-                    recordImages(key, listOfNotNull(work.cover) + work.screenshots + work.characters.mapNotNull { it.image })
-                }
-                key.startsWith("walkthroughs_") -> {
-                    val work = workKey(key.removePrefix("walkthroughs_"))
-                    link(work, key)
-                    body.optJSONArray("items").objects().mapNotNull(WalkthroughParser::parseSummary)
-                        .forEach { link(key, "walkthrough_${it.id}") }
-                }
-                key.startsWith("walkthrough_") -> {
-                    val walkthrough = requireNotNull(WalkthroughParser.parse(body, 0L))
-                    workId(walkthrough.summary.workId)?.let { link(workKey(it), key) }
-                    walkthrough.characters.mapNotNull { it.characterId }.forEach { link(key, "character_$it") }
-                }
-                key.startsWith("character_") -> {
-                    val character = requireNotNull(CharacterGuideParser.parse(body, 0L))
-                    recordImages(key, listOfNotNull(character.image))
-                    character.appearances.filter { it.medium.isEmpty() || it.medium == "galgame" }.forEach {
-                        val work = workKey(it.workId)
-                        link(work, key)
-                        link(key, work)
-                    }
-                }
-                key.startsWith("vndb_") -> {
-                    workId(body.optNonBlankString("id"))?.let {
-                        aliases[key] = it
-                        link(workKey(it), key)
-                    }
-                }
+            if (key.startsWith("walkthroughs_")) link(workKey(key.removePrefix("walkthroughs_")), key)
+            val body = try {
+                raw?.let { JSONObject(it).optJSONObject("body") }
+            } catch (_: JSONException) {
+                null
             }
+            // Leave damaged responses for the normal cache-miss fetch to repair.
+            if (body == null || !indexEntry(key, body)) corruptEntries.add(key)
         }
     }
+
+    private fun indexEntry(key: String, body: JSONObject): Boolean {
+        when {
+            key.startsWith("work_") -> {
+                val work = WorkGuideParser.parse(body, 0L) ?: return false
+                link(key, workKey(work.workId))
+                work.characters.forEach { link(key, "character_${it.id}") }
+                work.relations.filter { it.medium.isEmpty() || it.medium == "galgame" }
+                    .forEach { link(key, workKey(it.workId)) }
+                recordImages(key, listOfNotNull(work.cover) + work.screenshots + work.characters.mapNotNull { it.image })
+            }
+            key.startsWith("walkthroughs_") -> {
+                body.optJSONArray("items").objects().mapNotNull(WalkthroughParser::parseSummary)
+                    .forEach { link(key, "walkthrough_${it.id}") }
+            }
+            key.startsWith("walkthrough_") -> {
+                val walkthrough = WalkthroughParser.parse(body, 0L) ?: return false
+                workId(walkthrough.summary.workId)?.let { link(workKey(it), key) }
+                walkthrough.characters.mapNotNull { it.characterId }.forEach { link(key, "character_$it") }
+            }
+            key.startsWith("character_") -> {
+                val character = CharacterGuideParser.parse(body, 0L) ?: return false
+                if (body.optJSONObject("appearances") == null) incompleteCharacters += key
+                recordImages(key, listOfNotNull(character.image))
+                character.appearances.filter { it.medium.isEmpty() || it.medium == "galgame" }.forEach {
+                    val work = workKey(it.workId)
+                    link(work, key)
+                    link(key, work)
+                }
+            }
+            key.startsWith("vndb_") -> {
+                val id = workId(body.optNonBlankString("id")) ?: return false
+                aliases[key] = id
+                link(workKey(id), key)
+            }
+        }
+        return true
+    }
+
+    fun mayHaveUnknownLinks(retained: Set<String>): Boolean = retained.isNotEmpty() &&
+        (incompleteCharacters.any { it in retained } || corruptEntries.any { key ->
+            // Character appearances and walkthrough ownership can also create links from other entries.
+            key in retained || key.startsWith("character_") || key.startsWith("walkthrough_")
+        })
+
+    fun hasUnknownImages(): Boolean = corruptEntries.any { it.startsWith("work_") || it.startsWith("character_") }
 
     fun hasUnknownBinding(game: ScanGame): Boolean =
         workId(game.nextmoeId) == null && vndbKey(game.vndbId)?.let { it !in aliases } == true

@@ -1841,4 +1841,10 @@
     <!-- Book reader refresh footer -->
     <string name="game_book_reader_source_nextmoe">資料：NextMoe · %1$s 更新</string>
     <string name="game_book_reader_refresh_failed">更新できませんでした。前回取得した情報を保持しました。</string>
+    <string name="game_book_notes_layout_grid_summary">原稿用紙には専用の体裁を使います。罫線を切り替えると全面カバーが復元されます。</string>
+    <string name="game_book_notes_vertical_fields_summary">八行箋には原題とプレイ時間は印刷されません。</string>
+    <string name="game_book_local_remove_failed">取り込んだ攻略を削除できませんでした。もう一度お試しください。</string>
+    <string name="game_book_notes_read_failed">栞文を読み込めませんでした。もう一度お試しください。</string>
+    <string name="game_book_notes_write_failed">栞文が保存されていません。もう一度お試しください。</string>
+    <string name="game_book_screens_load_failed">スクリーンショットを読み込めませんでした。</string>
 </resources>

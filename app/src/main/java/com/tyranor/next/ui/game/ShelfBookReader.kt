@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -124,6 +125,7 @@ import com.tyranor.next.core.game.guide.loadGuideEntry
 import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.notes.GameNotes
+import com.tyranor.next.core.game.notes.GameNotesFailure
 import com.tyranor.next.core.game.notes.GameNotesStore
 import com.tyranor.next.core.i18n.AppLocaleController
 import com.tyranor.next.core.settings.AppSettingsStore
@@ -515,8 +517,13 @@ internal class ShelfBookReader(
 
     /** 移除导入的攻略（只删本机副本）。 */
     fun removeLocalGuide() {
-        LocalGuideStore.remove(context, game.uri)
-        notice(R.string.game_book_local_removed, AppNotice.Kind.Info)
+        scope.launch {
+            if (LocalGuideStore.remove(context, game.uri)) {
+                notice(R.string.game_book_local_removed, AppNotice.Kind.Info)
+            } else {
+                notice(R.string.game_book_local_remove_failed, AppNotice.Kind.Failure)
+            }
+        }
     }
 
     private fun localGuideErrorText(error: LocalGuideError): String {
@@ -775,13 +782,32 @@ internal fun ReaderFailure(error: GuideErrorCode, onRetry: () -> Unit, enabled: 
 /** 远程小图下载到读本专用目录，复用封面的下载与缩略图解码。 */
 @Composable
 internal fun rememberGuideImage(url: String?, aspect: Float, tier: CoverDecodeTier = CoverDecodeTier.GRID): State<ImageBitmap?> {
-    val remote = url?.takeIf { it.isNotBlank() } ?: return emptyGuideImage
+    val result = rememberGuideImageLoad(url, aspect, tier)
+    return remember(result) { derivedStateOf { result.value.bitmap } }
+}
+
+internal sealed interface GuideImageLoad {
+    val bitmap: ImageBitmap? get() = (this as? Ready)?.image
+
+    data object Loading : GuideImageLoad
+    data object Failed : GuideImageLoad
+    data class Ready(val image: ImageBitmap) : GuideImageLoad
+}
+
+@Composable
+internal fun rememberGuideImageLoad(
+    url: String?,
+    aspect: Float,
+    tier: CoverDecodeTier,
+    retry: Int = 0,
+): State<GuideImageLoad> {
+    val remote = url?.takeIf { it.isNotBlank() } ?: return missingGuideImage
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val targetAspect = quantizedCoverAspect(aspect)
-    return key(remote, tier, targetAspect) {
-        produceState<ImageBitmap?>(initialValue = null, context, lifecycle) {
-            if (value != null) return@produceState
+    return key(remote, tier, targetAspect, retry) {
+        produceState<GuideImageLoad>(initialValue = GuideImageLoad.Loading, context, lifecycle) {
+            if (value is GuideImageLoad.Ready) return@produceState
             val wakeups = Channel<Unit>(Channel.CONFLATED)
             var observing = false
             val observer = LifecycleEventObserver { _, event ->
@@ -800,9 +826,10 @@ internal fun rememberGuideImage(url: String?, aspect: Float, tier: CoverDecodeTi
                         CoverThumbnailLoader.load(context, uri, tier, targetAspect)
                     }
                     if (bitmap != null) {
-                        value = bitmap.asImageBitmap()
+                        value = GuideImageLoad.Ready(bitmap.asImageBitmap())
                         return@produceState
                     }
+                    value = GuideImageLoad.Failed
                     val wokeEarly = withTimeoutOrNull(delayMillis) { wakeups.receive() } != null
                     delayMillis = if (wokeEarly) CoverDownloadRetry.INITIAL_DELAY_MILLIS
                     else CoverDownloadRetry.nextDelayMillis(delayMillis)
@@ -816,8 +843,8 @@ internal fun rememberGuideImage(url: String?, aspect: Float, tier: CoverDecodeTi
     }
 }
 
-private val emptyGuideImage: State<ImageBitmap?> = object : State<ImageBitmap?> {
-    override val value: ImageBitmap? get() = null
+private val missingGuideImage: State<GuideImageLoad> = object : State<GuideImageLoad> {
+    override val value: GuideImageLoad get() = GuideImageLoad.Failed
 }
 
 /** 带细框的小图：没取到时是一块淡墨底，取到后从模糊里浮现。 */
@@ -1131,7 +1158,7 @@ internal fun ReaderFacts(
         guide.credit("music", "composer")?.let { add(stringResource(R.string.game_book_fact_music) to creditNames(it.names, 2, separator)) }
         guide.credit("director")?.let { add(stringResource(R.string.game_book_fact_director) to creditNames(it.names, 2, separator)) }
     }
-    if (rows.isEmpty()) return
+    if (rows.isEmpty() && onStaff == null) return
     Column(modifier.fillMaxWidth()) {
         ReaderSectionLabel(stringResource(R.string.game_book_about_facts))
         val leader = SecondaryTextColor.copy(alpha = 0.55f)
@@ -1686,6 +1713,8 @@ internal fun ShelfBookGuideTab(
     val context = LocalContext.current.applicationContext
     val notes by remember(reader.game.uri) { GameNotesStore.observe(context, reader.game.uri) }
         .collectAsStateWithLifecycle(initialValue = null)
+    val notesFailure by remember(reader.game.uri) { GameNotesStore.observeFailure(reader.game.uri) }
+        .collectAsStateWithLifecycle()
     val local by remember(reader.game.uri) { LocalGuideStore.observe(context, reader.game.uri) }
         .collectAsStateWithLifecycle(initialValue = null)
     val loadRemote = local != null && local?.guide == null
@@ -1699,9 +1728,14 @@ internal fun ShelfBookGuideTab(
     }
     ReaderPageSwap(state, kindOf = { it.kind }, kinds = GuidePage.KINDS, compact = compact) { page ->
         when (page) {
-            is GuidePage.Waiting -> ReaderColumn(compact) { ReaderWaiting(stringResource(R.string.game_book_guide_loading)) }
+            is GuidePage.Waiting -> ReaderColumn(compact) {
+                page.sources?.let { GuideSourceChoices(it, enabled, reader::selectWalkthrough) }
+                ReaderWaiting(stringResource(R.string.game_book_guide_loading))
+            }
             is GuidePage.Failure -> ReaderColumn(compact) {
+                page.sources?.let { GuideSourceChoices(it, enabled, reader::selectWalkthrough) }
                 ReaderFailure(page.error, onRetry = page.retry, enabled = enabled)
+                GuideImportEntry(enabled = enabled, onImport = openImport, modifier = Modifier.readerBlock(tabMotion, tabRole, 3))
             }
             GuidePage.Unbound -> ReaderColumn(compact) {
                 ReaderUnbound(reader, enabled = enabled, onOpenLeaf = onOpenLeaf, tabMotion = tabMotion, tabRole = tabRole)
@@ -1732,9 +1766,9 @@ internal fun ShelfBookGuideTab(
                 onOpenLeaf = onOpenLeaf,
                 reader = reader,
                 walkthrough = page.walkthrough,
-                list = page.list,
-                refreshing = page.refreshing,
-                reached = notes?.reached(page.walkthrough.summary.id).orEmpty(),
+                sources = page.sources,
+                notes = notes,
+                notesFailure = notesFailure,
                 compact = compact,
                 tabMotion = tabMotion,
                 tabRole = tabRole,
@@ -1744,6 +1778,12 @@ internal fun ShelfBookGuideTab(
     }
 }
 
+private data class GuideSources(
+    val items: List<WalkthroughSummary>,
+    val selectedId: String?,
+    val refreshing: Boolean,
+)
+
 private sealed interface GuidePage {
     val kind: Int
 
@@ -1751,11 +1791,11 @@ private sealed interface GuidePage {
         const val KINDS = 6
     }
 
-    data object Waiting : GuidePage {
+    data class Waiting(val sources: GuideSources? = null) : GuidePage {
         override val kind = 0
     }
 
-    data class Failure(val error: GuideErrorCode, val retry: () -> Unit) : GuidePage {
+    data class Failure(val error: GuideErrorCode, val retry: () -> Unit, val sources: GuideSources? = null) : GuidePage {
         override val kind = 1
     }
 
@@ -1769,8 +1809,7 @@ private sealed interface GuidePage {
 
     data class Ready(
         val walkthrough: Walkthrough,
-        val list: List<WalkthroughSummary>,
-        val refreshing: Boolean,
+        val sources: GuideSources,
     ) : GuidePage {
         override val kind = 4
     }
@@ -1783,25 +1822,26 @@ private sealed interface GuidePage {
 
 /** 导入的攻略还没读盘时先等；有导入的攻略就读它；没有时按信息源走（返回 null）。 */
 private fun localGuidePageState(slot: LocalGuideSlot?): GuidePage? = when {
-    slot == null -> GuidePage.Waiting
+    slot == null -> GuidePage.Waiting()
     slot.guide != null -> GuidePage.Local(slot.guide)
     else -> null
 }
 
 private fun guidePageState(reader: ShelfBookReader): GuidePage = when (val binding = reader.binding) {
-    ReaderBinding.Resolving -> GuidePage.Waiting
+    ReaderBinding.Resolving -> GuidePage.Waiting()
     is ReaderBinding.Failed -> GuidePage.Failure(binding.error, reader::retryBinding)
     ReaderBinding.Unbound -> GuidePage.Unbound
     is ReaderBinding.Bound -> when (val list = reader.walkthroughs) {
-        ReaderLoad.Idle, ReaderLoad.Loading -> GuidePage.Waiting
+        ReaderLoad.Idle, ReaderLoad.Loading -> GuidePage.Waiting()
         is ReaderLoad.Failed -> GuidePage.Failure(list.error, reader::retryWalkthroughs)
         is ReaderLoad.Ready -> if (list.value.items.isEmpty()) {
             GuidePage.Empty(list.value.fetchedAt, list.refreshing)
         } else {
+            val sources = GuideSources(list.value.items, reader.selectedWalkthroughId, list.refreshing)
             when (val chart = reader.chart) {
-                ReaderLoad.Idle, ReaderLoad.Loading -> GuidePage.Waiting
-                is ReaderLoad.Failed -> GuidePage.Failure(chart.error, reader::retryChart)
-                is ReaderLoad.Ready -> GuidePage.Ready(chart.value, list.value.items, list.refreshing)
+                ReaderLoad.Idle, ReaderLoad.Loading -> GuidePage.Waiting(sources)
+                is ReaderLoad.Failed -> GuidePage.Failure(chart.error, reader::retryChart, sources)
+                is ReaderLoad.Ready -> GuidePage.Ready(chart.value, sources)
             }
         }
     }
@@ -1834,9 +1874,9 @@ private fun GuideContent(
     onOpenLeaf: () -> Unit,
     reader: ShelfBookReader,
     walkthrough: Walkthrough,
-    list: List<WalkthroughSummary>,
-    refreshing: Boolean,
-    reached: Set<String>,
+    sources: GuideSources,
+    notes: GameNotes?,
+    notesFailure: GameNotesFailure?,
     compact: Boolean,
     tabMotion: ShelfBookTabLayer?,
     tabRole: ShelfBookTabRole,
@@ -1846,6 +1886,7 @@ private fun GuideContent(
     val context = LocalContext.current.applicationContext
     val gameUri = reader.game.uri
     val summary = walkthrough.summary
+    val reached = notes?.reached(summary.id).orEmpty()
     val groups = remember(walkthrough) { walkthrough.routeGroups() }
     val reachedCount = remember(walkthrough, reached) { walkthrough.endings.count { it.key in reached } }
     // 每条路线展开与否（「全部展开 / 全部收起」一次改全部）；换一篇攻略就重来
@@ -1875,21 +1916,9 @@ private fun GuideContent(
                 )
             }
         }
-        if (list.size > 1) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(top = 8.dp).readerBlock(tabMotion, tabRole, 1),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                list.forEachIndexed { index, item ->
-                    GuideSourceChip(
-                        label = "${index + 1} · ${sourceHost(item)}",
-                        selected = item.id == summary.id,
-                        enabled = enabled && !refreshing,
-                        onClick = { reader.selectWalkthrough(item.id) },
-                    )
-                }
-            }
+        GuideSourceChoices(sources, enabled, reader::selectWalkthrough, Modifier.readerBlock(tabMotion, tabRole, 1))
+        if (notesFailure != null && walkthrough.endings.isNotEmpty()) {
+            NotesFailure(notesFailure, enabled) { GameNotesStore.retry(context, gameUri) }
         }
         Column(Modifier.fillMaxWidth().padding(top = 8.dp).readerBlock(tabMotion, tabRole, 1)) {
             if (summary.routeHints) ReaderNote(stringResource(R.string.game_book_guide_route_hints))
@@ -1940,6 +1969,7 @@ private fun GuideContent(
                         reached = reached,
                         langs = langs,
                         enabled = enabled,
+                        endingEnabled = enabled && notes != null,
                         expanded = expanded[index],
                         onToggleEnding = { key ->
                             MotionHaptics.perform(MotionHaptics.Kind.Confirm)
@@ -1953,12 +1983,37 @@ private fun GuideContent(
         ReaderSourceFooter(
             sources = emptyList(),
             fetchedAt = walkthrough.fetchedAt,
-            refreshing = refreshing,
+            refreshing = sources.refreshing,
             enabled = enabled,
             onRefresh = reader::refreshGuide,
             modifier = Modifier.readerBlock(tabMotion, tabRole, 2 + groups.size),
             attribution = stringResource(R.string.game_book_guide_attribution, origin),
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GuideSourceChoices(
+    sources: GuideSources,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (sources.items.size <= 1) return
+    FlowRow(
+        Modifier.fillMaxWidth().padding(top = 8.dp).then(modifier),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        sources.items.forEachIndexed { index, item ->
+            GuideSourceChip(
+                label = "${index + 1} · ${sourceHost(item)}",
+                selected = item.id == sources.selectedId,
+                enabled = enabled && !sources.refreshing,
+                onClick = { onSelect(item.id) },
+            )
+        }
     }
 }
 
@@ -2001,8 +2056,16 @@ private fun GuideLocalContent(
     val document = guide.document
     val pageCount = document.pages.size
     val index = guide.page.coerceIn(0, pageCount - 1)
-    val scroll = rememberScrollState()
-    LaunchedEffect(index) { if (scroll.value != 0) scroll.scrollTo(0) }
+    val pageScroll = LocalShelfBookPageScroll.current
+    val scroll = pageScroll ?: rememberScrollState()
+    val currentPage = guide.importedAt to index
+    var previousPage by remember { mutableStateOf(currentPage) }
+    LaunchedEffect(scroll, currentPage) {
+        if (pageScroll == null || previousPage != currentPage) {
+            if (scroll.value != 0) scroll.scrollTo(0)
+        }
+        previousPage = currentPage
+    }
     val turnTo = { target: Int -> LocalGuideStore.rememberPage(context, gameUri, target) }
     val open = { detail: ReaderDetail ->
         onOpenLeaf()
@@ -2236,6 +2299,7 @@ private fun GuideRouteCard(
     reached: Set<String>,
     langs: List<String>,
     enabled: Boolean,
+    endingEnabled: Boolean,
     expanded: MutableState<Boolean>,
     onToggleEnding: (String) -> Unit,
 ) {
@@ -2248,7 +2312,7 @@ private fun GuideRouteCard(
         else -> stringResource(R.string.game_book_guide_to_open)
     }
     val origin = routeOrigin(walkthrough, index, langs)
-    val steps = remember(segment) { segment.steps.count { it.type == WalkthroughStep.CHOICE || it.type == WalkthroughStep.ACTION } }
+    val steps = remember(segment) { segment.steps.count { it.isNumbered } }
     val interaction = remember { MutableInteractionSource() }
     val stepsText = stringResource(R.string.game_book_guide_steps, steps)
     val badge = ending?.let { endingBadge(it) }
@@ -2296,7 +2360,7 @@ private fun GuideRouteCard(
             if (ending != null) {
                 GuideSeal(
                     reached = ending.key in reached,
-                    enabled = enabled,
+                    enabled = endingEnabled,
                     onClick = { onToggleEnding(ending.key) },
                     modifier = Modifier.padding(start = 8.dp),
                 )
@@ -2374,11 +2438,15 @@ private fun GuideSeal(reached: Boolean, enabled: Boolean, onClick: () -> Unit, m
         modifier
             .heightIn(min = 44.dp)
             .pressSquish(enabled = enabled)
-            .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Checkbox, onClick = onClick)
-            .semantics {
-                contentDescription = action
-                stateDescription = if (reached) stamp else ""
-            },
+            .toggleable(
+                value = reached,
+                interactionSource = null,
+                indication = null,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = { onClick() },
+            )
+            .semantics { contentDescription = action },
         contentAlignment = Alignment.Center,
     ) {
         BlurCrossfade(reached, contentAlignment = Alignment.Center) { on ->
@@ -2389,7 +2457,7 @@ private fun GuideSeal(reached: Boolean, enabled: Boolean, onClick: () -> Unit, m
                     color = color,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp).clearAndSetSemantics { },
                 )
             }
             if (on) {
@@ -2436,10 +2504,7 @@ private fun GuideSteps(walkthrough: Walkthrough, index: Int, langs: List<String>
         var number = 0
         segment.steps.forEach { step ->
             when (step.type) {
-                WalkthroughStep.CHOICE, WalkthroughStep.ACTION -> {
-                    number++
-                    GuideStepRow(number, step, langs)
-                }
+                WalkthroughStep.CHOICE, WalkthroughStep.ACTION -> if (step.isNumbered) GuideStepRow(++number, step, langs)
                 WalkthroughStep.SAVE -> {
                     val label = step.saveKey?.let { walkthrough.saves[it]?.pick(langs)?.value } ?: step.saveKey.orEmpty()
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2464,8 +2529,6 @@ private fun GuideSteps(walkthrough: Walkthrough, index: Int, langs: List<String>
 /** 一步选项：编号、原文（游戏里看到的字）、译文（与原文不同才印）、或选、攻略备注、成就记号。动作类步骤前加「◇」。 */
 @Composable
 private fun GuideStepRow(number: Int, step: WalkthroughStep, langs: List<String>) {
-    val text = step.text ?: return
-    val translated = text.pick(langs).takeIf { it !== text.original && it.value != text.original.value }
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).semantics(mergeDescendants = true) { }) {
         Text(
             String.format(Locale.ROOT, "%02d", number),
@@ -2474,12 +2537,15 @@ private fun GuideStepRow(number: Int, step: WalkthroughStep, langs: List<String>
             modifier = Modifier.width(26.dp),
         )
         Column(Modifier.weight(1f)) {
-            Text(
-                (if (step.type == WalkthroughStep.ACTION) "◇ " else "") + text.original.value,
-                style = ReaderBody.copy(fontWeight = FontWeight.Medium),
-                color = TextColor,
-            )
-            translated?.let { Text(it.value, style = ReaderBody, color = SecondaryTextColor) }
+            step.text?.let { text ->
+                Text(
+                    (if (step.type == WalkthroughStep.ACTION) "◇ " else "") + text.original.value,
+                    style = ReaderBody.copy(fontWeight = FontWeight.Medium),
+                    color = TextColor,
+                )
+                val translated = text.pick(langs).takeIf { it !== text.original && it.value != text.original.value }
+                translated?.let { Text(it.value, style = ReaderBody, color = SecondaryTextColor) }
+            }
             step.alternatives.forEach { alt ->
                 Text(stringResource(R.string.game_book_guide_alternative, alt.original.value), style = ReaderBody, color = SecondaryTextColor)
             }
@@ -2514,8 +2580,21 @@ internal fun ShelfBookNotesTab(
     val context = LocalContext.current.applicationContext
     val notes = remember(game.uri) { GameNotesStore.observe(context, game.uri) }
         .collectAsStateWithLifecycle(initialValue = null)
+    val notesFailure by remember(game.uri) { GameNotesStore.observeFailure(game.uri) }.collectAsStateWithLifecycle()
     // 本地编辑稿：没动过笔时直接显示存档里的字；一旦输入就以编辑稿为准（流里的回写不打断光标）
     val draft = rememberSaveable(game.uri) { mutableStateOf<String?>(null) }
+    val loaded by remember(notes) { derivedStateOf { notes.value != null } }
+    if (!loaded) {
+        val failure = notesFailure
+        ReaderColumn(compact) {
+            if (failure == null) {
+                ReaderWaiting(stringResource(R.string.common_loading))
+            } else {
+                NotesFailure(failure, enabled) { GameNotesStore.retry(context, game.uri) }
+            }
+        }
+        return
+    }
     val text = { draft.value ?: notes.value?.text }
     NotesDraftSave(game.uri, draft)
     val focus = LocalFocusManager.current
@@ -2527,6 +2606,12 @@ internal fun ShelfBookNotesTab(
     }
     val column: @Composable ColumnScope.() -> Unit = {
         NotesHeader(notes, Modifier.readerBlock(tabMotion, tabRole, 0))
+        notesFailure?.let { failure ->
+            NotesFailure(failure, enabled) {
+                draft.value?.let { GameNotesStore.submitText(context, game.uri, it) }
+                GameNotesStore.retry(context, game.uri)
+            }
+        }
         NotesPaper(
             text = text,
             onValueChange = { draft.value = it.take(GameNotesStore.MAX_TEXT_CHARS) },
@@ -2553,6 +2638,21 @@ internal fun ShelfBookNotesTab(
         Column(Modifier.fillMaxWidth(), content = column)
     } else {
         Column(Modifier.fillMaxSize(), content = column)
+    }
+}
+
+@Composable
+private fun NotesFailure(failure: GameNotesFailure, enabled: Boolean, onRetry: () -> Unit) {
+    val message = when (failure) {
+        GameNotesFailure.Read -> R.string.game_book_notes_read_failed
+        GameNotesFailure.Write -> R.string.game_book_notes_write_failed
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(stringResource(message), style = ReaderBody, color = SecondaryTextColor, textAlign = TextAlign.Center)
+        ReaderLink(stringResource(R.string.common_retry), onClick = onRetry, enabled = enabled)
     }
 }
 

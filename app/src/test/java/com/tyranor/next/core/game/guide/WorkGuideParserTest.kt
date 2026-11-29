@@ -124,6 +124,19 @@ class WorkGuideParserTest {
     }
 
     @Test
+    fun introPrefersExactLanguageInOrderWithinEachTranslationTier() {
+        val preferred = listOf("zh-Hans", "zh-Hant", "zh")
+        val generic = GuideText("Generic", "zh")
+        val traditional = GuideText("Traditional", "zh-Hant")
+        val simplified = GuideText("Simplified", "zh-hans")
+        val intros = listOf(generic, traditional, simplified)
+        assertEquals(simplified, pickIntro(intros, preferred))
+        assertEquals(simplified.copy(machine = true), pickIntro(intros.map { it.copy(machine = true) }, preferred))
+        assertEquals(traditional, pickIntro(listOf(traditional, simplified.copy(machine = true)), preferred))
+        assertEquals(traditional, pickIntro(listOf(generic, traditional), preferred))
+    }
+
+    @Test
     fun relationsCarryTheRelatedWorkAndItsDate() {
         val relation = WorkGuideParser.parse(work, 0L)!!.relations.single()
         assertEquals("1557", relation.workId)

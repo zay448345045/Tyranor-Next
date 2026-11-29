@@ -42,6 +42,10 @@ data class WalkthroughStep(
     val achievement: Boolean,
     val saveKey: String?,
 ) {
+    val isNumbered: Boolean
+        get() = (type == CHOICE || type == ACTION) &&
+            (text != null || alternatives.isNotEmpty() || remark != null || achievement)
+
     companion object {
         const val CHOICE = "choice"
         const val ACTION = "action"
@@ -111,7 +115,7 @@ data class Walkthrough(
         segments.forEachIndexed { segmentIndex, segment ->
             var number = 0
             for (step in segment.steps) {
-                if (step.type == WalkthroughStep.CHOICE || step.type == WalkthroughStep.ACTION) number++
+                if (step.isNumbered) number++
                 val key = step.saveKey
                 if (step.type == WalkthroughStep.SAVE && key != null && key !in out) {
                     out[key] = WalkthroughSaveOrigin(segmentIndex, number)
@@ -223,7 +227,7 @@ internal object WalkthroughParser {
                             remark = text(step, "remark", "remark_localized"),
                             achievement = step.optBoolean("achievement", false),
                             saveKey = step.optNonBlankString("save_key"),
-                        )
+                        ).takeUnless { (type == WalkthroughStep.CHOICE || type == WalkthroughStep.ACTION) && !it.isNumbered }
                     },
                 )
             },

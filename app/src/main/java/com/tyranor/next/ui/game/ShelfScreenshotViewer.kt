@@ -2,6 +2,7 @@ package com.tyranor.next.ui.game
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,15 +24,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.tyranor.next.R
 import com.tyranor.next.core.game.guide.GuideImage
 import com.tyranor.next.theme.CoverCropForeground
 import com.tyranor.next.ui.common.ImageViewer
 import com.tyranor.next.ui.common.ImageViewerPage
+import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.imageViewerPageIndex
 import com.tyranor.next.ui.common.motion.BlurVisibility
 import com.tyranor.next.ui.common.motion.breathing
+import com.tyranor.next.ui.common.motion.rememberLastNonNull
 import com.tyranor.next.ui.common.rememberImageViewerPager
 
 internal val LocalShelfScreenshotViewer = compositionLocalOf<ShelfScreenshotViewer?> { null }
@@ -80,8 +85,7 @@ internal class ShelfScreenshotViewer {
             initialScale = 1f,
             label = "ShelfScreenshotViewer",
         ) {
-            val entering = remember { incoming }
-            val presented = incoming ?: entering
+            val presented = rememberLastNonNull(incoming)
             if (presented != null && isOwnerActive(presented.owner)) {
                 key(presented) {
                     CompositionLocalProvider(LocalShelfBookBackTarget provides presented.owner) {
@@ -128,14 +132,43 @@ private fun ShelfScreenshotImages(session: ShelfScreenshotSession, active: Boole
     ) { index ->
         val source = session.images[index]
         val aspect = screenshotViewerAspect(source)
-        val full by rememberGuideImage(source.url, aspect, CoverDecodeTier.SCREENSHOT)
-        val thumbnail = session.thumbnail.takeIf { index == session.initialPage } ?: if (full == null) {
-            rememberGuideImage(source.url, 16f / 9f, CoverDecodeTier.GRID).value
+        var retry by remember(source.url) { mutableIntStateOf(0) }
+        val fullLoad by rememberGuideImageLoad(source.url, aspect, CoverDecodeTier.SCREENSHOT, retry)
+        val full = fullLoad.bitmap
+        val initialThumbnail = session.thumbnail.takeIf { index == session.initialPage }
+        val thumbnailLoad = if (initialThumbnail == null && full == null) {
+            rememberGuideImageLoad(source.url, 16f / 9f, CoverDecodeTier.GRID, retry).value
         } else null
+        val thumbnail = initialThumbnail ?: thumbnailLoad?.bitmap
         val shownAspect = full?.takeIf { source.width <= 0 || source.height <= 0 }?.let {
             it.width.toFloat() / it.height
         } ?: aspect
-        ImageViewerPage(full ?: thumbnail, Size(shownAspect, 1f))
+        val failed = fullLoad == GuideImageLoad.Failed && thumbnailLoad == GuideImageLoad.Failed
+        ImageViewerPage(
+            image = full ?: thumbnail,
+            sourceSize = Size(shownAspect, 1f),
+            placeholder = if (failed) {
+                { ScreenshotLoadFailure(enabled = active, onRetry = { retry++ }) }
+            } else null,
+        )
+    }
+}
+
+@Composable
+private fun ScreenshotLoadFailure(enabled: Boolean, onRetry: () -> Unit) {
+    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            stringResource(R.string.game_book_screens_load_failed),
+            style = MaterialTheme.typography.bodyMedium,
+            color = CoverCropForeground,
+            textAlign = TextAlign.Center,
+        )
+        NoRippleTextButton(
+            text = stringResource(R.string.common_retry),
+            contentColor = CoverCropForeground,
+            enabled = enabled,
+            onClick = onRetry,
+        )
     }
 }
 

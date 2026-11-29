@@ -38,4 +38,13 @@ class ShelfScreenshotViewerTest {
         assertEquals(1152 to 2048, screenshotDecodeSize(2160, 3840))
         assertEquals(800 to 600, screenshotDecodeSize(800, 600))
     }
+
+    @Test
+    fun refreshKeepsTheVisibleImageByUrlOrUsesTheNearestValidIndex() {
+        val first = GuideImage("first", 1600, 900)
+        val selected = GuideImage("selected", 1600, 900)
+        val last = GuideImage("last", 1600, 900)
+        assertEquals(2, retainedScreenshotIndex(listOf(last, first, selected), selected.url, 1))
+        assertEquals(1, retainedScreenshotIndex(listOf(first, last), selected.url, 2))
+    }
 }

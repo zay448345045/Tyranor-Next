@@ -49,8 +49,8 @@ class BookGuideCleanupTest {
         val oldRelated = storage.legacyEntry(
             "work_3", """{"id":"3","display_name":"Related","cover":${imageJson("related")}}""",
         )
-        storage.entry("character_5", """{"character":{"id":"5","display_name":"Exclusive","image":${imageJson("portrait")}}}""")
-        storage.entry("character_6", """{"character":{"id":"6","display_name":"Shared"}}""")
+        storage.entry("character_5", """{"character":{"id":"5","display_name":"Exclusive","image":${imageJson("portrait")}},"appearances":{"items":[]}}""")
+        storage.entry("character_6", """{"character":{"id":"6","display_name":"Shared"},"appearances":{"items":[]}}""")
         storage.entry("walkthroughs_1", """{"items":[{"id":"91","work_id":"1"}]}""")
         storage.entry("walkthrough_91", """{"id":"91","work_id":"1","chart":{}}""")
         storage.entry("walkthrough_92", """{"id":"92","work_id":"1","chart":{}}""")
@@ -146,6 +146,50 @@ class BookGuideCleanupTest {
         assertSame(cancelled, result.exceptionOrNull()?.let { it.cause ?: it })
     }
 
+    @Test
+    fun damagedUnrelatedEntryDefersImagesButDoesNotBlockExclusiveCatalogCleanup() {
+        val storage = Storage(temp.newFolder())
+        val deleted = game("deleted", "1")
+        val exclusive = storage.image("exclusive")
+        val broken = storage.legacyEntry("work_9", "{}").apply { writeText("{") }
+        storage.entry("work_1", """{"id":"1","display_name":"Deleted","cover":${imageJson("exclusive")}}""")
+
+        removeUnusedCatalogEntries(storage.files, storage.cache, listOf(deleted), emptyList())
+        assertNull(storage.disk.read("work_1"))
+        assertTrue(broken.isFile)
+        assertTrue(exclusive.isFile)
+
+        storage.entry("work_9", """{"id":"9","display_name":"Repaired"}""")
+        retryCatalogImageCleanup(storage.files, storage.cache)
+        assertFalse(exclusive.exists())
+    }
+
+    @Test
+    fun interruptedImageCleanupRechecksReferencesBeforeRetrying() {
+        val storage = Storage(temp.newFolder())
+        val deleted = game("deleted", "1")
+        val shared = storage.image("shared-later")
+        val exclusive = storage.image("exclusive")
+        val work = storage.legacyEntry(
+            "work_1",
+            """{"id":"1","display_name":"Deleted","screenshots":[${imageJson("shared-later")},${imageJson("exclusive")}]}""",
+        )
+        val cancelled = CancellationException("interrupted after catalog deletion")
+
+        val failure = runCatching {
+            removeUnusedCatalogEntries(storage.files, storage.cache, listOf(deleted), emptyList()) {
+                if (!work.exists()) throw cancelled
+            }
+        }
+        assertSame(cancelled, failure.exceptionOrNull())
+        assertTrue(exclusive.exists())
+
+        storage.entry("work_2", """{"id":"2","display_name":"Retained","cover":${imageJson("shared-later")}}""")
+        retryCatalogImageCleanup(storage.files, storage.cache)
+        assertFalse(exclusive.exists())
+        assertTrue(shared.exists())
+    }
+
     private fun unexpectedFailure(failure: Exception) {
         throw AssertionError("Unexpected cleanup failure", failure)
     }
@@ -157,7 +201,7 @@ class BookGuideCleanupTest {
 
     private class Storage(root: File) {
         val files = File(root, "files").apply { mkdirs() }
-        private val cache = File(root, "cache").apply { mkdirs() }
+        val cache = File(root, "cache").apply { mkdirs() }
         val context = InMemoryPreferencesContext(filesDirProvider = { files }, cacheDirProvider = { cache })
         val disk = GuideDiskCache(files, cache)
 

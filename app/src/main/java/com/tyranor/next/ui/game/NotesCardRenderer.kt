@@ -814,6 +814,7 @@ internal fun manuscriptGrid(text: String, columns: Int, signOff: String?): Manus
             if (col == 0 && wrapped && unit in HANGING_PUNCTUATION && cells.lastOrNull()?.row == row - 1) {
                 cells += ManuscriptCell(row - 1, columns, unit, hanging = true)
                 i++
+                if (i == units.size) row--
                 wrapped = false
                 continue
             }

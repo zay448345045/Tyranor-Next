@@ -43,10 +43,12 @@ internal data class PlaytimeRecordSnapshot(
     val sessionId: String,
     val gameUri: String,
     val durationMillis: Long,
-    val startedAtMillis: Long,
+    val sessionOrderMillis: Long,
     val closed: Boolean,
     val processId: Int,
     val days: List<PlaytimeDay> = emptyList(),
+    val wallStartedAtMillis: Long? = null,
+    val endedAtMillis: Long? = null,
 )
 
 /** A segment counts once while any Activity in the same session is resumed. */
@@ -83,12 +85,17 @@ internal object PlaytimeRecordLogic {
             val latest = versions.maxBy { it.durationMillis }
             latest.copy(
                 durationMillis = versions.maxOf { it.durationMillis }.coerceAtLeast(0),
-                startedAtMillis = versions.minOf { it.startedAtMillis },
+                sessionOrderMillis = versions.minOf(PlaytimeRecordSnapshot::sessionOrderMillis),
                 closed = versions.any(PlaytimeRecordSnapshot::closed),
                 days = versions.flatMap(PlaytimeRecordSnapshot::days)
                     .groupBy(PlaytimeDay::epochDay)
                     .map { (_, days) -> days.maxBy(PlaytimeDay::millis) }
                     .sortedBy(PlaytimeDay::epochDay),
+                wallStartedAtMillis = versions.mapNotNull(PlaytimeRecordSnapshot::wallStartedAtMillis).minOrNull(),
+                // A newer checkpoint may have an earlier wall time after a clock correction.
+                endedAtMillis = versions.filter { it.endedAtMillis != null }
+                    .maxWithOrNull(compareBy({ it.durationMillis }, { it.closed }, { it.endedAtMillis }))
+                    ?.endedAtMillis,
             )
         }
 
@@ -96,7 +103,7 @@ internal object PlaytimeRecordLogic {
         val games = merge(records).filter { it.gameUri == gameUri }
         val total = games.sumOf(PlaytimeRecordSnapshot::durationMillis)
         val latestSession = games.groupBy(PlaytimeRecordSnapshot::sessionId)
-            .maxByOrNull { (_, sessionRecords) -> sessionRecords.minOf(PlaytimeRecordSnapshot::startedAtMillis) }
+            .maxByOrNull { (_, sessionRecords) -> sessionRecords.minOf(PlaytimeRecordSnapshot::sessionOrderMillis) }
             ?.key
         val lastSession = if (latestSession == null) 0L else {
             games.asSequence().filter { it.sessionId == latestSession }
@@ -129,7 +136,7 @@ internal object PlaytimeRecordLogic {
                 val early = if (known.isNotEmpty() && gap <= GAP_TOLERANCE_MILLIS) {
                     listOf(PlaytimeDay(known.first().epochDay, gap))
                 } else {
-                    estimateFromStart(record.startedAtMillis, gap, zone)
+                    estimateFromStart(record.wallStartedAtMillis ?: record.sessionOrderMillis, gap, zone)
                 }
                 (known + early).groupBy(PlaytimeDay::epochDay)
                     .map { (day, entries) -> PlaytimeDay(day, entries.sumOf(PlaytimeDay::millis)) }
@@ -175,24 +182,34 @@ internal object PlaytimeRecordLogic {
             .filter { it.millis > 0L }
             .sortedBy(PlaytimeDay::epochDay)
 
-        val sessions = gameRecords.groupBy(PlaytimeRecordSnapshot::sessionId)
+        val sessionsById = gameRecords.groupBy(PlaytimeRecordSnapshot::sessionId)
+        val sessions = sessionsById.entries
+            .sortedBy { (_, segments) -> segments.minOf(PlaytimeRecordSnapshot::sessionOrderMillis) }
             .map { (sessionId, segments) ->
                 PlaytimeSession(
                     sessionId,
-                    segments.minOf(PlaytimeRecordSnapshot::startedAtMillis),
+                    segments.mapNotNull(PlaytimeRecordSnapshot::wallStartedAtMillis).minOrNull()
+                        ?: segments.minOf(PlaytimeRecordSnapshot::sessionOrderMillis),
                     segments.sumOf(PlaytimeRecordSnapshot::durationMillis),
                 )
             }
-            .sortedBy(PlaytimeSession::startedAtMillis)
-        val lastPlayedAt = sessions.lastOrNull()?.let { session ->
-            session.startedAtMillis.coerceAtMost(Long.MAX_VALUE - session.millis) + session.millis
-        } ?: 0L
+        val lastPlayedAt = sessionsById.values.maxOfOrNull(::sessionEndedAt) ?: 0L
         return PlaytimeHistory(
             totalMillis = gameRecords.sumOf(PlaytimeRecordSnapshot::durationMillis),
             days = days,
             sessions = sessions,
-            firstPlayedAt = sessions.firstOrNull()?.startedAtMillis ?: 0L,
+            firstPlayedAt = sessions.minOfOrNull(PlaytimeSession::startedAtMillis) ?: 0L,
             lastPlayedAt = lastPlayedAt,
         )
+    }
+
+    private fun sessionEndedAt(segments: List<PlaytimeRecordSnapshot>): Long {
+        val recordedEnd = segments.mapNotNull(PlaytimeRecordSnapshot::endedAtMillis).maxOrNull()
+        val legacy = segments.filter { it.endedAtMillis == null }
+        if (legacy.isEmpty()) return checkNotNull(recordedEnd)
+        val start = legacy.minOf { it.wallStartedAtMillis ?: it.sessionOrderMillis }
+        val millis = legacy.sumOf(PlaytimeRecordSnapshot::durationMillis)
+        val estimatedEnd = start.coerceAtMost(Long.MAX_VALUE - millis) + millis
+        return maxOf(recordedEnd ?: estimatedEnd, estimatedEnd)
     }
 }

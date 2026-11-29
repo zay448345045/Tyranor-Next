@@ -1,6 +1,7 @@
 package com.tyranor.next.core.game.playtime
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -26,7 +27,9 @@ internal data class PlaytimeRecordEntity(
     val sessionId: String,
     val gameUri: String,
     val durationMillis: Long,
-    val startedAtMillis: Long,
+    @ColumnInfo(name = "startedAtMillis") val sessionOrderMillis: Long,
+    val wallStartedAtMillis: Long? = null,
+    val endedAtMillis: Long? = null,
 )
 
 @Entity(
@@ -63,14 +66,38 @@ internal abstract class PlaytimeRecordDao {
     abstract suspend fun insertIfAbsent(record: PlaytimeRecordEntity)
 
     @Query(
-        "UPDATE playtime_records SET durationMillis = MAX(durationMillis, :durationMillis), " +
-            "startedAtMillis = MIN(startedAtMillis, :startedAtMillis) WHERE recordId = :recordId",
+        """
+        UPDATE playtime_records SET
+            durationMillis = MAX(durationMillis, :durationMillis),
+            startedAtMillis = MIN(startedAtMillis, :sessionOrderMillis),
+            wallStartedAtMillis = COALESCE(
+                MIN(wallStartedAtMillis, :wallStartedAtMillis), wallStartedAtMillis, :wallStartedAtMillis
+            ),
+            endedAtMillis = CASE
+                WHEN :endedAtMillis IS NOT NULL AND (endedAtMillis IS NULL OR :durationMillis >= durationMillis)
+                THEN :endedAtMillis
+                ELSE endedAtMillis
+            END
+        WHERE recordId = :recordId
+        """,
     )
-    abstract suspend fun advance(recordId: String, durationMillis: Long, startedAtMillis: Long)
+    abstract suspend fun advance(
+        recordId: String,
+        durationMillis: Long,
+        sessionOrderMillis: Long,
+        wallStartedAtMillis: Long?,
+        endedAtMillis: Long?,
+    )
 
     open suspend fun merge(record: PlaytimeRecordEntity) {
         insertIfAbsent(record)
-        advance(record.recordId, record.durationMillis.coerceAtLeast(0), record.startedAtMillis)
+        advance(
+            record.recordId,
+            record.durationMillis.coerceAtLeast(0),
+            record.sessionOrderMillis,
+            record.wallStartedAtMillis,
+            record.endedAtMillis,
+        )
     }
 }
 
@@ -91,7 +118,7 @@ internal abstract class PlaytimeDayDao {
     }
 }
 
-@Database(entities = [PlaytimeRecordEntity::class, PlaytimeDayEntity::class], version = 2, exportSchema = true)
+@Database(entities = [PlaytimeRecordEntity::class, PlaytimeDayEntity::class], version = 3, exportSchema = true)
 internal abstract class GamePlaytimeDatabase : RoomDatabase() {
     abstract fun records(): PlaytimeRecordDao
     abstract fun days(): PlaytimeDayDao
@@ -116,6 +143,13 @@ internal abstract class GamePlaytimeDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playtime_records ADD COLUMN wallStartedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE playtime_records ADD COLUMN endedAtMillis INTEGER")
+            }
+        }
+
         fun get(context: Context): GamePlaytimeDatabase {
             check(AppProcess.isMain(context)) { "Playtime database is main-process only" }
             return instance ?: synchronized(this) {
@@ -124,7 +158,7 @@ internal abstract class GamePlaytimeDatabase : RoomDatabase() {
                     GamePlaytimeDatabase::class.java,
                     AppStorageNames.GAME_PLAYTIME_DATABASE,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                     .build()
                     .also { instance = it }
@@ -134,5 +168,15 @@ internal abstract class GamePlaytimeDatabase : RoomDatabase() {
 }
 
 internal fun PlaytimeRecordEntity.toSnapshot(closed: Boolean = false, processId: Int = 0) =
-    PlaytimeRecordSnapshot(recordId, sessionId, gameUri, durationMillis, startedAtMillis, closed, processId)
+    PlaytimeRecordSnapshot(
+        recordId,
+        sessionId,
+        gameUri,
+        durationMillis,
+        sessionOrderMillis,
+        closed,
+        processId,
+        wallStartedAtMillis = wallStartedAtMillis,
+        endedAtMillis = endedAtMillis,
+    )
 

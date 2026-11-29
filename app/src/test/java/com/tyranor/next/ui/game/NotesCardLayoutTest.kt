@@ -94,6 +94,27 @@ class NotesCardLayoutTest {
     }
 
     @Test
+    fun hangingPunctuationDoesNotReserveAnEmptyContinuationPage() {
+        val grid = manuscriptGrid("一".repeat(399) + "。", columns = 20, signOff = null)
+        assertEquals(20, grid.rows)
+        assertTrue(grid.cells.last().hanging)
+
+        val (cells, columns) = verticalCells("一".repeat(199) + "。", rows = 25, signOff = null, date = null)
+        assertEquals(8, columns)
+        assertEquals(VerticalMode.Hanging, cells.last().mode)
+    }
+
+    @Test
+    fun longVerticalSignatureContinuesIntoTheNextColumn() {
+        val signature = "甲".repeat(20) + "乙丙丁𠮷"
+        val (cells, columns) = verticalCells("一", rows = 22, signOff = signature, date = "2026.11.28")
+        val sign = cells.filter { it.column in 2..3 }
+        assertEquals("︱︱" + signature, sign.joinToString("") { it.text })
+        assertEquals(3 to 21, sign.last().let { it.column to it.row })
+        assertEquals(5, columns)
+    }
+
+    @Test
     fun signOffAndDateSitAtTheBottomOfTheirOwnColumns() {
         // 末尾的空行不占列
         val (cells, columns) = verticalCells("一\n\n", rows = 10, signOff = "阿七", date = "2026.11.28")

@@ -67,6 +67,7 @@ class NotesCardOptionsTest {
         val night = NotesCardOptions(template = NotesCardTemplate.Night)
         val changed = night.customize { it.copy(frame = NotesCardFrame.Hairline) }
         assertEquals(NotesCardTemplate.Custom, changed.template)
+        assertEquals(NotesCardAccent.Gold, changed.resolvedAccent)
         assertEquals(NotesCardTemplate.Night.composedStyle(NotesCardStyle())!!.copy(frame = NotesCardFrame.Hairline), changed.style)
         // 成品版式上改部件不动
         val ticket = NotesCardOptions(template = NotesCardTemplate.Ticket)
@@ -78,6 +79,19 @@ class NotesCardOptionsTest {
         val o = NotesCardOptions(signature = " " + "x".repeat(40) + " ", sealText = " a b c d e ")
         assertEquals(NotesCardOptions.MAX_SIGNATURE, o.signatureText.length)
         assertEquals("abcd", o.sealCharacters)
+    }
+
+    @Test
+    fun signatureAndSealKeepSupplementaryCharactersAtTheLimit() {
+        val name = "甲".repeat(23) + "𠮷"
+        val seal = "甲乙丙𠮷"
+        val options = NotesCardOptions(signature = name + "丁", sealText = " $seal 丁")
+        val decoded = NotesCardOptionsCodec.decode(NotesCardOptionsCodec.encode(options))
+        assertEquals(name, decoded.signatureText)
+        assertEquals(seal, decoded.sealCharacters)
+        val legacy = NotesCardOptionsCodec.decode(JSONObject().put("signature", name + "丁").put("seal_text", seal + "丁"))
+        assertEquals(name, legacy.signatureText)
+        assertEquals(seal, legacy.sealCharacters)
     }
 
     @Test

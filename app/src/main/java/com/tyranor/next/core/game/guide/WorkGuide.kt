@@ -144,8 +144,15 @@ data class WorkGuide(
 
 /** 按界面语言挑一段简介：人工的首选语言 → 机翻的首选语言 → 日文原文 → 任意人工 → 任意一段。 */
 internal fun pickIntro(intros: List<GuideText>, preferred: List<String>): GuideText? {
-    intros.firstOrNull { text -> !text.machine && preferred.any { sameLang(it, text.lang) } }?.let { return it }
-    intros.firstOrNull { text -> preferred.any { sameLang(it, text.lang) } }?.let { return it }
+    for (machine in listOf(false, true)) {
+        val candidates = intros.filter { it.machine == machine }
+        for (lang in preferred) {
+            candidates.firstOrNull { it.lang.equals(lang, ignoreCase = true) }?.let { return it }
+        }
+        for (lang in preferred) {
+            candidates.firstOrNull { sameLang(it.lang, lang) }?.let { return it }
+        }
+    }
     return intros.firstOrNull { !it.machine && it.lang.startsWith("ja") }
         ?: intros.firstOrNull { !it.machine }
         ?: intros.firstOrNull()

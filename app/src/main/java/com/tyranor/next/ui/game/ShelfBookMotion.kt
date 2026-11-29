@@ -814,7 +814,6 @@ internal class ShelfBookPages(
             return
         }
         drag = null
-        pendingClose = null
         closeBook()
     }
 

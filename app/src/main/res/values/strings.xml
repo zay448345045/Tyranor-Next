@@ -1841,4 +1841,10 @@
     <!-- Book reader refresh footer -->
     <string name="game_book_reader_source_nextmoe">资料来自 NextMoe · %1$s 更新</string>
     <string name="game_book_reader_refresh_failed">刷新失败，已保留上次获取的资料。</string>
+    <string name="game_book_notes_layout_grid_summary">稿纸格使用固定版式。切换线条后恢复封面通栏。</string>
+    <string name="game_book_notes_vertical_fields_summary">八行笺不印原名和游玩时长。</string>
+    <string name="game_book_local_remove_failed">无法移除导入的攻略，请重试。</string>
+    <string name="game_book_notes_read_failed">无法读取书笺，请重试。</string>
+    <string name="game_book_notes_write_failed">书笺尚未保存，请重试。</string>
+    <string name="game_book_screens_load_failed">截图加载失败。</string>
 </resources>
