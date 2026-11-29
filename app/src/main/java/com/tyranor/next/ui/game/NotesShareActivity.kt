@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import kotlinx.coroutines.flow.conflate
 import com.tyranor.next.ui.common.motion.ExpandVisibility
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,7 +59,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -317,10 +318,15 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
     val latestMonth by rememberUpdatedState(month)
     // 预览：排版 + 画出当前这一张。拖动取景时输入一帧一变：做完一张再接最新的那一份（中间的丢掉），不会越积越多
     var preview by remember { mutableStateOf<NotesPreviewFrame?>(null) }
+    var playPreview by remember { mutableStateOf<NotesPreviewFrame?>(null) }
     LaunchedEffect(locale) {
-        snapshotFlow { PreviewRequest(assets, latestNotesContent, options, latestStrings, page, previewWidthPx) }
+        snapshotFlow {
+            if (tab != 0 && playPreview == null) null
+            else PreviewRequest(assets, latestNotesContent, options, latestStrings, page, previewWidthPx)
+        }
             .conflate()
             .collect { request ->
+                request ?: return@collect
                 val a = request.assets ?: return@collect
                 val c = request.content ?: return@collect
                 if (request.widthPx <= 0f) return@collect
@@ -328,29 +334,48 @@ private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) 
                     val built = createNotesCard(a, c, request.strings, request.options, locale)
                     val index = request.page.coerceIn(0, built.pageCount - 1)
                     val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.75f)
-                    NotesPreviewFrame(built, index, built.render(index, scale).asImageBitmap())
+                    NotesPreviewFrame(built, index, built.render(index, scale))
                 }
             }
     }
-    var playPreview by remember { mutableStateOf<NotesPreviewFrame?>(null) }
     LaunchedEffect(locale) {
         snapshotFlow {
-            PlayPreviewRequest(assets, latestContent, options, play, latestSummary, latestMonth, latestStrings, latestPlayStrings, previewWidthPx)
+            if (tab == 0 && preview == null) null
+            else PlayPreviewRequest(assets, latestContent, options, play, latestSummary, latestMonth, latestStrings, latestPlayStrings, previewWidthPx)
         }
             .conflate()
             .collect { request ->
+                request ?: return@collect
                 val a = request.assets ?: return@collect
                 val data = request.summary ?: return@collect
                 if (request.widthPx <= 0f) return@collect
                 playPreview = withContext(Dispatchers.Default) {
                     val built = createPlayCard(a, request.content, request.strings, request.playStrings, request.play, data, request.shared, request.month, locale)
                     val scale = (request.widthPx / NotesCard.CARD_WIDTH).coerceIn(0.2f, 0.75f)
-                    NotesPreviewFrame(built, 0, built.render(0, scale).asImageBitmap())
+                    NotesPreviewFrame(built, 0, built.render(0, scale))
                 }
             }
     }
-    val notesThumbs by rememberNotesThumbs(assets, notesRenderContent, strings, options, locale)
-    val playThumbs by rememberPlayThumbs(assets, content, strings, playStrings, options, play, effectiveSummary, month, locale)
+    val notesPreviewReady by remember { derivedStateOf { preview != null } }
+    val playPreviewReady by remember { derivedStateOf { playPreview != null } }
+    val thumbAssets = assets
+    val sharedOptions = options
+    val notesBase = sharedOptions.copy(template = NotesCardTemplate.Custom)
+    val notesThumbs = rememberCardThumbs(
+        entries = NotesCardTemplate.entries,
+        enabled = tab == 0 && notesPreviewReady && thumbAssets != null && notesRenderContent != null,
+        inputs = listOf(thumbAssets, notesRenderContent, strings, notesBase, locale),
+    ) { template ->
+        thumbOf(createNotesCard(checkNotNull(thumbAssets), checkNotNull(notesRenderContent), strings, notesBase.copy(template = template), locale))
+    }
+    val playBase = play.copy(template = PlayCardTemplate.Dossier)
+    val playThumbs = rememberCardThumbs(
+        entries = PlayCardTemplate.entries,
+        enabled = tab == 1 && playPreviewReady && thumbAssets != null && effectiveSummary != null,
+        inputs = listOf(thumbAssets, content, strings, playStrings, sharedOptions, playBase, effectiveSummary, month, locale),
+    ) { template ->
+        thumbOf(createPlayCard(checkNotNull(thumbAssets), content, strings, playStrings, playBase.copy(template = template), checkNotNull(effectiveSummary), sharedOptions, month, locale))
+    }
     var busy by remember { mutableStateOf(false) }
 
     fun save(target: NotesCard, name: String) {
@@ -683,7 +708,15 @@ private data class PreviewRequest(
 )
 
 /** 排好的书笺图片与画好的当前这一张。 */
-private class NotesPreviewFrame(val card: NotesCard, val index: Int, val image: ImageBitmap)
+private class NotesPreviewFrame(val card: NotesCard, val index: Int, bitmap: android.graphics.Bitmap) {
+    val paper = NotesPreviewPaper(
+        bitmap.asImageBitmap(),
+        Color(bitmap.getPixel(bitmap.width / 2, (bitmap.height - 2).coerceAtLeast(0))),
+    )
+    val image get() = paper.image
+}
+
+private class NotesPreviewPaper(val image: ImageBitmap, val edge: Color)
 
 /**
  * 预览：当前这一张，带一点投影像一张纸；多张时「‹ 张数 · 1 / 3 ›」。点图查看大图，取景按钮打开编辑器。
@@ -706,11 +739,11 @@ private fun NotesPreview(
 ) {
     val hasCover = preview?.let { it.card.coverRegion(it.index) != null } == true
     // 每个「模板 + 张」一份最新的图：旧的那份留给让出去的那一张，当前这份随选项原地换。
-    val images = remember { mutableStateMapOf<PreviewKey, ImageBitmap>() }
+    val images = remember { mutableStateMapOf<PreviewKey, NotesPreviewPaper>() }
     val key: PreviewKey? = preview?.let { PreviewKey(it.card.templateKey, it.index) }
     if (preview != null && key != null) {
         SideEffect {
-            images[key] = preview.image
+            images[key] = preview.paper
             if (images.size > 2) images.keys.filter { it != key }.dropLast(1).forEach(images::remove)
         }
     }
@@ -720,8 +753,9 @@ private fun NotesPreview(
             contentAlignment = Alignment.Center,
         ) {
             SlideSwap(key, direction = PreviewKey::order) { k ->
-                val bitmap = if (k != null && k == key) preview.image else k?.let { images[it] }
-                if (bitmap != null) {
+                val paper = if (k != null && k == key) preview.paper else k?.let { images[it] }
+                if (paper != null) {
+                    val bitmap = paper.image
                     // 可折叠时，纸的显示尺寸直接跟随分到的空间。
                     val sizeMotion = if (collapsingHeader == null) {
                         Modifier.animateContentSizeSpring(Alignment.TopCenter)
@@ -730,7 +764,7 @@ private fun NotesPreview(
                         modifier = Modifier
                             .pressSquish(enabled = k == key)
                             .shadow(10.dp, PreviewShape)
-                            .background(rememberPaperEdge(bitmap), PreviewShape)
+                            .background(paper.edge, PreviewShape)
                             .then(sizeMotion)
                             .aspectRatio(bitmap.width / bitmap.height.toFloat(), matchHeightConstraintsFirst = bitmap.height > bitmap.width * 1.2f),
                     ) {
@@ -831,15 +865,6 @@ private val PreviewShape = RoundedCornerShape(2.dp)
 
 private val SampleBadgeShape = RoundedCornerShape(percent = 50)
 
-/** 这一张纸最下沿的颜色（预览缩短的那一下垫在底下）。 */
-@Composable
-private fun rememberPaperEdge(bitmap: ImageBitmap): Color = remember(bitmap) {
-    runCatching {
-        val android = bitmap.asAndroidBitmap()
-        Color(android.getPixel(android.width / 2, (android.height - 2).coerceAtLeast(0)))
-    }.getOrDefault(Color.Transparent)
-}
-
 /** 预览里「换的是哪一张」：模板 + 第几张。模板之间按模板条的顺序、同一模板按张数排先后。 */
 private data class PreviewKey(val template: Enum<*>, val page: Int) {
     companion object {
@@ -856,66 +881,35 @@ private val ThumbShape: RoundedCornerShape
 
 // ---- 模板 ----
 
-/** 缩略图：画出第一张、截上半截（后台线程）。 */
-private fun thumbOf(card: NotesCard): ImageBitmap {
-    val full = card.render(0, THUMB_SCALE)
-    val h = (full.width / THUMB_ASPECT).toInt().coerceAtMost(full.height)
-    val cut = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, h)
-    if (cut !== full) full.recycle()
-    return cut.asImageBitmap()
-}
+private fun thumbOf(card: NotesCard): ImageBitmap =
+    card.renderThumbnail(THUMB_SCALE, THUMB_ASPECT).asImageBitmap()
 
-/**
- * 书笺的模板缩略图：每套模板用这本书的内容（未写过书笺时用样张）画出第一张的上半截（后台、缩小画）。
- * 选项（除模板外）变了，缩略图稍等一下再一起重画。放在页面层记住，切到「游玩数据」再切回来不用重画。
- */
+/** 只为当前标签出图，每个模板格单独监听自己的结果。 */
 @Composable
-private fun rememberNotesThumbs(
-    assets: NotesCardAssets?,
-    content: NotesCardContent?,
-    strings: NotesCardStrings,
-    options: NotesCardOptions,
-    locale: Locale,
-): State<Map<NotesCardTemplate, ImageBitmap>> {
-    val base = options.copy(template = NotesCardTemplate.Custom)
-    return produceState<Map<NotesCardTemplate, ImageBitmap>>(initialValue = emptyMap(), assets, content, base, strings) {
-        val a = assets ?: return@produceState
-        val c = content ?: return@produceState
-        if (value.isNotEmpty()) delay(THUMB_DEBOUNCE)
-        val out = LinkedHashMap<NotesCardTemplate, ImageBitmap>()
-        for (template in NotesCardTemplate.entries) {
-            out[template] = withContext(Dispatchers.Default) { thumbOf(createNotesCard(a, c, strings, options.copy(template = template), locale)) }
-            value = LinkedHashMap(out)
-        }
-    }
-}
-
-/** 游玩数据的模板缩略图：同样用这部游戏的游玩数据（无记录时用样张）画，同样在页面层记住。 */
-@Composable
-private fun rememberPlayThumbs(
-    assets: NotesCardAssets?,
-    content: NotesCardContent,
-    strings: NotesCardStrings,
-    playStrings: PlayCardStrings,
-    shared: NotesCardOptions,
-    play: PlayCardOptions,
-    summary: PlaytimeSummary?,
-    month: YearMonth,
-    locale: Locale,
-): State<Map<PlayCardTemplate, ImageBitmap>> {
-    val base = play.copy(template = PlayCardTemplate.Dossier)
-    return produceState<Map<PlayCardTemplate, ImageBitmap>>(initialValue = emptyMap(), assets, content, base, shared, summary, month, playStrings) {
-        val a = assets ?: return@produceState
-        val data = summary ?: return@produceState
-        if (value.isNotEmpty()) delay(THUMB_DEBOUNCE)
-        val out = LinkedHashMap<PlayCardTemplate, ImageBitmap>()
-        for (template in PlayCardTemplate.entries) {
-            out[template] = withContext(Dispatchers.Default) {
-                thumbOf(createPlayCard(a, content, strings, playStrings, play.copy(template = template), data, shared, month, locale))
+private fun <T : Enum<T>> rememberCardThumbs(
+    entries: List<T>,
+    enabled: Boolean,
+    inputs: List<Any?>,
+    render: (T) -> ImageBitmap,
+): List<State<ImageBitmap?>> {
+    val slots = remember(entries) { List(entries.size) { mutableStateOf<ImageBitmap?>(null) } }
+    // 切走时保留已出图的槽位，再切回来接着画。
+    val next = remember(inputs) { IntArray(1) }
+    LaunchedEffect(inputs, enabled) {
+        if (!enabled || next[0] == entries.size) return@LaunchedEffect
+        if (next[0] == 0 && slots.any { it.value != null }) delay(THUMB_DEBOUNCE)
+        withFrameNanos { }
+        while (next[0] < entries.size) {
+            val index = next[0]
+            val image = withContext(Dispatchers.Default) { render(entries[index]) }
+            if (index == 0) {
+                for (i in 1 until slots.size) slots[i].value = null
             }
-            value = LinkedHashMap(out)
+            slots[index].value = image
+            next[0]++
         }
     }
+    return slots
 }
 
 /** 一排模板缩略图，选中的那一个描主题色边。 */
@@ -923,7 +917,7 @@ private fun rememberPlayThumbs(
 private fun <T : Enum<T>> TemplateStrip(
     entries: List<T>,
     selected: T,
-    thumbs: Map<T, ImageBitmap>,
+    thumbs: List<State<ImageBitmap?>>,
     labelOf: (T) -> Int,
     onPick: (T) -> Unit,
 ) {
@@ -935,7 +929,7 @@ private fun <T : Enum<T>> TemplateStrip(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
     ) {
-        items(entries, key = { it.name }) { template ->
+        items(entries, key = { it.name }, contentType = { "share_template" }) { template ->
             val isSelected = selected == template
             Column(
                 Modifier
@@ -951,7 +945,7 @@ private fun <T : Enum<T>> TemplateStrip(
                         .clip(ThumbShape)
                         .border(if (isSelected) 2.5.dp else 0.dp, if (isSelected) primary else Color.Transparent, ThumbShape),
                 ) {
-                    BlurCrossfade(thumbs[template]) { bitmap ->
+                    BlurCrossfade(thumbs[template.ordinal].value) { bitmap ->
                         if (bitmap != null) {
                             Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         } else {

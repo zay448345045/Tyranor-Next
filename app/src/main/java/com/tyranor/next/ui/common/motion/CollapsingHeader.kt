@@ -43,6 +43,7 @@ class CollapsingHeaderState internal constructor(
     private val rangePx get() = expandedPx.value - collapsedPx.value
 
     internal val heightPx get() = expandedPx.value - rangePx * progress
+    internal val layoutHeightPx by derivedStateOf(structuralEqualityPolicy()) { heightPx.roundToInt() }
     internal val expandedFraction get() = if (rangePx > 0f) 1f - progress else 1f
 
     /** 可用于折叠端的点击入口，只有到达或离开这一端才触发重组。 */
@@ -131,7 +132,7 @@ fun Modifier.collapsingHeaderScroll(state: CollapsingHeaderState?): Modifier =
 
 /** 在测量阶段读取当前高度，头部内容按得到的实际约束布局。 */
 fun Modifier.collapsingHeaderHeight(state: CollapsingHeaderState): Modifier = layout { measurable, constraints ->
-    val height = constraints.constrainHeight(state.heightPx.roundToInt())
+    val height = constraints.constrainHeight(state.layoutHeightPx)
     val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
     layout(placeable.width, height) { placeable.placeRelative(0, 0) }
 }

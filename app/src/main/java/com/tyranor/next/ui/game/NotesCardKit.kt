@@ -171,13 +171,19 @@ internal abstract class NotesCard(
     /** 第 [index] 张上封面的取景尺寸和形状；这一张还没画过或没有封面时为 null。 */
     fun coverRegion(index: Int): CardCoverRegion? = coverRegions[index]
 
-    /** 画出第 [index] 张（[scale] < 1 给预览、缩略图用）。 */
+    /** 画出第 [index] 张（[scale] < 1 给预览用）。 */
+    fun render(index: Int, scale: Float = 1f): Bitmap = renderPage(index, scale, null)
+
+    /** 以相同的缩放和排版绘制首页顶部，沿用完整页面的坐标。 */
+    fun renderThumbnail(scale: Float, aspect: Float): Bitmap = renderPage(0, scale, aspect)
+
     @Synchronized
-    fun render(index: Int, scale: Float = 1f): Bitmap {
+    private fun renderPage(index: Int, scale: Float, thumbnailAspect: Float?): Bitmap {
         val i = index.coerceIn(0, pageCount - 1)
         drawingPage = i
         val width = (CARD_WIDTH * scale).roundToInt().coerceAtLeast(1)
-        val height = (pageHeight(i) * scale).roundToInt().coerceAtLeast(1)
+        val fullHeight = (pageHeight(i) * scale).roundToInt().coerceAtLeast(1)
+        val height = thumbnailAspect?.let { (width / it).toInt().coerceIn(1, fullHeight) } ?: fullHeight
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.scale(scale, scale)
@@ -346,15 +352,20 @@ internal abstract class NotesCard(
         })
     }
 
+    // render 串行持有同一个卡片实例；临时绘图对象只在 render 内使用。
+    private val diamondPath by lazy(LazyThreadSafetyMode.NONE) { Path() }
+    private val diamondPaint by lazy(LazyThreadSafetyMode.NONE) { Paint() }
+
     protected fun diamondAt(canvas: Canvas, cx: Float, cy: Float, r: Float, paint: Paint) {
-        val path = Path().apply {
-            moveTo(cx, cy - r)
-            lineTo(cx + r, cy)
-            lineTo(cx, cy + r)
-            lineTo(cx - r, cy)
-            close()
-        }
-        canvas.drawPath(path, Paint(paint).apply { style = Paint.Style.FILL })
+        diamondPath.rewind()
+        diamondPath.moveTo(cx, cy - r)
+        diamondPath.lineTo(cx + r, cy)
+        diamondPath.lineTo(cx, cy + r)
+        diamondPath.lineTo(cx - r, cy)
+        diamondPath.close()
+        diamondPaint.set(paint)
+        diamondPaint.style = Paint.Style.FILL
+        canvas.drawPath(diamondPath, diamondPaint)
     }
 
     /**
@@ -636,12 +647,26 @@ internal fun baseCrop(w: Int, h: Int, aspect: Float): Pair<Float, Float> =
 internal fun cropBox(w: Int, h: Int, aspect: Float, frame: CoverFrame?): FloatArray {
     val (bw, bh) = baseCrop(w, h, aspect)
     val f = frame ?: defaultCoverFrame(w, h, aspect)
-    val z = f.zoom.coerceIn(1f, CoverFrame.MAX_ZOOM)
-    val cw = bw / z
-    val ch = bh / z
-    val cx = (f.cx * w).coerceIn(cw / 2f, w - cw / 2f)
-    val cy = (f.cy * h).coerceIn(ch / 2f, h - ch / 2f)
-    return floatArrayOf(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f)
+    return withCropBounds(w, h, bw, bh, f) { left, top, right, bottom ->
+        floatArrayOf(left, top, right, bottom)
+    }
+}
+
+/** 供取景预览直接消费坐标，避免绘制阶段分配数组或重复计算基础裁切尺寸。 */
+internal inline fun <T> withCropBounds(
+    w: Int,
+    h: Int,
+    baseWidth: Float,
+    baseHeight: Float,
+    frame: CoverFrame,
+    block: (Float, Float, Float, Float) -> T,
+): T {
+    val z = frame.zoom.coerceIn(1f, CoverFrame.MAX_ZOOM)
+    val cw = baseWidth / z
+    val ch = baseHeight / z
+    val cx = (frame.cx * w).coerceIn(cw / 2f, w - cw / 2f)
+    val cy = (frame.cy * h).coerceIn(ch / 2f, h - ch / 2f)
+    return block(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f)
 }
 
 /** 没调过取景时的样子：横向居中；竖图的框偏上（上边留出的空间是下边的 3/7）。 */

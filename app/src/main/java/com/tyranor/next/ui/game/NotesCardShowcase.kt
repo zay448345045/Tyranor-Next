@@ -415,12 +415,14 @@ internal class FrostNotesCard(
             })
         }
         val spots = listOf(0.12f to 0.08f, 0.92f to 0.32f, 0.28f to 0.86f)
+        val spotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         spots.forEachIndexed { i, (fx, fy) ->
             val color = blobs[i % blobs.size]
+            val x = W * fx
+            val y = h * fy
             val r = W * 0.78f
-            canvas.drawCircle(W * fx, h * fy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(W * fx, h * fy, r, withAlpha(color, 0.62f), withAlpha(color, 0f), Shader.TileMode.CLAMP)
-            })
+            spotPaint.shader = RadialGradient(x, y, r, withAlpha(color, 0.62f), withAlpha(color, 0f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(x, y, r, spotPaint)
         }
         canvas.drawRect(0f, 0f, W, h, Paint().apply { color = 0x14FFFFFF })
         noise(canvas, 0f, 0f, W, h, 0.045f)

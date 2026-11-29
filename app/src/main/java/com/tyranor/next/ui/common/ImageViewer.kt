@@ -249,17 +249,20 @@ private fun ImageViewerContent(
                         alpha = dismissAlpha(drag, threshold)
                     }
                     .drawBehind {
-                        val bounds = geometry.bounds(interaction.displayed)
-                        if (bounds.width > 0f && bounds.height > 0f) {
-                            val scale = minOf(bounds.width / image.width, bounds.height / image.height)
-                            withTransform({
-                                translate(
-                                    bounds.center.x - image.width * scale / 2f,
-                                    bounds.center.y - image.height * scale / 2f,
-                                )
-                                scale(scale, scale, Offset.Zero)
-                            }) {
-                                drawImage(image)
+                        geometry.withBounds(interaction.displayed) { left, top, right, bottom ->
+                            val width = right - left
+                            val height = bottom - top
+                            if (width > 0f && height > 0f) {
+                                val scale = minOf(width / image.width, height / image.height)
+                                withTransform({
+                                    translate(
+                                        left + width / 2f - image.width * scale / 2f,
+                                        top + height / 2f - image.height * scale / 2f,
+                                    )
+                                    scale(scale, scale, Offset.Zero)
+                                }) {
+                                    drawImage(image)
+                                }
                             }
                         }
                     },
@@ -280,10 +283,12 @@ internal class ImageViewerGeometry(private val viewport: Size, image: Size) {
     private val center = Offset(viewport.width / 2f, viewport.height / 2f)
     val initial = ImageViewerTransform(1f, Offset(0f, if (isLong) limits(1f).y else 0f))
 
-    fun bounds(frame: ImageViewerTransform): Rect {
+    fun bounds(frame: ImageViewerTransform): Rect = withBounds(frame, ::Rect)
+
+    inline fun <T> withBounds(frame: ImageViewerTransform, block: (Float, Float, Float, Float) -> T): T {
         val imageCenter = center + frame.offset
         val half = fitted * (frame.zoom / 2f)
-        return Rect(imageCenter - half, imageCenter + half)
+        return block(imageCenter.x - half.x, imageCenter.y - half.y, imageCenter.x + half.x, imageCenter.y + half.y)
     }
 
     private fun limits(zoom: Float): Offset {
@@ -293,10 +298,8 @@ internal class ImageViewerGeometry(private val viewport: Size, image: Size) {
 
     fun clamp(frame: ImageViewerTransform): ImageViewerTransform {
         val limit = limits(frame.zoom)
-        return frame.copy(offset = Offset(
-            clampAxis(frame.offset.x, limit.x),
-            clampAxis(frame.offset.y, limit.y),
-        ))
+        val offset = Offset(clampAxis(frame.offset.x, limit.x), clampAxis(frame.offset.y, limit.y))
+        return if (offset == frame.offset) frame else frame.copy(offset = offset)
     }
 
     fun transform(frame: ImageViewerTransform, pivot: Offset, pan: Offset, zoomBy: Float): ImageViewerTransform {
@@ -335,10 +338,11 @@ private class ImageViewerInteraction(private val geometry: ImageViewerGeometry, 
         val requested = geometry.transform(displayed, pivot, pan, zoom)
         settled = geometry.clamp(requested)
         val overflow = requested.offset - settled.offset
-        motion.follow(settled.copy(offset = settled.offset + Offset(
+        val offset = settled.offset + Offset(
             (overflow.x * 0.35f).coerceIn(-24f, 24f),
             (overflow.y * 0.35f).coerceIn(-24f, 24f),
-        )))
+        )
+        motion.follow(if (offset == settled.offset) settled else settled.copy(offset = offset))
     }
 
     fun doubleTap(tap: Offset) {

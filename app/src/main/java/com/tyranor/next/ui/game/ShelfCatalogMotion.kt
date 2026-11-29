@@ -1827,36 +1827,27 @@ internal class ShelfCatalogMotion(
         // 此时不能按「进度 0」回到上一轮的起点（封面卡片闪一下），它们仍是放完时的样子
         val progress = shelfCatalogMorphProgressSeen(flight.generation, morphGeneration, morphProgress.value)
         val origin = overlayOrigin
-        val hasTarget = flight.toRect != null
+        val target = flight.toRect
         val cached = flight.cachedPose
-        if (cached != null &&
-            flight.cachedProgress == progress &&
-            flight.cachedOriginX == origin.x &&
-            flight.cachedOriginY == origin.y &&
-            flight.cachedHasTarget == hasTarget
-        ) {
+        if (flight.cachedProgress == progress && flight.cachedOrigin == origin && flight.cachedTarget === target) {
             return cached
         }
         val t = ((progress - flight.delay) / (1f - flight.delay)).coerceAtLeast(0f)
         val from = flight.fromRect
-        val to = flight.toRect ?: from
-        val k = if (hasTarget) t else 0f
+        val to = target ?: from
+        val k = if (target != null) t else 0f
         val arc = -kotlin.math.min(from.height, to.height) * MORPH_ARC * kotlin.math.sin(Math.PI * t.coerceIn(0f, 1f)).toFloat()
-        return ShelfCatalogMorphPose(
-            left = from.left + (to.left - from.left) * k - origin.x,
-            top = from.top + (to.top - from.top) * k + arc - origin.y,
-            width = from.width + (to.width - from.width) * k,
-            height = from.height + (to.height - from.height) * k,
-            t = t,
-            // 斜倚与位置同一条进度：末本一路飞一路倒向邻书，落位时就是真书的角度，不会先立直再一下歪过去
-            lean = flight.fromLean + ((if (hasTarget) flight.toLean else flight.fromLean) - flight.fromLean) * k,
-        ).also {
-            flight.cachedProgress = progress
-            flight.cachedOriginX = origin.x
-            flight.cachedOriginY = origin.y
-            flight.cachedHasTarget = hasTarget
-            flight.cachedPose = it
-        }
+        cached.left = from.left + (to.left - from.left) * k - origin.x
+        cached.top = from.top + (to.top - from.top) * k + arc - origin.y
+        cached.width = from.width + (to.width - from.width) * k
+        cached.height = from.height + (to.height - from.height) * k
+        cached.t = t
+        // 斜倚与位置同一条进度，落位时保持真书的角度。
+        cached.lean = flight.fromLean + ((if (target != null) flight.toLean else flight.fromLean) - flight.fromLean) * k
+        flight.cachedProgress = progress
+        flight.cachedOrigin = origin
+        flight.cachedTarget = target
+        return cached
     }
 
     private fun enteringTroupe(): List<ShelfCatalogBookFlight> =
@@ -3046,10 +3037,9 @@ internal class ShelfCatalogMorphFlight(
     var vanish by mutableStateOf(false)
     /** 同帧新旧双面共用 `morphPoseOf` 计算结果。 */
     internal var cachedProgress: Float = Float.NaN
-    internal var cachedOriginX: Float = Float.NaN
-    internal var cachedOriginY: Float = Float.NaN
-    internal var cachedHasTarget: Boolean = false
-    internal var cachedPose: ShelfCatalogMorphPose? = null
+    internal var cachedOrigin: Offset = Offset.Unspecified
+    internal var cachedTarget: Rect? = null
+    internal val cachedPose = ShelfCatalogMorphPose()
 }
 
 /**
@@ -3091,13 +3081,13 @@ internal fun shelfCatalogAlignedScroll(
 
 /** 变形卡片此刻的位置与大小（相对覆盖层）和这一本自己的进度 [t]。 */
 internal class ShelfCatalogMorphPose(
-    val left: Float,
-    val top: Float,
-    val width: Float,
-    val height: Float,
-    val t: Float,
-    /** 此刻的斜倚角度：绕卡片左下角转，与书柜里真书的 [shelfCatalogPeekBookTransform] 同一个支点。 */
-    val lean: Float = 0f,
+    var left: Float = 0f,
+    var top: Float = 0f,
+    var width: Float = 0f,
+    var height: Float = 0f,
+    var t: Float = 0f,
+    /** 此刻的斜倚角度：绕卡片左下角转。 */
+    var lean: Float = 0f,
 )
 
 /**

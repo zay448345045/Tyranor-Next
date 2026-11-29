@@ -1,10 +1,13 @@
 package com.tyranor.next.ui.game
 
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -13,7 +16,7 @@ import com.tyranor.next.ui.common.ImageViewer
 import com.tyranor.next.ui.common.ImageViewerPage
 import com.tyranor.next.ui.common.rememberImageViewerPager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
 internal class SharePreviewSession(
@@ -28,27 +31,28 @@ internal class SharePreviewSession(
 internal fun SharePreviewViewer(session: SharePreviewSession, active: Boolean, onClose: () -> Unit) {
     val card = session.card
     val pager = rememberImageViewerPager(session.index, card.pageCount)
+    val pageWindow = remember(pager, card.pageCount) {
+        derivedStateOf(structuralEqualityPolicy()) { viewerPageWindow(pager, card.pageCount) }
+    }
     val fullImages = remember(session) { mutableStateMapOf<Int, ImageBitmap>() }
     LaunchedEffect(session, pager, active) {
         if (!active) return@LaunchedEffect
-        snapshotFlow {
-            val page = pager.currentPage
-            val adjacent = when {
-                pager.currentPageOffsetFraction < 0f && page > 0 -> page - 1
-                page < card.pageCount - 1 -> page + 1
-                page > 0 -> page - 1
-                else -> page
-            }
-            setOf(page, adjacent)
-        }.collectLatest { wanted ->
-            fullImages.keys.toList().filterNot(wanted::contains).forEach(fullImages::remove)
-            for (page in wanted) {
-                if (page !in fullImages) {
-                    // 已提交给 Canvas 的位图交给系统回收，避免绘制线程还在读时提前 recycle。
-                    fullImages[page] = withContext(Dispatchers.Default) { card.render(page, 1f).asImageBitmap() }
+        // 方向变化时保留正在画的当前页，完成后直接处理最新的页与邻页。
+        snapshotFlow { pageWindow.value }
+            .conflate()
+            .collect { wanted ->
+                val current = (wanted ushr 32).toInt()
+                val adjacent = wanted.toInt()
+                fullImages.keys.toList().forEach { page ->
+                    if (page != current && page != adjacent) fullImages.remove(page)
+                }
+                if (current !in fullImages) {
+                    fullImages[current] = withContext(Dispatchers.Default) { card.render(current).asImageBitmap() }
+                }
+                if (adjacent !in fullImages && pageWindow.value == wanted) {
+                    fullImages[adjacent] = withContext(Dispatchers.Default) { card.render(adjacent).asImageBitmap() }
                 }
             }
-        }
     }
 
     ImageViewer(
@@ -66,4 +70,15 @@ internal fun SharePreviewViewer(session: SharePreviewSession, active: Boolean, o
             sourceSize = Size(NotesCard.CARD_WIDTH.toFloat(), card.pageHeight(page).toFloat()),
         )
     }
+}
+
+private fun viewerPageWindow(pager: PagerState, pageCount: Int): Long {
+    val page = pager.currentPage
+    val adjacent = when {
+        pager.currentPageOffsetFraction < 0f && page > 0 -> page - 1
+        page < pageCount - 1 -> page + 1
+        page > 0 -> page - 1
+        else -> page
+    }
+    return (page.toLong() shl 32) or adjacent.toLong()
 }

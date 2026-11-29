@@ -1,6 +1,7 @@
 package com.tyranor.next.ui.common.motion
 
 import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedVisibility
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -80,6 +83,12 @@ import kotlinx.coroutines.flow.first
 // ---------------------------------------------------------------------------------------------
 
 private val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+private val motionBlurEffects = object : LruCache<Int, RenderEffect>(128) {
+    override fun create(key: Int): RenderEffect {
+        val radius = key * 0.5f
+        return BlurEffect(radius, radius, TileMode.Decal)
+    }
+}
 
 /** 超过约 0.6 个 1080p 屏幕面积的内容不做运动模糊。 */
 private const val LARGE_BLUR_AREA_PX = 1_200_000f
@@ -99,7 +108,7 @@ private fun GraphicsLayerScope.applyMotionBlur(radius: GraphicsLayerScope.() -> 
     // 大面积内容（整页列表、网格等）不做模糊：整屏高斯模糊在中低端 GPU 上会掉帧，只保留淡入淡出与缩放
     val large = size.width * size.height > LARGE_BLUR_AREA_PX
     val r = if (large) 0f else radius()
-    renderEffect = if (blurSupported && r >= 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+    renderEffect = if (blurSupported && r.isFinite() && r >= 0.5f) motionBlurEffects[(r * 2f).roundToInt()] else null
 }
 
 /**

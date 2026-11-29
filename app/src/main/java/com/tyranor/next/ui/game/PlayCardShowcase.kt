@@ -260,10 +260,11 @@ internal abstract class PlayCard(
                     3 -> withAlpha(accent, 0.76f)
                     else -> accent
                 }
-                val rect = RectF(x, y, x + cell, y + cell)
-                canvas.drawRoundRect(rect, cell * 0.22f, cell * 0.22f, paint)
+                val right = x + cell
+                val bottom = y + cell
+                canvas.drawRoundRect(x, y, right, bottom, cell * 0.22f, cell * 0.22f, paint)
                 if (day == todayDay) {
-                    canvas.drawRoundRect(RectF(rect.left - 3f, rect.top - 3f, rect.right + 3f, rect.bottom + 3f), cell * 0.3f, cell * 0.3f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    canvas.drawRoundRect(x - 3f, y - 3f, right + 3f, bottom + 3f, cell * 0.3f, cell * 0.3f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.STROKE
                         strokeWidth = 2.2f
                         color = ink
@@ -286,7 +287,7 @@ internal abstract class PlayCard(
         listOf(accent, withAlpha(accent, 0.76f), withAlpha(accent, 0.52f), withAlpha(accent, 0.3f), empty).forEach { color ->
             x -= cell
             paint.color = color
-            canvas.drawRoundRect(RectF(x, baseline - cell + 2f, x + cell, baseline + 2f), 4.5f, 4.5f, paint)
+            canvas.drawRoundRect(x, baseline - cell + 2f, x + cell, baseline + 2f, 4.5f, 4.5f, paint)
             x -= gap
         }
         drawRight(canvas, ps.less, x - 5f, baseline, small)
@@ -349,7 +350,7 @@ internal abstract class PlayCard(
                 night -> accent
                 else -> withAlpha(ink, 0.32f)
             }
-            canvas.drawRoundRect(RectF(x, bottom - bar, x + barW, bottom), barW / 2f, barW / 2f, paint)
+            canvas.drawRoundRect(x, bottom - bar, x + barW, bottom, barW / 2f, barW / 2f, paint)
         }
         val small = textPaint(regular, 21f, soft)
         listOf(0, 6, 12, 18, 24).forEach { h ->

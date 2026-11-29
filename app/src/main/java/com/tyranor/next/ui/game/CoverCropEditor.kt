@@ -69,23 +69,25 @@ internal class CoverCropGeometry(val imageWidth: Int, val imageHeight: Int, priv
         return Rect(center - half, center + half)
     }
 
-    fun imageBounds(aperture: Rect, frame: CoverFrame): Rect {
-        val (left, top, right, bottom) = cropBox(imageWidth, imageHeight, aspect, frame)
-        val sx = aperture.width / (right - left)
-        val sy = aperture.height / (bottom - top)
-        val origin = Offset(aperture.left - left * sx, aperture.top - top * sy)
-        return Rect(origin, origin + Offset(imageWidth * sx, imageHeight * sy))
-    }
+    fun imageBounds(aperture: Rect, frame: CoverFrame): Rect =
+        withImageBounds(aperture, frame, ::Rect)
+
+    inline fun <T> withImageBounds(aperture: Rect, frame: CoverFrame, block: (Float, Float, Float, Float) -> T): T =
+        withCropBounds(imageWidth, imageHeight, baseWidth, baseHeight, frame) { left, top, right, bottom ->
+            val sx = aperture.width / (right - left)
+            val sy = aperture.height / (bottom - top)
+            val x = aperture.left - left * sx
+            val y = aperture.top - top * sy
+            block(x, y, x + imageWidth * sx, y + imageHeight * sy)
+        }
 
     fun clamp(frame: CoverFrame): CoverFrame {
         val zoom = frame.zoom.coerceIn(1f, CoverFrame.MAX_ZOOM)
         val halfWidth = baseWidth / (2f * zoom * imageWidth)
         val halfHeight = baseHeight / (2f * zoom * imageHeight)
-        return CoverFrame(
-            zoom,
-            frame.cx.coerceIn(halfWidth, 1f - halfWidth),
-            frame.cy.coerceIn(halfHeight, 1f - halfHeight),
-        )
+        val cx = frame.cx.coerceIn(halfWidth, 1f - halfWidth)
+        val cy = frame.cy.coerceIn(halfHeight, 1f - halfHeight)
+        return if (zoom == frame.zoom && cx == frame.cx && cy == frame.cy) frame else CoverFrame(zoom, cx, cy)
     }
 
     fun transform(frame: CoverFrame, aperture: Rect, pivot: Offset, pan: Offset, zoomBy: Float): CoverFrame {
@@ -105,6 +107,7 @@ internal class CoverCropGeometry(val imageWidth: Int, val imageHeight: Int, priv
 
     // 小幅拉伸给边缘留出跟手空间。把可见画面夹在加大后的范围内，框里始终有图。
     fun elastic(requested: CoverFrame, settled: CoverFrame): CoverFrame {
+        if (requested === settled) return settled
         val overflow = maxOf(
             abs(requested.cx - settled.cx) * imageWidth / baseWidth,
             abs(requested.cy - settled.cy) * imageHeight / baseHeight,
@@ -175,7 +178,7 @@ internal fun CoverCropEditor(
                             claim = { _, _, _ -> Unit },
                             onStart = crop::begin,
                             onChange = { _, viewport, pivot, pan, zoom ->
-                                crop.drag(geometry.aperture(viewport), pivot, pan, zoom)
+                                crop.drag(viewport, pivot, pan, zoom)
                             },
                             onEnd = { _, _ -> crop.settle() },
                         )
@@ -187,12 +190,13 @@ internal fun CoverCropEditor(
                     val stroke = Stroke(1.dp.toPx())
                     onDrawBehind {
                         if (aperture.width > 0f && aperture.height > 0f) {
-                            val bounds = geometry.imageBounds(aperture, crop.displayed)
-                            withTransform({
-                                translate(bounds.left, bounds.top)
-                                scale(bounds.width / image.width, bounds.height / image.height, Offset.Zero)
-                            }) {
-                                drawImage(image)
+                            geometry.withImageBounds(aperture, crop.displayed) { left, top, right, bottom ->
+                                withTransform({
+                                    translate(left, top)
+                                    scale((right - left) / image.width, (bottom - top) / image.height, Offset.Zero)
+                                }) {
+                                    drawImage(image)
+                                }
                             }
                             clipPath(path, ClipOp.Difference) { drawRect(CoverCropScrim) }
                             drawPath(path, CoverCropForeground, style = stroke)
@@ -257,18 +261,25 @@ private class CoverCropInteraction(
     var result = initial
         private set
     private var requested = displayed
+    private var dragViewport = Size.Unspecified
+    private var dragAperture = Rect.Zero
 
     fun begin() {
         motion.interrupt()
         requested = displayed
     }
 
-    fun drag(aperture: Rect, pivot: Offset, pan: Offset, zoom: Float) {
-        val next = geometry.transform(requested, aperture, pivot, pan, zoom)
+    fun drag(viewport: Size, pivot: Offset, pan: Offset, zoom: Float) {
+        if (dragViewport != viewport) {
+            dragViewport = viewport
+            dragAperture = geometry.aperture(viewport)
+        }
+        val next = geometry.transform(requested, dragAperture, pivot, pan, zoom)
         val settled = geometry.clamp(next)
         motion.follow(geometry.elastic(next, settled))
         // 只积累这一帧实际显示出的位移，反向拖动时不会先消耗屏幕外的位移。
-        requested = displayed.copy(zoom = settled.zoom)
+        val visible = displayed
+        requested = if (visible.zoom == settled.zoom) visible else visible.copy(zoom = settled.zoom)
         if (settled != geometry.clamp(result ?: geometry.defaultFrame)) result = settled
     }
 

@@ -197,7 +197,10 @@ internal class NotesCardRenderer(
         canvas.drawRect(44f, 44f, w - 44f, h - 44f, outer)
         canvas.drawRect(56f, 56f, w - 56f, h - 56f, inner)
         val diamond = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accent, 0.88f) }
-        for ((x, y) in listOf(50f to 50f, w - 50f to 50f, 50f to h - 50f, w - 50f to h - 50f)) diamondAt(canvas, x, y, 7f, diamond)
+        diamondAt(canvas, 50f, 50f, 7f, diamond)
+        diamondAt(canvas, w - 50f, 50f, 7f, diamond)
+        diamondAt(canvas, 50f, h - 50f, 7f, diamond)
+        diamondAt(canvas, w - 50f, h - 50f, 7f, diamond)
     }
 
     /** 墨色纸：封面化成一团晕光铺在顶上，往下融进墨色。 */

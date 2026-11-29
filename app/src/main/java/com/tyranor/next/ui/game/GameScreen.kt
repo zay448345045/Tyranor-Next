@@ -1078,7 +1078,7 @@ internal fun GameActionsSheet(
                     }
                 }
                 ui.items.forEachIndexed { index, action ->
-                    item(key = "drawer_row:" + action.key) {
+                    item(key = "drawer_row:" + action.key, contentType = "drawer_action") {
                         AppNavItem(
                             title = action.title,
                             summary = action.summary,
@@ -2484,7 +2484,11 @@ private fun LaunchFileDialog(
                         modifier = Modifier.fillMaxWidth().dialogListFixedHeight(260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        lazyItemsIndexed(files) { index, name ->
+                        lazyItemsIndexed(
+                            files,
+                            key = { _, name -> name },
+                            contentType = { _, _ -> "launch_file" },
+                        ) { index, name ->
                             com.tyranor.next.ui.common.AppRadioRow(
                                 selected = selected == name,
                                 label = name,

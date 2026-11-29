@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -42,7 +43,8 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -52,16 +54,15 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlin.math.abs
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.tyranor.next.theme.BookSerif
 import com.tyranor.next.theme.BookSerifBold
@@ -228,13 +229,13 @@ private fun FixedSlidingTabRow(
             .fillMaxWidth()
             .height(SlidingTabHeight)
             // 上报标签栏的窗口几何，供长按拖动把手指 x 换算成透镜位置
-            .onGloballyPositioned { coords ->
-                if (pager != null) {
+            .then(
+                if (pager == null) Modifier else Modifier.onGloballyPositioned { coords ->
                     pager.rowLeftPx = coords.positionInWindow().x
                     pager.rowWidthPx = coords.size.width.toFloat()
                     pager.spacingPx = with(density) { FixedTabSpacing.toPx() }
-                }
-            },
+                },
+            ),
     ) {
         val tabWidth = (maxWidth - FixedTabSpacing * (tabs.size - 1)) / tabs.size
         val lensEnabled = pager != null && MotionMode.enhanced
@@ -356,19 +357,19 @@ private fun TabLensGlass(
                 drawRect(fill)
                 drawRect(sheen, alpha = pager.lens.glow.coerceIn(0f, 1f))
             }
-            .drawWithContent {
-                drawContent()
-                // 边缘描边：圆角连接。不用 Modifier.border——胶囊形的路径在左右正中有零长度线段，斜接的尖角会在那里冒出一小条细线
+            .drawWithCache {
+                // 圆角连接避开胶囊两端零长度线段处的斜接尖角。
                 val w = 0.8.dp.toPx()
-                inset(w / 2f) {
-                    drawOutline(
-                        shape.createOutline(size, layoutDirection, this),
-                        brush = rim,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = w,
-                            join = androidx.compose.ui.graphics.StrokeJoin.Round,
-                        ),
-                    )
+                val outline = shape.createOutline(Size(size.width - w, size.height - w), layoutDirection, this)
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = w,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    inset(w / 2f) {
+                        drawOutline(outline, brush = rim, style = stroke)
+                    }
                 }
             }
             .clearAndSetSemantics { },
@@ -448,13 +449,34 @@ private fun ScrollableSlidingTabRow(
 ) {
     val shape = AppComponentShape
     val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
     val scrollState = rememberScrollState()
     val geometry = remember(tabs) { mutableStateMapOf<Int, TabGeometry>() }
+    val arrangement = remember(tabs) {
+        val spaced = Arrangement.spacedBy(ScrollableTabSpacing)
+        object : Arrangement.Horizontal by spaced {
+            override fun Density.arrange(totalSize: Int, sizes: IntArray, layoutDirection: LayoutDirection, outPositions: IntArray) {
+                with(spaced) { arrange(totalSize, sizes, layoutDirection, outPositions) }
+                // 跳过两端的留白项，直接使用 Row 的测量结果，横向滚动不需要再量标签。
+                Snapshot.withoutReadObservation {
+                    for (i in 1 until sizes.lastIndex) {
+                        val width = sizes[i]
+                        val x = if (layoutDirection == LayoutDirection.Rtl) totalSize - outPositions[i] - width else outPositions[i]
+                        val tab = i - 1
+                        val current = geometry[tab]
+                        if (current == null || current.x != x.toFloat() || current.width != width.toFloat()) {
+                            geometry[tab] = TabGeometry(x.toFloat(), width.toFloat())
+                        }
+                    }
+                }
+            }
+        }
+    }
     // 首次自动定位（快照）与后续选中变化（动画）的区分
     var positionedOnce by remember { mutableStateOf(false) }
     // 恢复首项时回到起点；其他选中项只在可视区外时滚入可见。
-    val selectedGeometry = geometry[selectedIndex]
+    val selectedGeometry by remember(tabs, selectedIndex) {
+        androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { geometry[selectedIndex] }
+    }
     LaunchedEffect(selectedIndex, selectedGeometry, scrollState.viewportSize, scrollResetKey) {
         val target = selectedGeometry ?: return@LaunchedEffect
         val viewport = scrollState.viewportSize
@@ -472,7 +494,7 @@ private fun ScrollableSlidingTabRow(
         Box(Modifier.fillMaxWidth().horizontalScroll(scrollState, enabled = enabled)) {
             // 内容坐标系：指示器与标签行同为一个 Box 的子节点，坐标原点一致
             Box(Modifier.height(SlidingTabHeight)) {
-                geometry[selectedIndex]?.let { target ->
+                selectedGeometry?.let { target ->
                     val targetX = with(density) { target.x.toDp() }
                     val targetWidth = with(density) { target.width.toDp() }
                     val edges = rememberStretchyIndicator(targetX, targetX + targetWidth)
@@ -484,7 +506,7 @@ private fun ScrollableSlidingTabRow(
                 }
                 Row(
                     modifier = Modifier.fillMaxHeight().then(if (enabled) Modifier.selectableGroup() else Modifier),
-                    horizontalArrangement = Arrangement.spacedBy(ScrollableTabSpacing),
+                    horizontalArrangement = arrangement,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 相邻项间距也计入留白，使两端实际各为 12dp。
@@ -495,24 +517,7 @@ private fun ScrollableSlidingTabRow(
                             selected = index == selectedIndex,
                             onClick = { onTabSelected(index) },
                             enabled = enabled,
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                // 记录相对内容坐标系的几何：onGloballyPositioned 放在链首，
-                                // 取到的是含内边距的整块标签位置/宽度（与指示器同坐标系）
-                                .onGloballyPositioned { coords ->
-                                    val physicalX = coords.positionInParent().x
-                                    val width = coords.size.width.toFloat()
-                                    val x = if (layoutDirection == LayoutDirection.Rtl) {
-                                        val row = coords.parentLayoutCoordinates ?: return@onGloballyPositioned
-                                        row.size.width - physicalX - width
-                                    } else {
-                                        physicalX
-                                    }
-                                    val current = geometry[index]
-                                    if (current == null || current.x != x || current.width != width) {
-                                        geometry[index] = TabGeometry(x, width)
-                                    }
-                                },
+                            modifier = Modifier.fillMaxHeight(),
                         )
                     }
                     Spacer(Modifier.width(ScrollableTabContentPadding - ScrollableTabSpacing))
