@@ -118,7 +118,8 @@
 | MAGES.（impacto） | 按精确大小写的条目命中 profile，恰好一个（或同一语言变体族）全命中才识别；规则优先从已安装的宿主读取（`tyn/profiles.json`），否则用内置目录表：上游 profile（`chlcc`、`cclcc`、`cclcc-switch`、`mo6tw`、`dash`、`rne`；其中 `mo6tw` 是 PS3 版数据、`cclcc` 是 PS4 版、`cclcc-switch` 是 Switch 版）看根目录条目名；Windows／Steam 版《秋之回忆6》（`mo6tw-pc*`）为根目录 `game.exe` + `data/` 内的 `script.cpk`、`mes00.cpk`；Steam 版 STEINS;GATE（`sg-pc`）为 `Game.exe` + `USRDIR/` 内的 `script.mpk`、`system.mpk`，且没有 `USRDIR/mpk_bg.lst`；Steam 版 STEINS;GATE 0（`sg0-pc`）在此基础上有 `USRDIR/mpk_bg.lst`。像 MAGES. 但没有 profile 的目录列为「暂不支持」，可尝试运行 | 外置 Impacto 宿主 APK（宿主仓库固定上游 impacto 并应用其补丁系列；`mo6tw-pc*` 需宿主 0.2.0、`sg-pc` 需 0.3.0 及以上、`sg0-pc` 需 versionCode 11 及以上） |
 | ShiinaRio | 根目录 `RIO.INI` + 至少一个有 WARC 1.0–1.7 文件头的 `.war`，文件名不区分大小写 | 外置 OpenShiina 宿主 APK，Android 11+ |
 | 第三方运行时模块 | 已安装的 `com.tyranor.runtime.*` APK + 模块 `res/raw` 扫描描述 | 显式组件交棒游戏文件夹，模块自行运行 |
-| YU-RIS / CatSystem2 | YPF/DLL/配置或 INT/CST/HG3 等组合 | 外置 Winlator |
+| YU-RIS | YPF/DLL/配置组合 | 外置宿主 APK（`SIRENA-Core/Tyranor-Next-YU-RIS`，内核 yuris-kernel） |
+| CatSystem2 | INT/CST/HG3 等组合 | 外置 Winlator |
 | PC / 安卓游戏 | 手动添加目录+exe / 应用包名 | 外置 Winlator / 直接启动应用 |
 | PSP / Nintendo Switch | `.pbp/.cso/.iso/.chd` / `.nsp/.xci/.nca/.nro` | 外置 PPSSPP（标准/黄金）/ Eden，一 ROM 一条记录 |
 
@@ -132,7 +133,9 @@ Ren’Py 8.5.0 与 8.5.3 分别保留版本选项与下载入口，不再将旧 
 
 Ren’Py 单游戏引擎设置一次保存版本及全部开关。从单游戏设置立即返回并启动时，解析器应读取最新保存值。显式开启、关闭或指定版本优先于全局值，选择「跟随全局」时清除对应覆盖。全局和单游戏设置中开启「禁用模型渲染（GL2）」对应 `renpy_dont_use_gl2=true`。
 
-外置模拟器跳转使用显式组件启动目标应用：YU-RIS / CatSystem2 / PC 通过 Winlator 的 `dir_path` 与 `exe_path` 传递游戏目录和主程序；PSP / Nintendo Switch 则传递 ROM URI 及读取授权。具体协议见 [外置模拟器接入说明](docs/外置主机模拟器跳转接入方案.md)。
+外置模拟器跳转使用显式组件启动目标应用：CatSystem2 / PC 通过 Winlator 的 `dir_path` 与 `exe_path` 传递游戏目录和主程序；PSP / Nintendo Switch 则传递 ROM URI 及读取授权。具体协议见 [外置模拟器接入说明](docs/外置主机模拟器跳转接入方案.md)。
+
+YU-RIS 改由外置宿主 APK（`SIRENA-Core/Tyranor-Next-YU-RIS`）承载，不再默认经过 Winlator：主 App 以显式组件传递 `GAME_DIR` / `TITLE` / `SETTINGS`，宿主复用 yuris-kernel 的 `libyu_host_android.so`。引擎页的 YU-RIS 设置页维护渲染后端、帧率上限、GPU 接口、视频解码、存档压缩、文本编码（日文 CP932 / GBK / Big5 / CP949 / CP1252 / UTF-8 / 隧道）、字体文件、缺字回补、帧率与版本浮层、虚拟光标等全局值；翻译按单游戏管理：单游戏设置可导出 `translate.json` 模板、导入翻译文件并开启翻译，不再作为全局项。导入按失败原因提示（超过 16 MB / 格式无效 / 读取失败），任何失败都清理已写入的半截文件；翻译文件目录（应用私有 `yuris/`）不参与云备份与设备迁移（可随时重新导入）。单游戏设置可逐项覆盖全局（除字体文件与翻译：字体只有全局值，翻译只有单游戏值）；字体会在启动前复制到 `<游戏目录>/fonts/tyranor/`，翻译复制为 `<游戏目录>/tyranor/translate.json`（宿主是独立 APK，读不到主 App 私有目录）；未安装或版本低于 `YurisHostContract.VERSION_CODE` 时按外置模块统一流程提示下载/更新。Winlator 目标仍保留给 CatSystem2 / 手动添加的 PC。
 
 Ruffle（SWF / Flash）由外置 Ruffle APK 模块承载，当前扫描与启动边界如下：
 
@@ -321,7 +324,7 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 - **ZIP 目录项**：中央目录与本地记录中的目录必须为空；目录名以 `/` 结尾不代表内容可跳过，带载荷目录在首字节验证时拒绝，避免隐式解压绕过大小和取消检查。
 - **拉取边界**：每次按游戏只获取云端当前最新版本（按 `createdAt` 与内容哈希排序），仅在该版本尚未被检查点标记为已见时下载。不会批量下载远端全部历史，也不提供直接浏览或恢复未拉取云端版本的入口；本地版本选择器只展示已经存在于本地历史中的版本。
 - 跨设备同一游戏默认以「引擎 + 游戏目录名」识别，不用绝对路径或可变标题；目录名冲突或不同时可在存档管理页自定义标识。该标识的领域术语为「同步身份（Sync Identity）」，UI 固定显示为「云端游戏标识」。本地历史与检查点以游戏 URI 私有关联。
-- 参与传输的前提是已有统一文件存档接口，且游戏存档当前可用（`resolveSaveLocation().available`）。YU-RIS 经 Winlator 运行但存档落游戏目录 `save/`，可以同步；PC、安卓游戏及明确无有效 saves 的第三方模块等无接口条目在整库同步身份分组前排除。第三方模块命名空间按包名隔离，发现未知或支持但暂不可读时保留身份占用，暂停文件传输，避免另一条目覆盖已有云端数据。
+- 参与传输的前提是已有统一文件存档接口，且游戏存档当前可用（`resolveSaveLocation().available`）。YU-RIS 经外置宿主运行但存档落游戏目录 `save/`，可以同步；PC、安卓游戏及明确无有效 saves 的第三方模块等无接口条目在整库同步身份分组前排除。第三方模块命名空间按包名隔离，发现未知或支持但暂不可读时保留身份占用，暂停文件传输，避免另一条目覆盖已有云端数据。
 - 自动检查按单游戏串行（协程锁），手动可整库或单游戏并指定方向。判定为运行时，**上传与切换一律拒绝**：切换前的内部备份捕获一并拒绝，需备份的上传/同步轮次计入 busy，切换返回「游戏运行中」错误；**拉取仍允许**——只把最新云端不可变 ZIP 存入本地历史，不触碰当前存档目录。存档页不提供单独的「保存当前存档版本」入口，本地版本由拉取、上传与切换过程自动保留。传输走 OkHttp（5.5.0）。
 - **结果提示**：每次手动或自动同步只经简短 Toast 告知「成功 / 无变化 / 失败：原因」，不展示完整计数或全部游戏失败清单；自动结果由进程内一次性待提示状态流，只由当前 `RESUMED` Activity 消费一次；仅「仍在运行、尚未完成」的空转轮询保持静默。配置 revision、session 或目录归属在事务中变化时返回独立的类型化 `LOCAL_STATE_CHANGED`，不冒充 `GAME_RUNNING`；`cleanupPending` 也有独立提示，不显示成游戏运行中。提示只在已配置 WebDAV 时出现；持久化开关 `showSyncFeedback`（默认 true，界面名「同步提示」）同时控制手动与自动结果，关闭只静音提示，不改变同步。单游戏手动同步无法读取加密配置时改在面板内显示凭据错误，不绕过静音设置强制弹 Toast；原有导出、导入、删除和 MV/MZ 互通结果仍保留长时提示。
 - 服务器地址、用户名、口令、模式、保留量与提示开关构成**单个加密载荷**，存于独立 prefs `webdav_sync_secure`，由 AndroidKeyStore AES/GCM 256 位密钥保护（与 Hikarinagi 令牌同一做法），并写入 `fullBackupContent` 与 `dataExtractionRules` 的云备份/设备迁移排除；解密失败保留密文待下次重试，也可经用户确认重置配置后重新填写；重置不清理存档历史。`WebDavConfig` 快照另携带独立的 `config_revision`；保存新载荷或重置配置时，payload 变更与 revision 递增在同一 prefs `commit()` 中完成，本地事务入口和真实 HTTP 请求 enqueue 前都核对快照 revision。该 revision 与关闭开关的 `disable_generation` 分离，配置修改不会模拟关闭/重开。

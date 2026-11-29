@@ -413,7 +413,12 @@ fun EngineScreen(
                     showIcon = showEngineCardIcon,
                     onClick = {
                         when {
-                            // 外置模拟器（PPSSPP / Eden / Winlator）：打开本引擎的运行时列表弹窗
+                            // 外置 APK 模块优先：YU-RIS 同时登记了 Winlator，但原生宿主才是当前启动路径
+                            module != null -> {
+                                moduleDialogEngine = engine
+                                moduleDialogSeq++
+                            }
+                            // 其余外置模拟器（PPSSPP / Eden / Winlator）：打开本引擎的运行时列表弹窗
                             emulator != null -> {
                                 emulatorDialogEngine = engine
                                 emulatorDialogSeq++

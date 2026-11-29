@@ -212,6 +212,25 @@ object PerGameSettingsStore {
     const val F_EASYRPG_PATCH_MODE = "easyrpg_patch_mode"
     const val F_EASYRPG_TEST_PLAY = "easyrpg_test_play"
 
+    // YU-RIS 外置宿主配置覆盖（与全局键同名；null = 跟随全局）
+    const val F_YURIS_FPS = "yuris_fps"
+    const val F_YURIS_BACKEND = "yuris_backend"
+    const val F_YURIS_GPU_BACKEND = "yuris_gpu_backend"
+    const val F_YURIS_MOVIE_BACKEND = "yuris_movie_backend"
+    const val F_YURIS_SAVE_CODEC = "yuris_save_codec"
+    const val F_YURIS_PATCH = "yuris_patch"
+    const val F_YURIS_TRANSLATE = "yuris_translate"
+    const val F_YURIS_TRANSLATE_FILE = "yuris_translate_file"
+    const val F_YURIS_SHOW_FPS = "yuris_show_fps"
+    const val F_YURIS_SHOW_VERSION = "yuris_show_version"
+    const val F_YURIS_BILINEAR_SCALE = "yuris_bilinear_scale"
+    const val F_YURIS_FONT_FALLBACK = "yuris_font_fallback"
+    const val F_YURIS_PREFETCH = "yuris_prefetch"
+    const val F_YURIS_SNAPSHOT_DEFER = "yuris_snapshot_defer"
+    const val F_YURIS_DEBUG_LOG = "yuris_debug_log"
+    const val F_YURIS_MOUSE_MODE = "yuris_mouse_mode"
+    const val F_YURIS_AUDIO = "yuris_audio"
+
     // ONS 子对象键
     const val ONS_KEY = "ons"
 
@@ -489,6 +508,41 @@ object PerGameSettingsStore {
             testPlay = boolOrNull(F_EASYRPG_TEST_PLAY),
         )
         return override.takeIf { it != EasyRpgOverride() }
+    }
+
+    /**
+     * YU-RIS 外置宿主覆盖快照 → 类型化模型（缺失键 / null = 跟随全局，
+     * 供 [EffectiveEngineSettings.mergeYuris] 使用）。枚举字段去空白并小写；
+     * 翻译两项不跟随全局，只在这里取到；全部缺失时返回 null 表示「无覆盖」。
+     */
+    fun toYurisOverride(json: JSONObject?): YurisOverride? {
+        if (json == null) return null
+        fun hasValue(key: String): Boolean = json.has(key) && !json.isNull(key)
+        fun boolOrNull(key: String): Boolean? = if (hasValue(key)) json.optBoolean(key) else null
+        fun strLowerOrNull(key: String): String? =
+            if (hasValue(key)) json.optString(key).trim().lowercase(Locale.ROOT) else null
+        fun rawStrOrNull(key: String): String? =
+            if (hasValue(key)) json.optString(key).trim() else null
+        val override = YurisOverride(
+            fps = rawStrOrNull(F_YURIS_FPS),
+            backend = strLowerOrNull(F_YURIS_BACKEND),
+            gpuBackend = strLowerOrNull(F_YURIS_GPU_BACKEND),
+            movieBackend = strLowerOrNull(F_YURIS_MOVIE_BACKEND),
+            saveCodec = strLowerOrNull(F_YURIS_SAVE_CODEC),
+            patch = strLowerOrNull(F_YURIS_PATCH),
+            translate = boolOrNull(F_YURIS_TRANSLATE),
+            translateFile = rawStrOrNull(F_YURIS_TRANSLATE_FILE),
+            showFps = boolOrNull(F_YURIS_SHOW_FPS),
+            showVersion = boolOrNull(F_YURIS_SHOW_VERSION),
+            bilinearScale = boolOrNull(F_YURIS_BILINEAR_SCALE),
+            fontFallback = boolOrNull(F_YURIS_FONT_FALLBACK),
+            prefetch = boolOrNull(F_YURIS_PREFETCH),
+            snapshotDefer = boolOrNull(F_YURIS_SNAPSHOT_DEFER),
+            debugLog = boolOrNull(F_YURIS_DEBUG_LOG),
+            mouseMode = boolOrNull(F_YURIS_MOUSE_MODE),
+            audio = boolOrNull(F_YURIS_AUDIO),
+        )
+        return override.takeIf { it != YurisOverride() }
     }
 
     /**

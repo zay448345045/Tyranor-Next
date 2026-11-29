@@ -1445,10 +1445,12 @@ internal fun GameActions(
     val launchFileTitle = stringResource(R.string.game_launch_file)
     val launchFileAutoSummary = stringResource(R.string.game_launch_file_auto_summary)
     val launchTint = MaterialTheme.colorScheme.primary
-    // KRKR 与所有 Winlator 系引擎（YU-RIS / CatSystem2 / PC）支持启动文件切换
+    // KRKR 与仍经 Winlator 的引擎（CatSystem2 / PC）支持启动文件切换；
+    // YU-RIS 已由外置宿主直接吃游戏目录，启动文件对它没有意义。
     val launchFileRow = if (
         game.engine == EngineType.KIRIKIRI ||
-        ExternalEmulatorRegistry.forEngine(game.engine)?.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL
+        (ExternalEmulatorRegistry.forEngine(game.engine)?.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL &&
+            !ExternalEngineModuleRegistry.isExternalEngine(game.engine))
     ) {
         GameActionItem(
             key = "launch_file",

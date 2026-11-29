@@ -577,6 +577,63 @@ internal fun easyRpgPatchModeOptions(): List<Pair<String, String>> = listOf(
 @Composable
 internal fun easyRpgPatchModeOptionsMap(): Map<String, String> = easyRpgPatchModeOptions().toMap()
 
+// ───────────────────────── YU-RIS 外置宿主 ─────────────────────────
+
+@Composable
+internal fun yurisBackendOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.YURIS_BACKEND_WGPU to "wgpu",
+    EngineSettingsStore.YURIS_BACKEND_SOFT to "soft",
+)
+
+@Composable
+internal fun yurisBackendOptionsMap(): Map<String, String> = yurisBackendOptions().toMap()
+
+@Composable
+internal fun yurisGpuBackendOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.YURIS_GPU_BACKEND_AUTO to stringResource(R.string.common_auto),
+    "gles" to stringResource(R.string.engine_settings_yuris_gpu_gles),
+    "vulkan" to stringResource(R.string.engine_settings_yuris_gpu_vulkan),
+)
+
+@Composable
+internal fun yurisGpuBackendOptionsMap(): Map<String, String> = yurisGpuBackendOptions().toMap()
+
+@Composable
+internal fun yurisMovieBackendOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.YURIS_MOVIE_BACKEND_AUTO to stringResource(R.string.common_auto),
+    "media" to stringResource(R.string.engine_settings_yuris_movie_media),
+    "ffmpeg" to stringResource(R.string.engine_settings_yuris_movie_ffmpeg),
+    "builtin" to stringResource(R.string.engine_settings_yuris_movie_builtin),
+)
+
+@Composable
+internal fun yurisMovieBackendOptionsMap(): Map<String, String> = yurisMovieBackendOptions().toMap()
+
+@Composable
+internal fun yurisSaveCodecOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.YURIS_SAVE_CODEC_AUTO to stringResource(R.string.common_auto),
+    "zlib" to "zlib",
+    "snappy" to "snappy",
+)
+
+@Composable
+internal fun yurisSaveCodecOptionsMap(): Map<String, String> = yurisSaveCodecOptions().toMap()
+
+@Composable
+internal fun yurisPatchOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.YURIS_PATCH_AUTO to stringResource(R.string.engine_settings_yuris_patch_auto),
+    "original" to stringResource(R.string.engine_settings_yuris_patch_original),
+    "gbk" to stringResource(R.string.engine_settings_yuris_patch_gbk),
+    "big5" to stringResource(R.string.engine_settings_yuris_patch_big5),
+    "cp949" to stringResource(R.string.engine_settings_yuris_patch_cp949),
+    "cp1252" to stringResource(R.string.engine_settings_yuris_patch_cp1252),
+    "tunnel" to stringResource(R.string.engine_settings_yuris_patch_tunnel),
+    "utf8" to stringResource(R.string.engine_settings_yuris_patch_utf8),
+)
+
+@Composable
+internal fun yurisPatchOptionsMap(): Map<String, String> = yurisPatchOptions().toMap()
+
 // ───────────────────────── RPG Maker RGSS 外置模块 ─────────────────────────
 
 /** 窗口尺寸全为尺寸字面量，无需本地化。 */

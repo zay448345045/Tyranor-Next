@@ -90,7 +90,7 @@ class EngineSettingsKindGraphicsTest {
             EngineSettingsKind.RUFFLE, EngineSettingsKind.IMPACTO, EngineSettingsKind.EASYRPG, EngineSettingsKind.SHIINARIO, EngineSettingsKind.FVP,
             EngineSettingsKind.ETHORNELL, EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN,
             EngineSettingsKind.XSYS35, EngineSettingsKind.XSYS4, EngineSettingsKind.PPSSPP,
-            EngineSettingsKind.WINLATOR,
+            EngineSettingsKind.YURIS, EngineSettingsKind.WINLATOR,
         )
         for (kind in EngineSettingsKind.entries) {
             val family = kind.graphicsFamily()
