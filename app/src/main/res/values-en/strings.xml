@@ -521,8 +521,8 @@
     <string name="engine_settings_rpgmaker_module_description">RPG Maker XP/VX/VX Ace/mkxp-z runs through the external RPGM module. The options below follow the global values by default and can be overridden per game.</string>
     <string name="engine_settings_follow_global">Follow global</string>
     <string name="engine_settings_follow_global_with_value">Follow global · %1$s</string>
-    <string name="engine_settings_follow_global_bool">Follow global (%1$s)</string>
     <string name="engine_settings_follow_global_font">Follow global (%1$s)</string>
+    <string name="engine_settings_restore_follow_global">Restore follow global</string>
     <string name="engine_settings_use_builtin_font">Use built-in font</string>
     <string name="engine_settings_select_font_file">Choose font file…</string>
     <string name="engine_option_engine_default">Engine default</string>

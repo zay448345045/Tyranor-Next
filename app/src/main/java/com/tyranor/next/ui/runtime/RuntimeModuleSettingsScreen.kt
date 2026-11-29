@@ -55,6 +55,7 @@ import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.LocalDialogExit
 import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.OverlayDropdownPreference
+import com.tyranor.next.ui.common.SliderRow
 import com.tyranor.next.ui.common.SwitchPreference
 import com.tyranor.next.ui.common.TopBarIcon
 import com.tyranor.next.ui.common.motion.BlurCrossfade
@@ -563,7 +564,32 @@ private fun RuntimeSettingRow(
                         onSelectedIndexChange = { index -> item.options.getOrNull(index)?.let { onChange(it.value) } },
                     )
                 }
-                RuntimeModuleSettingItemSpec.Type.TEXT, RuntimeModuleSettingItemSpec.Type.INTEGER -> {
+                RuntimeModuleSettingItemSpec.Type.INTEGER -> {
+                    val min = item.min
+                    val max = item.max
+                    if (min != null && max != null && max >= min && max.toLong() - min <= RUNTIME_SLIDER_MAX_SPAN) {
+                        // 范围有限的整数用滑条（与内置引擎的档位滑条同一组件）；范围太大时一格一个整数拖不准，仍点开输入
+                        val options = remember(min, max) { (min..max).map { it.toString() to it.toString() } }
+                        val current = (value as? Number)?.toInt() ?: value.toString().toIntOrNull() ?: min
+                        SliderRow(
+                            label = item.title,
+                            options = options,
+                            current = current.toString(),
+                            discrete = max - min <= RUNTIME_SLIDER_TICK_SPAN,
+                            enabled = enabled,
+                        ) { picked -> picked.toIntOrNull()?.takeIf { it != current }?.let(onChange) }
+                    } else {
+                        com.tyranor.next.ui.common.AppNavItem(
+                            title = item.title,
+                            summary = value.toString(),
+                            drawSurface = false,
+                            showLeadingIcon = false,
+                            showArrow = enabled,
+                            onClick = if (enabled) onEdit else null,
+                        )
+                    }
+                }
+                RuntimeModuleSettingItemSpec.Type.TEXT -> {
                     com.tyranor.next.ui.common.AppNavItem(
                         title = item.title,
                         summary = value.toString(),
@@ -606,6 +632,12 @@ private fun parseObject(value: String?): JSONObject = try {
 } catch (_: Exception) {
     JSONObject()
 }
+
+/** 整数配置项改用滑条的最大跨度（档数 - 1）；更大的范围仍点开输入。 */
+private const val RUNTIME_SLIDER_MAX_SPAN = 200
+
+/** 跨度不超过此值时滑条显示刻度并逐格磁吸。 */
+private const val RUNTIME_SLIDER_TICK_SPAN = 10
 
 private enum class RuntimeSettingsScreenState { Loading, Error, Empty, Conflict, Content }
 

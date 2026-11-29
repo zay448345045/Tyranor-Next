@@ -170,11 +170,12 @@ fun SwitchPreference(
                         )
                     }
                 }
+                // 不带权重：带 weight 时会与标题列对半分剩余宽度，endActions 为空也占住一半，
+                // 书页里标题被挤成两行、开关停在页面中间
                 Row(
                     modifier = Modifier
                         .padding(start = 8.dp, end = 8.dp)
-                        .align(Alignment.CenterVertically)
-                        .weight(1f, fill = false),
+                        .align(Alignment.CenterVertically),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     endActions()

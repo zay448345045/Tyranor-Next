@@ -105,6 +105,9 @@ import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
 import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
 import com.tyranor.next.ui.common.ArrowPreference
 import com.tyranor.next.ui.common.OverlayDropdownPreference
+import com.tyranor.next.ui.common.SliderRow
+import com.tyranor.next.ui.common.NoRippleTextButton
+import com.tyranor.next.ui.common.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.tyranor.next.ui.common.motion.rememberEntranceOrder
 import com.tyranor.next.ui.common.motion.skipEntranceOnDrag
@@ -614,12 +617,8 @@ private fun PerGameSettingsView(
     val krKernelMap = krKernelOptionsMap()
     val krPatchOverlayMap = krPatchOverlayOptionsMap()
     val krRendererMap = krRendererOptionsMap()
-    val krThreadMap = krThreadOptionsMap()
     val krSwCompressMap = krSoftwareCompressOptionsMap()
     val krOglCompressMap = krOglCompressOptionsMap()
-    val krMemMap = krMemOptionsMap()
-    val krTexsizeMap = krTexSizeOptionsMap()
-    val krFpsMap = krFpsOptionsMap()
     val onsEncodingMap = onsEncodingOptionsMap()
     val artKernelMap = artKernelOptionsMap()
     val artVersionMap = artVersionOptionsMap()
@@ -1065,7 +1064,7 @@ private fun PerGameSettingsView(
                                         ) { b ->
                                             krRender[PerGameSettingsStore.F_OGL_ACCURATE_RENDER]!!.value = when (b) { null -> null; true -> "1"; false -> "0" }
                                         }
-                                        OverrideChoice(stringResource(R.string.engine_settings_memory_usage), krMemMap, globalMem, krRender[PerGameSettingsStore.F_MEM_USAGE]!!.value, emptyLabel = engineDefault) {
+                                        OverrideChoice(stringResource(R.string.engine_settings_memory_usage), emptyMap(), globalMem, krRender[PerGameSettingsStore.F_MEM_USAGE]!!.value, emptyLabel = engineDefault, slider = krMemOptions()) {
                                             krRender[PerGameSettingsStore.F_MEM_USAGE]!!.value = it
                                         }
                                     }
@@ -1077,7 +1076,7 @@ private fun PerGameSettingsView(
                                     Column {
                                         ExpandVisibility(effRenderer == "" || effRenderer == EngineSettingsStore.RENDERER_SOFTWARE) {
                                             Column {
-                                                OverrideChoice(stringResource(R.string.engine_settings_software_draw_threads), krThreadMap, globalDrawThread, krRender[PerGameSettingsStore.F_SOFTWARE_DRAW_THREAD]!!.value, emptyLabel = auto) {
+                                                OverrideChoice(stringResource(R.string.engine_settings_software_draw_threads), emptyMap(), globalDrawThread, krRender[PerGameSettingsStore.F_SOFTWARE_DRAW_THREAD]!!.value, emptyLabel = auto, slider = krThreadOptions()) {
                                                     krRender[PerGameSettingsStore.F_SOFTWARE_DRAW_THREAD]!!.value = it
                                                 }
                                                 OverrideChoice(stringResource(R.string.engine_settings_software_texture_compression), krSwCompressMap, globalSwCompress, krRender[PerGameSettingsStore.F_SOFTWARE_COMPRESS_TEX]!!.value, emptyLabel = engineDefault) {
@@ -1086,7 +1085,7 @@ private fun PerGameSettingsView(
                                             }
                                         }
                                         ExpandVisibility(!krIs134) {
-                                            OverrideChoice(stringResource(R.string.engine_settings_fps_limit), krFpsMap, globalFps, krRender[PerGameSettingsStore.F_FPS_LIMIT]!!.value, emptyLabel = engineDefault) {
+                                            OverrideChoice(stringResource(R.string.engine_settings_fps_limit), emptyMap(), globalFps, krRender[PerGameSettingsStore.F_FPS_LIMIT]!!.value, emptyLabel = engineDefault, slider = krFpsOptions()) {
                                                 krRender[PerGameSettingsStore.F_FPS_LIMIT]!!.value = it
                                             }
                                         }
@@ -1095,7 +1094,7 @@ private fun PerGameSettingsView(
                                                 OverrideChoice(stringResource(R.string.engine_settings_opengl_texture_compression), krOglCompressMap, globalOglCompress, krRender[PerGameSettingsStore.F_OGL_COMPRESS_TEX]!!.value, emptyLabel = engineDefault) {
                                                     krRender[PerGameSettingsStore.F_OGL_COMPRESS_TEX]!!.value = it
                                                 }
-                                                OverrideChoice(stringResource(R.string.engine_settings_max_texture_size), krTexsizeMap, globalTexsize, krRender[PerGameSettingsStore.F_OGL_MAX_TEXSIZE]!!.value, emptyLabel = auto) {
+                                                OverrideChoice(stringResource(R.string.engine_settings_max_texture_size), emptyMap(), globalTexsize, krRender[PerGameSettingsStore.F_OGL_MAX_TEXSIZE]!!.value, emptyLabel = auto, slider = krTexSizeOptions()) {
                                                     krRender[PerGameSettingsStore.F_OGL_MAX_TEXSIZE]!!.value = it
                                                 }
                                             }
@@ -1110,19 +1109,23 @@ private fun PerGameSettingsView(
                                     // 仅 kirikiri2 内核生效（0.01..1.50，两位小数，0.50 即 Ty 0.5）
                                     OverrideChoice(
                                         stringResource(R.string.engine_settings_vcursor_scale),
-                                        krkrVcursorOptions().toMap(),
+                                        emptyMap(),
                                         globalVCursorScale,
                                         krRender[PerGameSettingsStore.F_VCURSOR_SCALE]!!.value?.let { raw ->
                                             if (raw.isEmpty()) "" else EngineSettingsStore.normalizeVcursorScale(raw)
                                         },
                                         emptyLabel = stringResource(R.string.engine_option_engine_default),
+                                        slider = krkrVcursorOptions(),
+                                        discrete = false,
                                     ) { krRender[PerGameSettingsStore.F_VCURSOR_SCALE]!!.value = it }
                                     OverrideChoice(
                                         stringResource(R.string.engine_settings_menu_handler_opa),
-                                        krkrPercentOptions().toMap(),
+                                        emptyMap(),
                                         globalMenuOpa,
                                         krRender[PerGameSettingsStore.F_MENU_HANDLER_OPA]!!.value,
                                         emptyLabel = stringResource(R.string.engine_option_engine_default),
+                                        slider = krkrPercentOptions(),
+                                        discrete = false,
                                     ) { krRender[PerGameSettingsStore.F_MENU_HANDLER_OPA]!!.value = it }
                                 }
                             }
@@ -2365,8 +2368,34 @@ internal fun OverrideChoice(
     enabled: Boolean = true,
     notReadyLabel: String? = null,
     missingLabel: String? = null,
+    slider: List<Pair<String, String>>? = null,
+    discrete: Boolean = true,
     onSet: (String?) -> Unit,
 ) {
+    if (slider != null && notReadyLabel == null && slider.isNotEmpty()) {
+        // 数值档位：复用全局页的 SliderRow，滑块停在生效值上；跟随全局时读数前缀「跟随全局 ·」，
+        // 松手即为本游戏单独设置，下方展开「恢复跟随全局」。[slider] 传与全局页相同的完整档位
+        // （空串是合法的显式「引擎默认」，与 null = 跟随全局不同）。
+        // 生效值不在档位里时（如线程 / 纹理尺寸的全局未设置值 ""、旧版存下的越界值），滑块落在首档，
+        // 读数照实显示原值；「档位没变」按滑块落点比较，只碰一下不会写成单独设置
+        val effective = override ?: global
+        val anchor = slider.indexOfFirst { it.first == effective }.coerceAtLeast(0)
+        val anchorKey = slider[anchor].first
+        val valueLabel = labelOf(effective, slider.toMap(), emptyLabel)
+        val anchorLabel = if (override == null) {
+            stringResource(R.string.engine_settings_follow_global_with_value, valueLabel)
+        } else {
+            valueLabel
+        }
+        val shown = slider.mapIndexed { i, item -> if (i == anchor) item.first to anchorLabel else item }
+        Column {
+            SliderRow(label, shown, anchorKey, discrete = discrete, enabled = enabled) { picked ->
+                if (picked != anchorKey) onSet(picked)
+            }
+            OverrideRestore(visible = override != null, enabled = enabled) { onSet(null) }
+        }
+        return
+    }
     if (notReadyLabel != null) {
         OverlayDropdownPreference(
             modifier = Modifier.pressSquish(enabled = false, scale = PressSquishDefaults.RowScale),
@@ -2415,7 +2444,11 @@ internal fun OverrideChoice(
     )
 }
 
-/** 覆盖版开关行：Miuix OverlayDropdownPreference，三态（跟随全局 / 开 / 关）。 */
+/**
+ * 覆盖版开关行：真开关显示**生效值**（有单独设置取覆盖值，否则取全局值），拨动即为本游戏单独设置；
+ * 跟随全局时摘要写明「跟随全局」，单独设置后下方展开「恢复跟随全局」，点它回到 null。
+ * 覆盖存储仍是三态（null / true / false），只是不再用下拉选三态。
+ */
 @Composable
 internal fun OverrideSwitch(
     label: String,
@@ -2424,20 +2457,28 @@ internal fun OverrideSwitch(
     enabled: Boolean = true,
     onSet: (Boolean?) -> Unit,
 ) {
-    val onText = stringResource(R.string.common_enabled)
-    val offText = stringResource(R.string.common_disabled)
-    val labels = listOf(stringResource(R.string.engine_settings_follow_global_bool, if (global) onText else offText), onText, offText)
-    val index = when { override == null -> 0; override -> 1; else -> 2 }
-    OverlayDropdownPreference(
-        modifier = Modifier.pressSquish(enabled = enabled, scale = PressSquishDefaults.RowScale)
-            // 三态（跟随全局 / 开 / 关）落定时整行轻轻弹一下，见 OverrideChoice
-            .bounceOnChange(index, depth = ROW_SETTLE_DEPTH),
-        title = label,
-        items = labels,
-        selectedIndex = index,
-        enabled = enabled,
-        onSelectedIndexChange = { i -> onSet(if (i == 0) null else i == 1) },
-    )
+    Column {
+        SwitchPreference(
+            checked = override ?: global,
+            onCheckedChange = { onSet(it) },
+            title = label,
+            summary = if (override == null) stringResource(R.string.engine_settings_follow_global) else null,
+            enabled = enabled,
+        )
+        OverrideRestore(visible = override != null, enabled = enabled) { onSet(null) }
+    }
+}
+
+/** 单独设置后展开的「恢复跟随全局」，开关行与滑条行共用。 */
+@Composable
+private fun OverrideRestore(visible: Boolean, enabled: Boolean, onRestore: () -> Unit) {
+    ExpandVisibility(visible) {
+        NoRippleTextButton(
+            text = stringResource(R.string.engine_settings_restore_follow_global),
+            enabled = enabled,
+            onClick = onRestore,
+        )
+    }
 }
 
 /**

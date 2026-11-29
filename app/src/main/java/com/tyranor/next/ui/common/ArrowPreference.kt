@@ -2,6 +2,7 @@ package com.tyranor.next.ui.common
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -166,6 +167,7 @@ private fun BookArrowPreference(
 ) {
     val palette = CurrentBookPaperPalette
     val interaction = remember { MutableInteractionSource() }
+    val hasInlineControl = onClick == null && bottomAction != null
     val chevronTarget = if (enabled) palette.inkSecondary else palette.inkMuted
     val chevronColor = if (MotionMode.enhanced) {
         animateColorAsState(chevronTarget, MotionTokens.fadeIn(), label = "bookArrowPrefChevron").value
@@ -175,7 +177,7 @@ private fun BookArrowPreference(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .shelfBookMarker(interaction, palette.marker)
+            .then(if (onClick != null) Modifier.shelfBookMarker(interaction, palette.marker) else Modifier)
             .drawBehind {
                 drawLine(
                     color = palette.ruleSubtle,
@@ -233,8 +235,9 @@ private fun BookArrowPreference(
             }
             Row(
                 modifier = Modifier
-                    .padding(start = 8.dp, end = 8.dp)
-                    .weight(1f, fill = false),
+                    .padding(start = 8.dp, end = if (hasInlineControl) 0.dp else 8.dp)
+                    .weight(1f, fill = hasInlineControl),
+                horizontalArrangement = if (hasInlineControl) Arrangement.End else Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (value != null) {
@@ -252,8 +255,10 @@ private fun BookArrowPreference(
                 }
                 endActions()
             }
-            Spacer(Modifier.width(2.dp))
-            BookInkChevron(color = chevronColor)
+            if (!hasInlineControl) {
+                Spacer(Modifier.width(2.dp))
+                BookInkChevron(color = chevronColor)
+            }
         }
         if (bottomAction != null) {
             Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
