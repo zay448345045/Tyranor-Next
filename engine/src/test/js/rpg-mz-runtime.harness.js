@@ -697,7 +697,164 @@ async function runTests() {    console.log('\n== Skenario 8: Smoke test hook RPG
                 t && t.fits === true,
                 String(tiling),
             );
+
+
+        // --- 9m2: texture.orig 在折算后被还原成逻辑尺寸 ---
+        {
+            const env2 = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+            env2.runCode(
+                'window.PIXI = { BaseTexture: function (src) { this.source = src; this.width = src.width; this.height = src.height; } };\n' +
+                'window.Bitmap = function () { this._image = null; };\n' +
+                'Bitmap.prototype._createBaseTexture = function (source) { this._baseTexture = new PIXI.BaseTexture(source); this._baseTexture.width = source.width; this._baseTexture.height = source.height; };\n' +
+                'window.Sprite = function () { this._bitmap = null; };\n' +
+                // 仿 PIXI 的真实行为：设 frame 时若 !trim && !rotate 就 orig = frame
+                'Sprite.prototype._refresh = function () {\n' +
+                '  var r = { x: this._frame.x, y: this._frame.y, width: this._frame.width, height: this._frame.height };\n' +
+                '  this.texture.frame = r;\n' +
+                '  if (!this.texture.trim && !this.texture.rotate) this.texture.orig = r;\n' +
+                '};',
+                'stubs.js',
+            );
+            env2.runCode(MZ_V2_CORE_HOOK_CODE, '__mz_core_hook.js');
+            const out = env2.runCode(`
+                (function () {
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
+                    var bmp = new Bitmap();
+                    bmp._image = fakeImage;
+                    Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
+                    Object.defineProperty(bmp, "height", { get: function () { return fakeImage.height; } });
+                    bmp._createBaseTexture(fakeImage);
+                    var sp = new Sprite();
+                    sp._bitmap = bmp;
+                    sp.texture = { orig: { x:0,y:0,width:1000,height:1000 }, frame: null };
+                    sp._frame = { x: 0, y: 0, width: 1000, height: 1000 };
+                    sp._refresh();
+                    return JSON.stringify({
+                        orig: [sp.texture.orig.width, sp.texture.orig.height],
+                        frameAfter: [sp._frame.width, sp._frame.height],
+                        textureW: bmp._baseTexture.width,
+                    });
+                })()
+            `, 'orig.js');
+            let o = null;
+            try { o = JSON.parse(out); } catch (e) { o = null; }
+            check(
+                '9m2 texture.orig 还原成逻辑尺寸（否则超限图会一直按缩小尺寸绘制）',
+                o && o.orig[0] === 1000 && o.orig[1] === 1000,
+                String(out),
+            );
+            check(
+                '9m2 逻辑帧仍是原图尺寸',
+                o && o.frameAfter[0] === 1000 && o.frameAfter[1] === 1000,
+                String(out),
+            );
         }
+
+        // --- 9m3: TilingSprite 的默认整图帧不能被折算成 1x1 ---
+        {
+            const env3 = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+            env3.runCode(
+                'window.PIXI = { BaseTexture: function (src) { this.source = src; this.width = src.width; this.height = src.height; } };\n' +
+                'window.Bitmap = function () { this._image = null; };\n' +
+                'Bitmap.prototype._createBaseTexture = function (source) { this._baseTexture = new PIXI.BaseTexture(source); this._baseTexture.width = source.width; this._baseTexture.height = source.height; };\n' +
+                'window.TilingSprite = function () { this._bitmap = null; this.sampled = null; };\n' +
+                // 仿 MZ：宽高都为 0 时用整张 bitmap
+                'TilingSprite.prototype._refresh = function () {\n' +
+                '  var f = { x: this._frame.x, y: this._frame.y, width: this._frame.width, height: this._frame.height };\n' +
+                '  if (f.width === 0 && f.height === 0 && this._bitmap) { f.width = this._bitmap.width; f.height = this._bitmap.height; }\n' +
+                '  this.sampled = [f.width, f.height];\n' +
+                '};',
+                'stubs.js',
+            );
+            env3.runCode(MZ_V2_CORE_HOOK_CODE, '__mz_core_hook.js');
+            const out3 = env3.runCode(`
+                (function () {
+                    var fakeImage = { width: 15400, height: 1000, naturalWidth: 15400, naturalHeight: 1000, complete: true };
+                    var bmp = new Bitmap();
+                    bmp._image = fakeImage;
+                    Object.defineProperty(bmp, "width", { get: function () { return fakeImage.width; } });
+                    Object.defineProperty(bmp, "height", { get: function () { return fakeImage.height; } });
+                    bmp._createBaseTexture(fakeImage);
+                    var ts = new TilingSprite();
+                    ts._bitmap = bmp;
+                    ts._frame = { x: 0, y: 0, width: 0, height: 0 };  // 默认整图帧
+                    ts._refresh();
+                    return JSON.stringify({
+                        sampled: ts.sampled,
+                        texture: [bmp._baseTexture.width, bmp._baseTexture.height],
+                        coversWhole: ts.sampled[0] >= bmp._baseTexture.width - 1,
+                    });
+                })()
+            `, 'tiling-zero.js');
+            let z = null;
+            try { z = JSON.parse(out3); } catch (e) { z = null; }
+            check(
+                '9m3 TilingSprite 默认整图帧换算后仍覆盖整张纹理（不能退化成 1x1）',
+                z && z.coversWhole === true,
+                String(out3),
+            );
+        }
+
+        // --- 9m4: 明文回退素材必须能通过 MZ 的解密入口 ---
+        // MZ 在 hasEncryptedImages 为真时一律请求 `_` 后缀，_onXhrLoad 对 status<400
+        // 无条件调 decryptArrayBuffer；它先校验 RPGMV 头，明文 PNG 必然抛
+        // "Decryption error"，图片永远不显示。服务端的明文回退只把明文用 200 返回，
+        // 不解这一层就白做。
+        {
+            const env4 = makeMzV2Env({ engine: 'MZ', version: 'v2', effekseer: true, audioStreaming: true });
+            env4.runCode(
+                // 仿 MZ 的 Utils 与加密头校验
+                'window.Utils = {\n' +
+                '  _encryptionKey: "00112233445566778899aabbccddeeff",\n' +
+                '  decryptArrayBuffer: function (source) {\n' +
+                '    var h = new Uint8Array(source, 0, 16);\n' +
+                '    var hex = Array.from(h, function (x) { return x.toString(16); }).join(",");\n' +
+                '    if (hex !== "52,50,47,4d,56,0,0,0,0,3,1,0,0,0,0,0") throw new Error("Decryption error");\n' +
+                '    var body = source.slice(16);\n' +
+                '    return body;\n' +
+                '  }\n' +
+                '};',
+                'utils.js',
+            );
+            env4.runCode(MZ_V2_CORE_HOOK_CODE, '__mz_core_hook.js');
+            const out4 = env4.runCode(`
+                (function () {
+                    // 明文 PNG：前 8 字节是 PNG 魔数
+                    var png = new Uint8Array([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,13,0,0,0,1,0,0,0,1]);
+                    var plainOk = false;
+                    try { var r = Utils.decryptArrayBuffer(png.buffer); plainOk = r === png.buffer; } catch (e) {}
+                    // 真加密素材：RPGMV 头，应仍走原解密
+                    var enc = new Uint8Array(32);
+                    var head = [0x52,0x50,0x47,0x4d,0x56,0,0,0,0,3,1,0,0,0,0,0];
+                    for (var i = 0; i < 16; i++) enc[i] = head[i];
+                    var encOk = false, encErr = null;
+                    try { var r2 = Utils.decryptArrayBuffer(enc.buffer); encOk = (r2.byteLength === 16); } catch (e) { encErr = String(e.message); }
+                    // 坏数据仍应抛错（不能把损坏素材当明文放行）
+                    var bad = new Uint8Array([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]);
+                    var badThrew = false;
+                    try { Utils.decryptArrayBuffer(bad.buffer); } catch (e) { badThrew = true; }
+                    return JSON.stringify({ plainOk: plainOk, encOk: encOk, encErr: encErr, badThrew: badThrew });
+                })()
+            `, 'plain.js');
+            let p4 = null;
+            try { p4 = JSON.parse(out4); } catch (e) { p4 = null; }
+            check(
+                '9m4 明文 PNG 直通（不再抛 Decryption error，混合工程的补丁素材能显示）',
+                p4 && p4.plainOk === true,
+                String(out4),
+            );
+            check(
+                '9m4 真加密素材仍走原解密（RPGMV 头不变）',
+                p4 && p4.encOk === true,
+                String(out4),
+            );
+            check(
+                '9m4 损坏数据仍抛错（不把非明文当明文放行）',
+                p4 && p4.badThrew === true,
+                String(out4),
+            );
+        }
+    }
 
         // --- 9n: 就绪探针的真值表（用真的 JS 引擎执行探针本身） ---
         // 之前探针只判 SceneManager._scene，会在「场景刚 new 出来、数据库一个字节都没加载」
