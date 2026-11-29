@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Build
+import com.tyranor.next.core.engine.external.ExternalEngineModuleRegistry
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -42,6 +43,8 @@ object RuntimeModuleDiscovery {
         val candidates = resolved.asSequence()
             .mapNotNull { it.activityInfo }
             .filter { it.packageName.orEmpty().startsWith(RuntimeModuleContract.PACKAGE_PREFIX) }
+            // 已由内置注册表硬编码的包（如 Ren'Py 8.6 运行时）只走内置外置模块，不再作为第三方模块出现
+            .filterNot { ExternalEngineModuleRegistry.isRegisteredPackage(it.packageName) }
             .distinctBy { it.packageName.orEmpty() to it.name.orEmpty() }
             .toList()
 

@@ -115,7 +115,7 @@
 | Tyrano / VN / WebOther | `tyrano/`、`globalData.vndata`、HTML 等 | 内置 Web 壳 |
 | RPG Maker MV / MZ | `rpg_core.js` / `rmmz_core.js`、`www/` 等 | 内置 Web 运行环境，支持适用的 Asar 包；v1/v2 会话注入 NW.js 兼容层（外链脚本），受第 11 节条目约束 |
 | RPG Maker RGSS | XP/VX/VX Ace 资源或 mkxp-z 模块选择 | 外置 RPGM APK 模块 |
-| Ren'Py | `.rpa`、`.rpy/.rpyc` 等组合 | 外置 Ren'Py APK；自动或指定 8.5.0 / 8.5.3 / 7.7.1 |
+| Ren'Py | `.rpa`、`.rpy/.rpyc` 等组合 | 外置 Ren'Py APK：JoiPlay 插件 8.5.0 / 8.5.3 / 7.7.1，或 Ren'Py 8.6 运行时；自动或指定版本 |
 | Ruffle / Flash | 顶层 `.swf`；根 `index.html/index.htm` + 唯一 SWF 的叶子目录 | 外置 Ruffle APK；一 SWF 一条记录 |
 | MAGES.（impacto） | 按精确大小写的条目命中 profile，恰好一个（或同一语言变体族）全命中才识别；规则优先从已安装的宿主读取（`tyn/profiles.json`），否则用内置目录表：上游 profile（`chlcc`、`cclcc`、`cclcc-switch`、`mo6tw`、`dash`、`rne`；其中 `mo6tw` 是 PS3 版数据、`cclcc` 是 PS4 版、`cclcc-switch` 是 Switch 版）看根目录条目名；Windows／Steam 版《秋之回忆6》（`mo6tw-pc*`）为根目录 `game.exe` + `data/` 内的 `script.cpk`、`mes00.cpk`；Steam 版 STEINS;GATE（`sg-pc`）为 `Game.exe` + `USRDIR/` 内的 `script.mpk`、`system.mpk`，且没有 `USRDIR/mpk_bg.lst`；Steam 版 STEINS;GATE 0（`sg0-pc`）在此基础上有 `USRDIR/mpk_bg.lst`。像 MAGES. 但没有 profile 的目录列为「暂不支持」，可尝试运行 | 外置 Impacto 宿主 APK（宿主仓库固定上游 impacto 并应用其补丁系列；`mo6tw-pc*` 需宿主 0.2.0、`sg-pc` 需 0.3.0 及以上、`sg0-pc` 需 versionCode 11 及以上） |
 | ShiinaRio | 根目录 `RIO.INI` + 至少一个有 WARC 1.0–1.7 文件头的 `.war`，文件名不区分大小写 | 外置 OpenShiina 宿主 APK，Android 11+ |
@@ -132,7 +132,16 @@ JoiPlay 外置模块与模拟器必须先安装；主 App 显示安装状态及�
 
 Ren’Py 8.5.0 与 8.5.3 分别保留版本选项与下载入口，不再将旧 `8.5` 设置自动升级；旧值对应 8.5.0，显式 `8.5.3` 保持不变。自动模式在探测到 8.5.3 及以上时选择 8.5.3，其他 8.x 和未知版本回退 8.5.0，7.x 选择 7.7.1。两版使用相同 APK 包名，设备上一次只能安装其中一版：8.5.0 接受 APK versionCode 10100–10199，8.5.3 接受至少 10200；安装态与启动均检查所选版本，版本不匹配时提供对应下载入口，切回旧版需先卸载新版。8.5.0 引导至 [旧版 APK](https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/RenPy-Plugin-8.5.apk)，不修改或重新打包外置 APK；配置载荷、游戏 ID 和存档路径保持原协议。接入证据和设备验收边界见 [8.5.3 分析记录](docs/renpy-8.5.3-module-analysis.md)。
 
-Ren’Py 单游戏引擎设置一次保存版本及全部开关。从单游戏设置立即返回并启动时，解析器应读取最新保存值。显式开启、关闭或指定版本优先于全局值，选择「跟随全局」时清除对应覆盖。全局和单游戏设置中开启「禁用模型渲染（GL2）」对应 `renpy_dont_use_gl2=true`。
+Ren’Py 8.6 由 t-satoru-Studio/renpy-android-runtime 独立构建发布的运行时 APK（包名 `com.tyranor.runtime.renpy86`）承载，作为内置注册表里的外置 APK 引擎模块（`RenPy86ExternalEngineModule`，别名 `internal.renpy86`，兼容 `external.renpy86`）接入，与 8.5.x / 7.7.1 插件并列为 Ren’Py 的一个版本选项：
+
+- 选择：显式指定「8.6」时使用；自动模式在探测到 8.6 及以上（`script_version` 版本码 ≥ 80600）时使用，其余规则同上。启动时先重新读取游戏 `game/script_version.txt` / `script_version.rpy`，读到则以它为准，读不到（如尚未授予存储权限）沿用游戏库里的扫描记录，因此接入 8.6 之前扫描、被记成 8.x 的游戏不必重扫也能选到 8.6。自动模式下没读到 `script_version`、所选模块又未安装时，先申请存储权限，授权后再次启动会重新读取版本，避免只装了 8.6 运行时的用户被引导去下载插件。
+- 获取：引擎页与缺失提示打开运行时的 [Releases 页面](https://github.com/t-satoru-Studio/renpy-android-runtime/releases/latest)，由用户下载 APK（资产名带版本号）；最低 versionCode 8060003（8.6.0-r3，第一个使用当前包名与启动协议的版本）。主 App 不对它做更新检测（不声明 `updateSource`），由运行时自己检查 GitHub 发布。
+- 启动：沿用第三方 APK 运行时模块的 v1 启动协议（action `com.tyranor.runtime.action.LAUNCH` + `CATEGORY_DEFAULT`，限定包名），携带游戏文件夹绝对路径、标题、协议版本 1 与 `com.tyranor.runtime.extra.SETTINGS`；需要游戏目录的存储访问权限。不同步 JoiPlay 的 `configuration.json`。存档由 Ren’Py 写在 `<游戏目录>/saves`；存档管理与 WebDAV 同步按引擎类型判定，与 Ren’Py 插件相同（Android 11 及以上管理该目录，需确认退出）。此前以第三方模块方式绑定并同步过的游戏，云端条目按模块包名区分，改为 Ren’Py 后会按新身份重新同步，旧的云端备份不会自动迁移（本地存档不受影响）。
+- 设置：Ren’Py 引擎设置里单独的「Ren’Py 8.6 运行时设置」分区（全局与单游戏覆盖），键为 `renpy86_*`，与 JoiPlay 插件的 `renpy_*` 开关互不影响。可调项与运行时 `res/raw/tyranor_runtime.json` 的声明一一对应：硬件视频解码与自动存档（跟随游戏 / 开 / 关，默认跟随游戏）、垂直同步（默认开）、低内存模式、减少画面刷新、手机版变体、重新编译脚本（默认关）、屏幕虚拟按键、JoiPlay 虚拟手柄、检查运行时更新（默认开）。默认值与运行时自身默认值相同；启动时按 `{"version":1,"values":{...}}` 全量下发生效值，单游戏覆盖里非法的三态值回落全局值，下发时仍非法则按「跟随游戏」处理。
+- 单一身份：该包名也符合第三方运行时模块的发现条件，第三方模块发现会排除内置注册表里的包（`ExternalEngineModuleRegistry.isRegisteredPackage`），它不出现在「引擎模块管理」中，也不参与模块扫描。此前作为第三方模块启用并绑定的游戏在升级后按「绑定与降级」规则降级为未知，重扫后识别为 Ren’Py。包名不同的构建（如 `.debug`）仍按第三方模块发现。
+- 验证状态：POCO F6 / Android 16 上的 debug 包完成引擎页安装状态与下载入口、扫描识别为 Ren’Py、启动交棒进入游戏、模块管理页不再列出该包，以及单游戏关闭「屏幕虚拟按键」后游戏内虚拟按键面板消失；第三方模块绑定游戏升级后的降级与重扫只有代码核对，没有真机记录。版本路由、设置键与合并、启动载荷格式由 JVM 单测覆盖。
+
+Ren’Py 单游戏引擎设置一次保存版本及全部开关。从单游戏设置立即返回并启动时，解析器应读取最新保存值。显式开启、关闭或指定版本优先于全局值，选择「跟随全局」时清除对应覆盖；8.6 运行时分区的覆盖随同一次保存写入。全局和单游戏设置中开启「禁用模型渲染（GL2）」对应 `renpy_dont_use_gl2=true`。
 
 外置模拟器跳转使用显式组件启动目标应用：YU-RIS / CatSystem2 / PC 通过 Winlator 的 `dir_path` 与 `exe_path` 传递游戏目录和主程序；PSP / Nintendo Switch 则传递 ROM URI 及读取授权。具体协议见 [外置模拟器接入说明](docs/外置主机模拟器跳转接入方案.md)。
 
@@ -181,7 +190,7 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 
 - **管理页卡片**：名称后显示扫描状态，下一行显示版本、协议和绑定游戏数。缺少可用名称时显示「未命名模块」。右侧为启用开关。
 - **卸载入口**：长按模块卡片打开对应应用的系统卸载确认，返回管理页时刷新模块和游戏绑定。
-- **发现**：Manifest `<queries>` 声明 `com.tyranor.runtime.action.LAUNCH`（含 `CATEGORY_DEFAULT`），主 App 按 action 查询可见应用并只保留包名前缀 `com.tyranor.runtime.`；不申请 `QUERY_ALL_PACKAGES`，也不校验签名、版本或包内容。一个包只取一个入口 Activity：优先带 `com.tyranor.runtime.MANIFEST` meta-data 的，否则按 Activity 名排序取第一个。
+- **发现**：Manifest `<queries>` 声明 `com.tyranor.runtime.action.LAUNCH`（含 `CATEGORY_DEFAULT`），主 App 按 action 查询可见应用并只保留包名前缀 `com.tyranor.runtime.`，排除已在内置注册表硬编码的包（当前为 Ren’Py 8.6 运行时 `com.tyranor.runtime.renpy86`，见第 4 节 Ren’Py 段落）；不申请 `QUERY_ALL_PACKAGES`，也不校验签名、版本或包内容。一个包只取一个入口 Activity：优先带 `com.tyranor.runtime.MANIFEST` meta-data 的，否则按 Activity 名排序取第一个。
 - **启用默认关**：发现结果只用于「工具 → 引擎模块管理」列表与模块名展示，不写入扫描索引或游戏库；开关默认关闭。游戏库卡片对这类游戏统一显示「Plugin」，不显示模块名。启用只把包名写入 `AppSettingsStore.KEY_RUNTIME_MODULE_ENABLED`（StringSet，默认空集），不触发扫描、不立即写库。同包名更新/重装保留开关；包名变更视为新模块，默认关闭。
 - **扫描描述**：模块可选提供 `res/raw/tyranor_runtime.json`，声明 `extensions` / `markers` / `match`（`any` 或 `all`）；这是自动扫描的唯一特征来源，主 App 不根据包名、应用名、图标或内置第三方特征库猜测，也不执行模块代码；扩展名只匹配目录直接子文件，marker 支持直接子项与单层路径（如 `data/*.pak`），不递归。描述缺失、读取/解析失败或没有有效模式时只关闭该模块的自动扫描能力，模块仍可被发现、启用和启动。
 - **扫描接入**：扫描开始时快照「已发现 + 已启用 + 有扫描描述」的模块；优先匹配模块声明，命中后使用模块；未命中时再执行内置识别。扫描根本身及含主机 ROM/SWF 的目录沿用原有排除规则。多模块命中按「`all` 优先于 `any` → marker 数量多 → 包名」选择；重扫对同一 URI 优先保留旧绑定，扫描深度沿用现有上限。

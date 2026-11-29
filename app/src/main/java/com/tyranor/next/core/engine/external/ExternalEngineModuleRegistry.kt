@@ -9,6 +9,7 @@ object ExternalEngineModuleRegistry {
     val modules: List<ExternalEngineModule> = listOf(
         RenPyExternalEngineModule,
         RenPy853ExternalEngineModule,
+        RenPy86ExternalEngineModule,
         RenPy77ExternalEngineModule,
         RpgMakerExternalEngineModule,
         RuffleExternalEngineModule,
@@ -48,6 +49,7 @@ object ExternalEngineModuleRegistry {
         when (version?.trim()?.lowercase(Locale.ROOT)) {
             EngineSettingsStore.RENPY_85, EngineSettingsStore.RENPY_850 -> RenPyExternalEngineModule
             EngineSettingsStore.RENPY_853 -> RenPy853ExternalEngineModule
+            EngineSettingsStore.RENPY_86 -> RenPy86ExternalEngineModule
             EngineSettingsStore.RENPY_77 -> RenPy77ExternalEngineModule
             else -> null
         }
@@ -61,4 +63,11 @@ object ExternalEngineModuleRegistry {
         modules.firstOrNull { it.supportsAlias(alias) }
 
     fun isExternalEngine(engine: EngineType): Boolean = moduleForEngine(engine) != null
+
+    /**
+     * 包名是否已由本注册表硬编码。这类 APK 即使同时满足第三方运行时模块的发现条件（如 Ren'Py 8.6 运行时），
+     * 也只按内置外置模块处理，第三方模块发现会跳过它们，避免同一个包有两种身份。
+     */
+    fun isRegisteredPackage(packageName: String?): Boolean =
+        !packageName.isNullOrBlank() && modules.any { it.packageName == packageName }
 }
