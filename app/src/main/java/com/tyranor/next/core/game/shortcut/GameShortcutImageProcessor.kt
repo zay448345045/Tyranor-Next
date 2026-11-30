@@ -124,6 +124,14 @@ internal fun releaseBackgroundImage(context: Context, uri: Uri) {
     }
 }
 
+/** Snapshot before the first Activity can write a new crop. */
+internal fun orphanBackgroundCropsAtStartup(context: Context, selectedUris: List<String>): List<Uri> {
+    return CropDestination.Background.directory(context).listFiles().orEmpty()
+        .filter { it.name.startsWith(CropDestination.Background.prefix) && it.extension == "png" }
+        .map(Uri::fromFile)
+        .filterNot { it.toString() in selectedUris }
+}
+
 private fun deleteCropFile(context: Context, file: File, destination: CropDestination) {
     val directory = runCatching { destination.directory(context).canonicalFile }.getOrNull() ?: return
     val cropFile = runCatching { file.canonicalFile }.getOrNull() ?: return

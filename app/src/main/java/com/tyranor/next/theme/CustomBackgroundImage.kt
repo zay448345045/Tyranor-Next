@@ -130,10 +130,14 @@ internal object BackgroundImageCache {
     }
 
     /** 应用启动或页面恢复时解码；旧请求不能覆盖已生效的换图或清除操作。 */
-    suspend fun ensureLoaded(context: Context, uri: String) = withContext(Dispatchers.Main.immediate) {
+    suspend fun ensureLoaded(
+        context: Context,
+        uri: String,
+        retryUnavailable: Boolean = true,
+    ) = withContext(Dispatchers.Main.immediate) {
         loadMutex.withLock {
             if (uri.isBlank() || uri !in AppSettingsStore.backgroundImageState.value.uris ||
-                image(uri) != null
+                image(uri) != null || (!retryUnavailable && isUnavailable(uri))
             ) return@withLock
 
             val result = withContext(Dispatchers.IO) { load(context, uri) }
@@ -396,17 +400,23 @@ fun CustomBackgroundImageLayer(modifier: Modifier = Modifier) {
     // 首次组合 / 换图 / CRITICAL 释放后立即重解码（旧图保留到新图就绪）
     val appContext = context.applicationContext
     val reloadSignal by BackgroundImageCache.reloadSignal
+    val handledReload = remember { mutableIntStateOf(reloadSignal) }
     LaunchedEffect(selection, uri, reloadSignal) {
-        BackgroundImageCache.ensureLoaded(appContext, uri)
+        val retryUnavailable = reloadSignal != handledReload.intValue
+        handledReload.intValue = reloadSignal
+        BackgroundImageCache.ensureLoaded(appContext, uri, retryUnavailable)
         selection.uris.asSequence().filter { it != uri }.forEach {
-            BackgroundImageCache.ensureLoaded(appContext, it)
+            BackgroundImageCache.ensureLoaded(appContext, it, retryUnavailable)
         }
     }
     // 后台 RUNNING_LOW 释放后不递增信号；回到前台（ON_START）按当前存储 uri 补一次，
     // 避免后台刚释放就被 LaunchedEffect 立即解回来。
     val scope = rememberCoroutineScope()
+    var hasStarted by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        scope.launch { BackgroundImageCache.ensureLoaded(appContext, uri) }
+        val retryUnavailable = hasStarted
+        hasStarted = true
+        scope.launch { BackgroundImageCache.ensureLoaded(appContext, uri, retryUnavailable) }
     }
 
     // 组合期直接读同一个 State：启动预热完成后会即时刷新，不需要等页面重新组合

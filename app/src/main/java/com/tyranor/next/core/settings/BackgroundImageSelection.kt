@@ -11,8 +11,9 @@ internal data class BackgroundImageSelection(
     fun preferredUri(landscape: Boolean): String =
         if (landscape) landscapeUri.ifBlank { primaryUri } else primaryUri.ifBlank { landscapeUri }
 
-    fun without(uri: String): BackgroundImageSelection = copy(
-        primaryUri = primaryUri.takeUnless { it == uri }.orEmpty(),
-        landscapeUri = landscapeUri.takeUnless { it == uri }.orEmpty(),
-    )
+    fun without(uri: String): BackgroundImageSelection {
+        val remainingLandscape = landscapeUri.takeUnless { it == uri }.orEmpty()
+        return if (primaryUri == uri) BackgroundImageSelection(primaryUri = remainingLandscape)
+        else copy(landscapeUri = remainingLandscape)
+    }
 }

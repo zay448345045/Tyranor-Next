@@ -547,9 +547,11 @@ object AppSettingsStore {
     }
 
     private fun getBackgroundImages(c: Context): BackgroundImageSelection = prefs(c).let {
+        val primary = it.getString(KEY_BACKGROUND_IMAGE_URI, DEFAULT_BACKGROUND_IMAGE_URI).orEmpty()
+        // 旧版清除背景只更新主键，因此空主键优先于遗留横屏值。
         BackgroundImageSelection(
-            primaryUri = it.getString(KEY_BACKGROUND_IMAGE_URI, DEFAULT_BACKGROUND_IMAGE_URI).orEmpty(),
-            landscapeUri = it.getString(KEY_BACKGROUND_IMAGE_LANDSCAPE_URI, "").orEmpty(),
+            primaryUri = primary,
+            landscapeUri = if (primary.isBlank()) "" else it.getString(KEY_BACKGROUND_IMAGE_LANDSCAPE_URI, "").orEmpty(),
         )
     }
 
