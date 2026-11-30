@@ -238,6 +238,19 @@ object YurisTranslationFiles {
         false
     }
 
+    /**
+     * 校验宿主回传的导出路径确在协议定义的导出目录 `<GAME_DIR>/tyranor/export/` 内
+     * 且为普通文件。宿主回传路径不可信（纵深防御：包名可能被侧载冒牌 APK 抢占），
+     * 复制前必须规范化解符号链接并确认落在导出目录内，否则拒绝复制。
+     */
+    fun isProtocolExportPath(exportedPath: String, gameDir: String): Boolean = try {
+        val exported = File(exportedPath).canonicalFile
+        val exportRoot = File(File(gameDir, "tyranor"), "export").canonicalFile
+        exported.isFile && exported.path.startsWith(exportRoot.path + File.separator)
+    } catch (_: Exception) {
+        false
+    }
+
     /** 把宿主导出的文件复制到用户在 SAF 中选择的目标；源缺失或写失败都返回 false，异常只记日志。 */
     fun copyToUri(context: Context, sourcePath: String, target: Uri): Boolean = try {
         val source = File(sourcePath)

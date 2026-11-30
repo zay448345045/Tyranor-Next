@@ -113,6 +113,42 @@ class YurisTranslationFilesTest {
         assertEquals("translate.3000.json", claimed.name)
     }
 
+    // ───────── 导出路径的协议校验（宿主回传不可信） ─────────
+
+    @Test
+    fun exportPathInsideProtocolDirectoryIsAccepted() {
+        val gameDir = temporaryFolder.newFolder("exp-ok")
+        val exported = File(File(File(gameDir, "tyranor"), "export"), "t-translate.json")
+            .apply { parentFile.mkdirs(); writeText("{}") }
+        assertTrue(YurisTranslationFiles.isProtocolExportPath(exported.absolutePath, gameDir.absolutePath))
+    }
+
+    @Test
+    fun exportPathOutsideExportDirectoryIsRejected() {
+        val gameDir = temporaryFolder.newFolder("exp-bad")
+        // 游戏目录内但不在 export 子目录
+        val wrongDir = File(gameDir, "save").apply { mkdirs() }
+        val wrong = File(wrongDir, "steal.json").apply { writeText("{}") }
+        assertFalse(YurisTranslationFiles.isProtocolExportPath(wrong.absolutePath, gameDir.absolutePath))
+        // 前缀相近的兄弟目录（export-evil）不得通过 startsWith 误判
+        val evil = File(File(gameDir, "tyranor"), "export-evil.json").apply { parentFile.mkdirs(); writeText("{}") }
+        assertFalse(YurisTranslationFiles.isProtocolExportPath(evil.absolutePath, gameDir.absolutePath))
+        // 游戏目录之外的绝对路径
+        val outside = File(temporaryFolder.newFolder("exp-outside"), "x.json").apply { writeText("{}") }
+        assertFalse(YurisTranslationFiles.isProtocolExportPath(outside.absolutePath, gameDir.absolutePath))
+    }
+
+    @Test
+    fun missingOrUnreadableExportPathIsRejected() {
+        val gameDir = temporaryFolder.newFolder("exp-missing")
+        assertFalse(
+            YurisTranslationFiles.isProtocolExportPath(
+                File(File(File(gameDir, "tyranor"), "export"), "ghost.json").absolutePath,
+                gameDir.absolutePath,
+            ),
+        )
+    }
+
     // ───────── 导入链路（经测试缝注入假来源） ─────────
 
     private fun validJsonStream(): InputStream =

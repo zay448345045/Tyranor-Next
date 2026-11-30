@@ -458,7 +458,14 @@ private fun PerGameSettingsView(
         exportingYurisTranslate = false
         if (result.resultCode == android.app.Activity.RESULT_OK && target != null) {
             val exported = result.data?.getStringExtra(YurisHostContract.EXTRA_EXPORT_PATH)
-            if (exported != null) {
+            // 宿主回传路径不可信（纵深防御）：可能被侧载冒牌宿主利用来读主 App 私有文件。
+            // 复制前规范化并确认落在协议导出目录 <GAME_DIR>/tyranor/export/ 内，否则按失败处理。
+            val exportDirValid = exported != null &&
+                YurisTranslationFiles.isProtocolExportPath(
+                    exported,
+                    GamePathUtils.safUriToPath(game.uri) ?: "",
+                )
+            if (exported != null && exportDirValid) {
                 scope.launch {
                     val copied = withContext(Dispatchers.IO) {
                         YurisTranslationFiles.copyToUri(ctx, exported, target)

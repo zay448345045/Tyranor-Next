@@ -179,6 +179,7 @@ object YurisHostContract {
     const val EXTRA_GAME_DIR = "com.tyranor.next.yuris.extra.GAME_DIR"
     const val EXTRA_TITLE = "com.tyranor.next.yuris.extra.TITLE"
     const val EXTRA_SETTINGS = "com.tyranor.next.yuris.extra.SETTINGS"
+    /** 导出成功时回传的 `translate.json` 绝对路径；协议约定其位于 `<GAME_DIR>/tyranor/export/` 内，主 App 复制前按此校验。 */
     const val EXTRA_EXPORT_PATH = "com.tyranor.next.yuris.extra.EXPORT_PATH"
 
     /** 导出失败时回传的错误码（命中一个 `EXPORT_ERROR_*`；未知值按 [EXPORT_ERROR_INTERNAL]）。 */

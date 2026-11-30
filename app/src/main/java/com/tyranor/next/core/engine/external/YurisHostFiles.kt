@@ -43,8 +43,10 @@ internal object YurisHostFiles {
         val src = File(source)
         val dest = File(target)
         if (!src.isFile) return false
-        if (src.canonicalPath == dest.canonicalPath) return true
         return try {
+            // canonicalPath 是文件系统查询、可抛 IOException：必须在 try 内，
+            // 让失败走 false / PREPARE_FAILED，而不是向上冒未处理异常。
+            if (src.canonicalPath == dest.canonicalPath) return true
             // 长度与修改时间都一致才跳过复制：字体 / 翻译文件可达十几 MB，每次启动整份重写太贵；
             // 只比长度会把「同长度的内容改写」当成没变（翻译微调常只改几个字）。
             // 已知残留：mtime 粒度粗的文件系统（如 FAT 的 2s）上，同长度且恰好落在同一粒度桶里的
