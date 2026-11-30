@@ -196,15 +196,18 @@ internal fun AppSettingsScreen() {
                     showSaveFailure()
                     return@launch
                 }
-                val previous = AppSettingsStore.backgroundImageState.value
-                suspendCancellableCoroutine<Unit> { continuation ->
-                    backgroundSwitch {
-                        if (continuation.isActive) {
-                            committed = AppSettingsStore.setBackgroundImages(appContext, images)
-                            if (committed) BackgroundImageCache.publish(prepared)
-                            continuation.resume(Unit)
+                val previous = BackgroundImageCache.withSelectionUpdate {
+                    val selection = AppSettingsStore.backgroundImageState.value
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        backgroundSwitch {
+                            if (continuation.isActive) {
+                                committed = AppSettingsStore.setBackgroundImages(appContext, images)
+                                if (committed) BackgroundImageCache.publish(prepared)
+                                continuation.resume(Unit)
+                            }
                         }
                     }
+                    selection
                 }
                 if (!committed) showSaveFailure()
                 if (committed) {

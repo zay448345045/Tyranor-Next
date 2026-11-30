@@ -38,6 +38,7 @@ import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.ui.common.collectSettingAsState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -97,6 +98,10 @@ internal object BackgroundImageCache {
 
     /** 串行化启动预热、页面恢复和内存紧张后的重载，避免重复解码。 */
     private val loadMutex = Mutex()
+    private val selectionMutex = Mutex()
+
+    suspend fun <T> withSelectionUpdate(update: suspend () -> T): T =
+        selectionMutex.withLock { update() }
 
     /** 旧位图延迟回收的作用域：等绘制切到新图后再释放，避免 RenderThread 仍在引用。 */
     private val recycleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -153,8 +158,15 @@ internal object BackgroundImageCache {
                 }
                 LoadResult.TransientFailure -> unavailableUris.value += uri
                 LoadResult.PermanentlyUnavailable -> {
-                    AppSettingsStore.setBackgroundImages(context, selection.without(uri))
-                    unavailableUris.value += uri
+                    withSelectionUpdate {
+                        val current = AppSettingsStore.backgroundImageState.value
+                        if (uri in current.uris) {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                AppSettingsStore.setBackgroundImages(context, current.without(uri))
+                            }
+                            unavailableUris.value += uri
+                        }
+                    }
                 }
             }
         }
