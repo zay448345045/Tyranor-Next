@@ -48,11 +48,13 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -113,6 +115,16 @@ class MotionSheetController internal constructor(
 
     /** 窗口宽度（px），换算翻折枢轴用（抽屉比窗口窄时枢轴在窗口左缘）。 */
     internal var windowWidthPx by mutableFloatStateOf(0f)
+
+    // 由测量约束确定的展开顶边，与外层图案、描边和回弹枢轴共用。
+    internal var expandedTopPx by mutableIntStateOf(0)
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    internal fun panelTop(): Float = if (enhanced) {
+        expandedTopPx.toFloat()
+    } else {
+        runCatching { sheetState?.requireOffset() }.getOrNull() ?: 0f
+    }
 
     /** 抽屉露出的比例：0 = 完全在屏幕下方，1 = 完全展开（冲过停位时夹在 1）；遮罩与背后页面的翻折都跟它走。 */
     internal val cover: Float
@@ -718,7 +730,7 @@ private fun Modifier.sheetPanelDim(controller: MotionSheetController): Modifier 
         val alpha = controller.scrimWindow.dialogPanelDimAlpha()
         if (alpha > 0f) {
             // ModalBottomSheet applies its own offset inside this modifier in both motion modes.
-            val top = runCatching { controller.sheetState?.requireOffset() }.getOrNull() ?: 0f
+            val top = controller.panelTop()
             translate(top = top) {
                 drawOutline(outline = outline, color = Color.Black.copy(alpha = alpha))
             }
@@ -763,7 +775,7 @@ fun Modifier.motionSheetSurface(controller: MotionSheetController, scrim: Color)
             val h = size.height.coerceAtLeast(1f)
             scaleY = 1f + (-o / h)
             // Material 的实际面板已在此图层内下移；枢轴须落在可见面板的底边。
-            val top = controller.sheetState?.let { runCatching { it.requireOffset() }.getOrNull() } ?: 0f
+            val top = controller.panelTop()
             transformOrigin = TransformOrigin(0.5f, 1f + top / h)
         }
     }
@@ -778,7 +790,7 @@ fun Modifier.motionSheetSurface(controller: MotionSheetController, scrim: Color)
             val d = maxOf(controller.navDim.value, depth)
             if (d > 0.001f) {
                 // 本修饰符在 Material3 自身的纵向偏移之前：抽屉实际画在下移 sheetOffset 之后的位置，覆盖物必须跟着下移
-                val top = runCatching { controller.sheetState?.requireOffset() }.getOrNull() ?: 0f
+                val top = controller.panelTop()
                 // 按抽屉的圆角轮廓画：直接画矩形会在圆角外露出深色直角
                 translate(top = top) {
                     drawOutline(outline = outline, color = Color.Black.copy(alpha = pageDimMaxAlpha() * d))
@@ -788,6 +800,18 @@ fun Modifier.motionSheetSurface(controller: MotionSheetController, scrim: Color)
     }
     // 褪色放在压暗的内侧：先把抽屉内容褪色，压暗再盖在上面（两者都是线性变换，先后顺序结果相同）
     .then(SheetDepthDesaturateElement(controller))
+    // Material3 的锚点与实际面板尺寸可能在不同帧更新。增强档由本控制器负责位移，
+    // 在放置阶段抵消旧锚点的偏差，让绘制和命中区一起贴紧当前窗口底边。
+    .layout { measurable, constraints ->
+        val sheet = measurable.measure(constraints)
+        val top = (constraints.maxHeight - sheet.height).coerceAtLeast(0)
+        if (!isLookingAhead) controller.expandedTopPx = top
+        layout(sheet.width, sheet.height) {
+            val materialTop = if (isLookingAhead) top else
+                (controller.sheetState?.requireOffset() ?: top.toFloat()).roundToInt()
+            sheet.placeRelative(0, top - materialTop)
+        }
+    }
 
 /**
  * 抽屉内容 / 把手上的跟手下拉手势。必须放在抽屉**内部**（内容根节点、把手），不要放在 `ModalBottomSheet` 的 modifier 上：
@@ -918,7 +942,7 @@ private class SheetDepthDesaturateNode(var controller: MotionSheetController) : 
             drawContent()
             return
         }
-        val top = runCatching { controller.sheetState?.requireOffset() }.getOrNull() ?: 0f
+        val top = controller.panelTop()
         val width = size.width.toInt().coerceAtLeast(1)
         val height = (size.height + top.coerceAtLeast(0f)).toInt().coerceIn(1, MaxDesaturationLayerHeight)
         val target = layer ?: requireGraphicsContext().createGraphicsLayer().also { layer = it }

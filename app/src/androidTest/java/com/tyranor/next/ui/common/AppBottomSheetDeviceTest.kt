@@ -1,3 +1,5 @@
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+
 package com.tyranor.next.ui.common
 
 import androidx.compose.foundation.clickable
@@ -5,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
@@ -24,12 +27,14 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -47,6 +52,7 @@ import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.MotionSheetController
 import com.tyranor.next.ui.common.motion.rememberMotionSheetController
 import com.tyranor.next.ui.game.GameFilterSheet
+import com.tyranor.next.ui.game.GameSheetContent
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +81,70 @@ class AppBottomSheetDeviceTest {
         growthDuringEnhancedCloseThenReopen()
     @Test fun enhancedUnchangedHeightControlKeepsBottomActionAligned() =
         unchangedHeightControl(enhanced = true)
+
+    @Test fun launchRemainsClickableWhenMaterialAnchorDriftsAfterDrawerGrows() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val launchLabel = resources.getString(R.string.game_launch_action)
+        var extraRow by mutableStateOf(false)
+        var clicks = 0
+        lateinit var controller: MotionSheetController
+        compose.setContent {
+            TyranorNextTheme {
+                val sheet = rememberMotionSheetController()
+                SideEffect { controller = sheet }
+                AppBottomSheet(onDismissRequest = {}, controller = sheet) {
+                    GameSheetContent(
+                        onLaunch = { clicks++ },
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    ) {
+                        item { Text("External game", Modifier.height(84.dp)) }
+                        if (extraRow) {
+                            item { Text("Confirm external game exit", Modifier.height(64.dp)) }
+                        }
+                        item { Text("Engine settings", Modifier.height(64.dp)) }
+                    }
+                }
+            }
+        }
+        val launch = compose.onNodeWithText(launchLabel).assertIsDisplayed()
+        val initialBottom = launch.fetchSemanticsNode().boundsInRoot.bottom
+        compose.runOnIdle { extraRow = true }
+        compose.onNodeWithText("Confirm external game exit").assertIsDisplayed()
+        assertEquals(initialBottom, launch.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        compose.runOnIdle {
+            // Model a stale Material3 offset after the extra action has already been measured.
+            // The app controller is at rest and owns all actual movement.
+            val state = checkNotNull(controller.sheetState)
+            val before = state.requireOffset()
+            state.anchoredDraggableState.dispatchRawDelta(120f)
+            assertTrue(state.requireOffset() > before)
+        }
+        assertEquals(initialBottom, launch.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        assertBottomActionFullyVisibleAndClickable({ clicks }, launchLabel)
+    }
+
+    @Test fun launchIsFullyReachableInCompactDrawer() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val launchLabel = resources.getString(R.string.game_launch_action)
+        var clicks = 0
+        compose.setContent {
+            TyranorNextTheme {
+                AppBottomSheet(onDismissRequest = {}) {
+                    GameSheetContent(
+                        onLaunch = { clicks++ },
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp),
+                    ) {
+                        items(6) { Text("Game action ${it + 1}", Modifier.height(64.dp)) }
+                    }
+                }
+            }
+        }
+        compose.onNode(hasScrollAction()).performScrollToIndex(6)
+        compose.onNodeWithText(launchLabel).assertIsDisplayed()
+        // Lazy composition starts the launch button entrance only after scrolling it into view.
+        compose.mainClock.advanceTimeBy(1_000)
+        assertBottomActionFullyVisibleAndClickable({ clicks }, launchLabel)
+    }
 
     @Test fun columnSliderAppearsOnlyForGridStylesAndReportsChanges() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -397,9 +467,12 @@ class AppBottomSheetDeviceTest {
         assertBottomActionFullyVisibleAndClickable(expectedClicks = { clicks })
     }
 
-    private fun assertBottomActionFullyVisibleAndClickable(expectedClicks: () -> Int) {
+    private fun assertBottomActionFullyVisibleAndClickable(
+        expectedClicks: () -> Int,
+        actionLabel: String = BOTTOM_ACTION_LABEL,
+    ) {
         val dialogBounds = compose.onNode(isDialog()).fetchSemanticsNode().boundsInRoot
-        val actionNode = compose.onNodeWithText(BOTTOM_ACTION_LABEL).assertIsDisplayed()
+        val actionNode = compose.onNodeWithText(actionLabel).assertIsDisplayed()
         val semantics = actionNode.fetchSemanticsNode()
         val bounds = semantics.boundsInRoot
         assertTrue(
