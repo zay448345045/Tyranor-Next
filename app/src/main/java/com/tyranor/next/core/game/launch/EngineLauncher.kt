@@ -2826,6 +2826,7 @@ object EngineLauncher {
                     launchFileDirName(path, game.title),
                     allowBin = allowBin,
                     preferCs2Runtime = game.engine == EngineType.CATSYSTEM2,
+                    manualPc = game.engine == EngineType.PC,
                 )
                 LaunchFileOptions(
                     names = candidates.map { it.name },

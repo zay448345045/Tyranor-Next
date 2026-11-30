@@ -46,7 +46,7 @@
 5. **入队写入**：添加动作走 `MainLibraryViewModel` 的命令队列（与扫描/删除串行），避免「添加后立刻重扫」互相覆盖；UI 立即发布结果（与 `acceptPersistedGames` 同模式）。
 6. **存档/设置显式排除**：`GameSaveManager.resolveSaveLocation` 增加 `PC`（unavailable）；`shouldShowSaveManagement(PC) = false`；`PerGameSettingsScreen` 增加 PC 信息卡。
 7. **引擎页展示（可选但建议）**：`PC` 进 GAL 分组，描述「手动添加的 Windows 游戏，经外置 Winlator 运行」；点击行进入「PC 引擎列表」弹窗（仅 Winlator，与 YU-RIS 同构，用于查看安装状态/跳转下载）。
-8. **exe 检索范围**：目录**根层** exe（过滤 settings/unins/setup/install/update/patch/crack/keygen；排序：目录名匹配 → 体积降序 → 名称）。子目录/手动输入列为二期。
+8. **exe 检索范围**：目录**根层** exe（过滤 settings/unins/setup/install/update/patch/crack/keygen 与 inst、sdrt 加四位版本号、UnityCrashHandler32/64；排序：目录名匹配 → 体积降序 → 名称）。子目录/手动输入列为二期。
 9. **权限**：添加时用 SAF 列表（不需要权限）；启动时沿用 `requestAllFilesAccessIfNeeded` 获取真实路径（Winlator 需要）。
 
 ---
@@ -110,7 +110,7 @@
 [游戏页顶栏 + 图标]
   → AppAlertDialog:
       目录行：未选择 → 点击打开 SAF 目录选择器（OpenDocumentTree + takePersistableUriPermission）
-      → 选中后异步列目录：DocumentFile.listFiles() → 过滤 *.exe（排除 settings/unins/setup/install/update/patch/crack/keygen）
+      → 选中后异步列目录：DocumentFile.listFiles() → 过滤 *.exe（排除 settings/unins/setup/install/update/patch/crack/keygen 与 inst、sdrt 加四位版本号、UnityCrashHandler32/64）
         → 排序：目录名匹配 → 体积（DocumentFile.length()）降序 → 名称
         → 弹窗内单选列表（默认选中第一名）
       → 标题输入（默认目录名，可空=目录名）

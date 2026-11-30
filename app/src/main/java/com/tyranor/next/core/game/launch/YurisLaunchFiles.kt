@@ -11,7 +11,8 @@ import java.util.Locale
  * 目录根下通常只有主程序与 `settings.exe` 等少量可执行文件，主程序体积明显更大但没有固定命名。
  * 解析顺序：
  * 1. 单游戏「启动文件」手动指定（[ScanGame.launchFile]，支持子目录相对路径）；
- * 2. 根目录 `.exe` 中排除 settings/unins/setup/install/update/patch/crack/keygen 等干扰项后，
+ * 2. 根目录 `.exe` 中排除 settings/unins/setup/install/update/patch/crack/keygen 等干扰项后
+ *    （手动添加的 PC 游戏另排除 inst、SoftDenchi 安装程序 sdrt 加四位版本号、UnityCrashHandler32/64），
  *    优先「文件名与目录名匹配」，其次「体积最大」，最后按名称排序；
  * 3. 若排除后为空，退回未过滤集合（仍按目录名匹配 → 体积最大排序）。
  *
@@ -27,17 +28,24 @@ object YurisLaunchFiles {
         "settings", "unins", "setup", "install", "update", "updater", "patch", "crack", "keygen",
     )
 
-    /** 根目录候选（已过滤干扰项并排序）；[allowBin] 额外接受 `.bin`（CatSystem2 Runtime 可能改名/改扩展名）。 */
+    /** 手动添加的 PC 游戏的干扰项全名：可能比主程序大。只按整个文件名匹配，`instinct` 之类的主程序不受影响。 */
+    private val PC_EXCLUDED_STEM_RE = """inst|sdrt[0-9]{4}(?:_x64|_win32)?|unitycrashhandler(?:32|64)""".toRegex()
+
+    /**
+     * 根目录候选（已过滤干扰项并排序）；[allowBin] 额外接受 `.bin`（CatSystem2 Runtime 可能改名/改扩展名），
+     * [manualPc] 表示手动添加的 PC 游戏，另排除 [PC_EXCLUDED_STEM_RE]。
+     */
     fun candidates(
         projectDir: File,
         allowBin: Boolean = false,
         preferCs2Runtime: Boolean = false,
+        manualPc: Boolean = false,
     ): List<ExeCandidate> {
         val entries = projectDir.listFiles()
             ?.filter { it.isFile && isLaunchableName(it.name, allowBin) }
             ?.map { ExeCandidate(it.name, it.length()) }
             ?: return emptyList()
-        return candidatesOf(entries, projectDir.name, allowBin, preferCs2Runtime)
+        return candidatesOf(entries, projectDir.name, allowBin, preferCs2Runtime, manualPc)
     }
 
     /** 候选（文件名 + 体积）：过滤干扰项后按「cs2 Runtime → 目录名匹配 → 体积降序 → 名称」排序。 */
@@ -46,9 +54,10 @@ object YurisLaunchFiles {
         dirName: String,
         allowBin: Boolean = false,
         preferCs2Runtime: Boolean = false,
+        manualPc: Boolean = false,
     ): List<ExeCandidate> {
         val launchable = entries.filter { isLaunchableName(it.name, allowBin) }
-        val filtered = launchable.filterNot { isExcluded(it.name) }
+        val filtered = launchable.filterNot { isExcluded(it.name) || (manualPc && isPcExcluded(it.name)) }
         return sortCandidates(filtered.ifEmpty { launchable }, dirName, preferCs2Runtime)
     }
 
@@ -67,7 +76,8 @@ object YurisLaunchFiles {
             val candidate = File(projectDir, manual.trim())
             if (candidate.isFile && isLaunchableName(candidate.name, allowBin)) return candidate
         }
-        return candidates(projectDir, allowBin, preferCs2).firstOrNull()?.let { File(projectDir, it.name) }
+        return candidates(projectDir, allowBin, preferCs2, manualPc = game.engine == EngineType.PC)
+            .firstOrNull()?.let { File(projectDir, it.name) }
     }
 
     /** 解析出的 exe 文件名（相对游戏目录）；无可用 exe 返回 null。 */
@@ -78,6 +88,9 @@ object YurisLaunchFiles {
         val stem = fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
         return EXCLUDED_KEYWORDS.any { stem.contains(it) }
     }
+
+    private fun isPcExcluded(fileName: String): Boolean =
+        PC_EXCLUDED_STEM_RE.matches(fileName.substringBeforeLast('.').lowercase(Locale.ROOT))
 
     private fun sortCandidates(
         exes: List<ExeCandidate>,

@@ -296,5 +296,5 @@ private fun loadPcCandidates(
             YurisLaunchFiles.ExeCandidate(fileName, file.length())
         }
         ?: emptyList()
-    name to YurisLaunchFiles.candidatesOf(entries, name.orEmpty())
+    name to YurisLaunchFiles.candidatesOf(entries, name.orEmpty(), manualPc = true)
 }.getOrElse { null to emptyList() }
