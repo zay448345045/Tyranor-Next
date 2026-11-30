@@ -170,7 +170,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
                 String font = safeTrim(intent.getStringExtra(LaunchContract.DEFAULT_FONT));
                 boolean gameScope = LaunchContract.SCOPE_GAME.equals(
                         intent.getStringExtra(LaunchContract.FONT_SCOPE_DEFAULT));
-                File target = fontWriteTarget(gameScope, gameFile, globalFile);
+                File target = scopeWriteTarget(gameScope, gameFile, globalFile);
                 if (target == null) {
                     // The XML file required by the requested scope is unavailable: skip instead of
                     // silently degrading. A global-scope fallback would re-introduce the very leak
@@ -220,7 +220,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
                 boolean force = intent.getBooleanExtra(LaunchContract.FORCE_DEFAULT_FONT, false);
                 boolean forceGameScope = LaunchContract.SCOPE_GAME.equals(
                         intent.getStringExtra(LaunchContract.FONT_SCOPE_FORCE));
-                File target = fontWriteTarget(forceGameScope, gameFile, globalFile);
+                File target = scopeWriteTarget(forceGameScope, gameFile, globalFile);
                 if (target == null) {
                     Log.w(TAG, "font pref force_default_font skipped: "
                             + (forceGameScope ? "game" : "global") + " file unavailable");
@@ -269,14 +269,15 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
                     JSONObject pref = json.getJSONObject(key);
                     String value = safeTrim(pref.optString("v", ""));
                     boolean gameScope = LaunchContract.SCOPE_GAME.equals(pref.optString("s", LaunchContract.SCOPE_GLOBAL));
-                    File target = scopeTarget(gameScope, gameFile, globalFile);
+                    File target = scopeWriteTarget(gameScope, gameFile, globalFile);
                     if (target == null) {
-                        // The game-scope fallback keeps the engine-prefs channel's own semantics
-                        // (a game-scope key with no game directory XML still lands in the global
-                        // file), but with no writable target at all the key is skipped on its own
-                        // instead of aborting the remaining keys: an unavailable global file must
-                        // not block game-scope keys that have a game directory to write.
-                        Log.w(TAG, "engine pref " + key + " skipped: target preference file unavailable");
+                        // Same no-fallback rule as the font channel: a game-scope key must not
+                        // land in the global file when the game directory XML is unavailable
+                        // (that would leak this game's renderer/memory override to every other
+                        // game), and an unavailable global file must not block game-scope keys
+                        // that do have a game directory to write. Only this key is skipped.
+                        Log.w(TAG, "engine pref " + key + " skipped: " + (gameScope ? "game" : "global")
+                                + " file unavailable");
                         continue;
                     }
                     int outcome = applyPreferenceItemDetailed(
@@ -314,15 +315,17 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     }
 
     /**
-     * Decision for one font key write: returns the XML file the value lands in, or null when
-     * the write must be skipped because the file required by the requested scope is
-     * unavailable. Skipping must not silently degrade: a global-scope fallback would re-leak
-     * the override globally (or, for an empty value, clear the global font for every game),
-     * while a game-scope write does not need the global file at all — its unavailability must
-     * not block it. ({@link #scopeTarget} keeps its own game-scope fallback for the
-     * engine-prefs channel; font writes must not inherit it.)
+     * Decision for one scoped preference write (font keys and the krkr_engine_prefs keys share
+     * it): returns the argument File the value lands in, or null when the write must be skipped
+     * because the file required by the requested scope is unavailable. Skipping must not
+     * silently degrade: a game-scope fallback to the global file would re-leak this game's
+     * override globally (or, for an empty font value, clear the global font for every game),
+     * and an unavailable global file must not block a game-scope write that does have a game
+     * directory to write. Symmetrically, the target for a global-scope write never depends on
+     * the game file (the later stale-item cleanup is still best-effort). Callers rely on the
+     * returned instance being one of the arguments (reference identity in clearStalePreferenceItem).
      */
-    static File fontWriteTarget(boolean requestedGameScope, File gameFile, File globalFile) {
+    static File scopeWriteTarget(boolean requestedGameScope, File gameFile, File globalFile) {
         return requestedGameScope ? gameFile : globalFile;
     }
 
@@ -334,11 +337,6 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
      */
     static String fontItemValue(String font, boolean gameScope) {
         return (font.isEmpty() && !gameScope) ? null : font;
-    }
-
-    /** Chooses the game directory XML for game scope (when available), otherwise the global XML. */
-    private static File scopeTarget(boolean gameScope, File gameFile, File globalFile) {
-        return gameScope && gameFile != null ? gameFile : globalFile;
     }
 
     /**
