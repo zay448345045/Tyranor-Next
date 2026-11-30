@@ -44,9 +44,7 @@ import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.PageSecondaryTextColor
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.motion.BlurCrossfade
-import com.tyranor.next.ui.common.motion.PressSquishDefaults
 import com.tyranor.next.ui.common.motion.ProvideEntrance
-import com.tyranor.next.ui.common.motion.pressSquish
 import com.tyranor.next.ui.common.motion.rememberPagerSnapFling
 import com.tyranor.next.ui.common.motion.rememberPagerVelocity
 import com.tyranor.next.ui.common.motion.skipEntranceOnDrag
@@ -121,7 +119,7 @@ internal fun GameCoverFlow(
                     contentPadding = PaddingValues(horizontal = horizontalPadding),
                     pageSpacing = 14.dp,
                     // 翻页吸附用带一点回弹的弹簧（普通档为原版默认吸附）
-                    flingBehavior = rememberPagerSnapFling(pagerState),
+                    flingBehavior = rememberPagerSnapFling(pagerState, maxFlingPages = games.size.coerceAtLeast(1)),
                 ) { page ->
                     val game = games.getOrNull(page) ?: return@HorizontalPager
                     key(game.uri) {
@@ -185,7 +183,6 @@ private fun CoverFlowCard(
         modifier = modifier
             .gameRemovalDust(dissolve)
             .coverBatchArrival(batchChangedAt)
-            .pressSquish(scale = PressSquishDefaults.CardScale, charge = true)
             .clip(cardShape)
             .dissolveTint(dissolve, MaterialTheme.colorScheme.error)
             .background(game.engine.coverColor())
