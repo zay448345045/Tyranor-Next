@@ -126,7 +126,7 @@ class YurisLaunchFilesTest {
     fun pcSkipsEveryKnownSpellingOfInstallersAndCrashHandlers() {
         listOf(
             "inst.exe", "INST.EXE", "sdrt5030.exe", "SDRT5030.exe", "sdrt5030_x64.exe", "sdrt5030_win32.exe",
-            "sdrt4710.exe", "UnityCrashHandler32.exe", "UnityCrashHandler64.exe",
+            "sdrt4710.exe", "sdrt6000.exe", "UnityCrashHandler32.exe", "UnityCrashHandler64.exe",
         ).forEach { noise ->
             assertEquals(noise, listOf("main.exe"), pcNames("游戏", noise to 9_000L, "main.exe" to 10L))
         }
@@ -138,7 +138,7 @@ class YurisLaunchFilesTest {
             "instinct.exe", "inst2.exe", "ins.exe", "Distinct.exe", "my_inst.exe", "inst.sdrt5030.exe",
             "sdrt.exe", "sdrt503.exe", "sdrt50300.exe", "sdrt503a.exe", "xsdrt5030.exe", "sdrt5030 demo.exe", "sdrt5030_arm.exe",
             "sdrt5030_x64_win32.exe", "sdrt5030x64.exe", "UnityCrashHandler.exe", "UnityCrashHandler128.exe", "UnityCrashHandler3264.exe",
-            "MyUnityCrashHandler64.exe", "CrashHandler64.exe",
+            "MyUnityCrashHandler64.exe", "CrashHandler64.exe", "inst32.exe", "inst .exe", "sdrt5030_x86.exe", "sdrt٥٠٣٠.exe",
         ).forEach { main ->
             assertEquals(main, listOf(main, "tool.exe"), pcNames("游戏", main to 9_000L, "tool.exe" to 10L))
         }
@@ -147,7 +147,7 @@ class YurisLaunchFilesTest {
     @Test
     fun pcInstallerInsideDirectoryNameDoesNotWin() {
         // 目录名包含 inst 时，名称匹配会盖过体积
-        assertEquals(listOf("game.exe"), pcNames("Instinct", "inst.exe" to 10L, "game.exe" to 9_000L))
+        assertEquals(listOf("game.exe"), pcNames("Instinct", "inst.exe" to 10L, "game.exe" to 9_000L, "data.bin" to 90_000L))
     }
 
     @Test
@@ -167,6 +167,7 @@ class YurisLaunchFilesTest {
 
         assertEquals("main.exe", YurisLaunchFiles.resolveExe(pc, dir.absolutePath)?.name)
         assertEquals("inst.exe", YurisLaunchFiles.resolveExe(pc.copy(launchFile = "inst.exe"), dir.absolutePath)?.name)
+        assertEquals("main.exe", YurisLaunchFiles.resolveExe(pc.copy(launchFile = "gone.exe"), dir.absolutePath)?.name)
     }
 
     @Test

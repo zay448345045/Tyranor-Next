@@ -12,7 +12,7 @@ import java.util.Locale
  * 解析顺序：
  * 1. 单游戏「启动文件」手动指定（[ScanGame.launchFile]，支持子目录相对路径）；
  * 2. 根目录 `.exe` 中排除 settings/unins/setup/install/update/patch/crack/keygen 等干扰项后
- *    （手动添加的 PC 游戏另排除 inst、SoftDenchi 安装程序 sdrt 加四位版本号、UnityCrashHandler32/64），
+ *    （手动添加的 PC 游戏另排除 inst、SoftDenchi 安装程序 sdrt 加四位版本号（可带 _x64/_win32）、UnityCrashHandler32/64），
  *    优先「文件名与目录名匹配」，其次「体积最大」，最后按名称排序；
  * 3. 若排除后为空，退回未过滤集合（仍按目录名匹配 → 体积最大排序）。
  *
