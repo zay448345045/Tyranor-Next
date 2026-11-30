@@ -9,7 +9,7 @@
 #   1. AGENTS.md
 #   2. CONTRIBUTING.md
 #
-# CodeRabbit 必须结合上述文件以及实际代码上下文进行审核。
+# CodeRabbit 必须结合上述文件、AGENTS.md 按改动范围要求阅读的现行规范及实际代码上下文进行审核。
 #
 # 注意：
 # CodeRabbit 属于静态代码审核 Agent。
@@ -450,10 +450,10 @@ reviews:
 
           AGENTS.md 是 Tyranor Next 的强制项目开发规范之一。
 
-          审核时必须实际参考当前分支中的最新 AGENTS.md，
+          审核时必须实际参考当前分支中的最新 AGENTS.md，并按改动范围读取其链接的 docs/standards/ 现行章节，
           不得凭通用 Android / Kotlin 风格代替项目自己的规则。
 
-          特别关注 AGENTS.md 中具有以下措辞的规则：
+          特别关注根规范和适用专题中具有以下措辞的规则：
 
           - 必须
           - 禁止
@@ -539,9 +539,9 @@ reviews:
         - AGENTS.md
         - CONTRIBUTING.md
 
-        两个文件属于项目级审核依据。
+        两个文件属于项目级审核依据。按 AGENTS.md 的必读索引阅读适用专题，覆盖资源、Manifest、测试及跨模块的间接影响。
 
-        AGENTS.md：
+        AGENTS.md 及其引用的现行规范：
 
         定义 Tyranor Next 的：
 
@@ -564,7 +564,7 @@ reviews:
         - Bug 修复要求
         - 合并要求
 
-        AGENTS.md 中出现：
+        根规范或适用专题中出现：
 
         - 必须
         - 禁止
@@ -1397,7 +1397,7 @@ reviews:
       instructions: |
         AGENTS.md 是 Tyranor Next 的核心项目开发与审核规范。
 
-        修改本文件时重点检查：
+        修改本文件时，对照按改动范围引用的现行专题检查迁移是否完整，并重点检查：
 
         - 是否降低已有强制要求
         - 是否删除重要质量要求
@@ -1413,6 +1413,13 @@ reviews:
         不要机械使用旧版 AGENTS.md 判定新版一定违规。
 
         应分析规范修改本身是否合理。
+
+    - path: "docs/standards/**"
+
+      instructions: |
+        这些文件与 AGENTS.md 共同定义现行开发规范。对照改动前的规范和实际实现，
+        检查强制要求、适用范围、例外、验证细节和审核门槛是否被无意削弱，
+        并核对 AGENTS.md 和相关专题的入口是否仍能找到对应条款。
 
 
     # ========================================================
