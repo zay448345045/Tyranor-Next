@@ -24,8 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,11 +46,14 @@ import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.PageSecondaryTextColor
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.motion.BlurCrossfade
+import com.tyranor.next.ui.common.motion.MotionHaptics
+import com.tyranor.next.ui.common.motion.PagerTickHaptics
 import com.tyranor.next.ui.common.motion.ProvideEntrance
 import com.tyranor.next.ui.common.motion.rememberPagerSnapFling
 import com.tyranor.next.ui.common.motion.rememberPagerVelocity
 import com.tyranor.next.ui.common.motion.skipEntranceOnDrag
 import com.tyranor.next.ui.common.motion.staggeredEntrance
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.tyranor.next.ui.common.collectSettingAsState
 import com.tyranor.next.ui.common.motion.dissolve
@@ -71,6 +76,8 @@ internal fun GameCoverFlow(
     val hideTitleTag by AppSettingsStore.gameCardTitleTagState.collectSettingAsState()
     val pagerState = rememberPagerState(pageCount = { games.size })
     val scope = rememberCoroutineScope()
+    var tapScroll by remember { mutableStateOf<Job?>(null) }
+    PagerTickHaptics(pagerState, muted = { tapScroll?.isActive == true })
 
     // 条件变化由调用方重置状态；同一条件下列表缩短时收敛到最后一页。
     LaunchedEffect(games.size) {
@@ -100,7 +107,9 @@ internal fun GameCoverFlow(
                 contentAlignment = Alignment.Center,
             ) {
                 // 宽度取「容器宽度的 60%」与「可用高度换算宽度（预留 24dp 上下呼吸位）」的较小值
-                val cardWidth = minOf(maxWidth * 0.60f, (maxHeight - 24.dp) * 3f / 4f)
+                // 把宽度计算中预留的上下空间实际交给 Pager，回弹不能越出分页区的绘制边界。
+                val reboundPadding = 12.dp.coerceAtMost(maxHeight / 8)
+                val cardWidth = minOf(maxWidth * 0.60f, (maxHeight - reboundPadding * 2) * 3f / 4f)
                     .coerceAtLeast(96.dp)
                     .coerceAtMost(maxWidth)
                 val horizontalPadding = ((maxWidth - cardWidth) / 2).coerceAtLeast(0.dp)
@@ -116,7 +125,7 @@ internal fun GameCoverFlow(
                     state = pagerState,
                     modifier = Modifier.fillMaxWidth(),
                     pageSize = PageSize.Fixed(cardWidth),
-                    contentPadding = PaddingValues(horizontal = horizontalPadding),
+                    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = reboundPadding),
                     pageSpacing = 14.dp,
                     // 翻页吸附用带一点回弹的弹簧（普通档为原版默认吸附）
                     flingBehavior = rememberPagerSnapFling(pagerState, maxFlingPages = games.size.coerceAtLeast(1)),
@@ -129,12 +138,12 @@ internal fun GameCoverFlow(
                             batchChangedAt = listChangedAt,
                             tier = coverDecodeTier,
                             onClick = {
+                                MotionHaptics.perform(MotionHaptics.Kind.Confirm)
                                 if (page == pagerState.currentPage) {
                                     onGameClick(game)
                                 } else {
-                                    scope.launch {
-                                        pagerState.centerCover(page)
-                                    }
+                                    tapScroll?.cancel()
+                                    tapScroll = scope.launch { pagerState.centerCover(page) }
                                 }
                             },
                             onLongClick = { onGameLongClick(game) },
