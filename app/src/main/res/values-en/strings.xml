@@ -1826,6 +1826,10 @@
     <string name="settings_background_image_blur_value">%1$d%%</string>
     <string name="settings_background_image_clear">Clear background image</string>
     <string name="settings_background_image_crop_title">Crop background image</string>
+    <string name="settings_background_image_crop_both">Crop portrait and landscape separately</string>
+    <string name="settings_background_image_crop_portrait">Crop portrait background</string>
+    <string name="settings_background_image_crop_landscape">Crop landscape background</string>
+    <string name="settings_background_image_crop_next">Next: Crop landscape</string>
     <string name="settings_background_image_save_failed">Couldn\'t save the background image setting, try again</string>
     <string name="engine_settings_systemnnn_layout_ext_status">EXT save blocks: %1$s</string>
     <string name="engine_settings_systemnnn_layout_ext_on">Enabled</string>

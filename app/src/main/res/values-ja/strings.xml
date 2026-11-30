@@ -1826,6 +1826,10 @@
     <string name="settings_background_image_blur_value">%1$d%%</string>
     <string name="settings_background_image_clear">背景画像を削除</string>
     <string name="settings_background_image_crop_title">背景画像を切り抜く</string>
+    <string name="settings_background_image_crop_both">縦画面と横画面を個別に切り抜く</string>
+    <string name="settings_background_image_crop_portrait">縦画面の背景を切り抜く</string>
+    <string name="settings_background_image_crop_landscape">横画面の背景を切り抜く</string>
+    <string name="settings_background_image_crop_next">次へ：横画面を切り抜く</string>
     <string name="settings_background_image_save_failed">背景画像の設定を保存できませんでした。もう一度お試しください</string>
     <string name="engine_settings_systemnnn_layout_ext_status">EXT 拡張セーブ：%1$s</string>
     <string name="engine_settings_systemnnn_layout_ext_on">有効</string>

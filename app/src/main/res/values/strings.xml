@@ -1839,6 +1839,10 @@
     <string name="settings_background_image_blur_value">%1$d%%</string>
     <string name="settings_background_image_clear">清除背景图</string>
     <string name="settings_background_image_crop_title">裁切背景图片</string>
+    <string name="settings_background_image_crop_both">分别裁切竖屏和横屏</string>
+    <string name="settings_background_image_crop_portrait">裁切竖屏背景</string>
+    <string name="settings_background_image_crop_landscape">裁切横屏背景</string>
+    <string name="settings_background_image_crop_next">下一步：裁切横屏</string>
     <string name="settings_background_image_save_failed">保存背景图设置失败，请重试</string>
 
     <!-- 分享页空状态样张 -->

@@ -28,6 +28,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +58,7 @@ import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.collectSettingAsState
 import com.tyranor.next.ui.common.effectiveNavStyle
 import com.tyranor.next.ui.common.isSideRailLayout
+import com.tyranor.next.ui.common.isTabletScreen
 import com.tyranor.next.ui.common.BottomInsetSpacer
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
@@ -79,6 +82,7 @@ import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.notice.AppNotice
 import com.tyranor.next.core.game.shortcut.releaseBackgroundImage
 import com.tyranor.next.core.settings.AppSettingsStore
+import com.tyranor.next.core.settings.BackgroundImageSelection
 import com.tyranor.next.core.settings.DefaultThemeParticleStyle
 import com.tyranor.next.core.settings.HomeWebUrls
 import com.tyranor.next.theme.PageTextColor
@@ -134,7 +138,7 @@ internal fun AppSettingsScreen() {
     val sideRailEnabled by AppSettingsStore.sideRailState.collectSettingAsState()
     val hideCardTitleTag by AppSettingsStore.gameCardTitleTagState.collectSettingAsState()
     val gameCardBadge by AppSettingsStore.gameCardBadgeState.collectSettingAsState()
-    val backgroundImageUri by AppSettingsStore.backgroundImageUriState.collectSettingAsState()
+    val backgroundImages by AppSettingsStore.backgroundImageState.collectSettingAsState()
     val backgroundImageAlpha by AppSettingsStore.backgroundImageAlphaState.collectSettingAsState()
     val backgroundImageBlur by AppSettingsStore.backgroundImageBlurState.collectSettingAsState()
     val homeStyle by AppSettingsStore.homeStyleState.collectSettingAsState()
@@ -150,12 +154,30 @@ internal fun AppSettingsScreen() {
     // 「重置悬浮按钮位置」点击次数：驱动该行的落点回弹（第一次组合不弹）
     var floatingNavResetTick by remember { mutableIntStateOf(0) }
     var cropSource by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val tablet = isTabletScreen()
+    var cropBoth by rememberSaveable(cropSource) { mutableStateOf(false) }
+    var portraitCrop by remember { mutableStateOf<Uri?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { portraitCrop?.let { releaseBackgroundImage(ctx.applicationContext, it) } }
+    }
+    fun dismissCrop() {
+        cropSource = null
+        val discarded = portraitCrop
+        portraitCrop = null
+        if (discarded != null) {
+            settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    releaseBackgroundImage(ctx.applicationContext, discarded)
+                }
+            }
+        }
+    }
     var applyingBackground by remember { mutableStateOf(false) }
     val backgroundSwitch = rememberThemeSwitch()
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) cropSource = uri
     }
-    fun applyBackground(crop: Uri?) {
+    fun applyBackground(images: BackgroundImageSelection) {
         applyingBackground = true
         settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val appContext = ctx.applicationContext
@@ -169,33 +191,34 @@ internal fun AppSettingsScreen() {
                 ).show()
             }
             try {
-                val prepared = crop?.let { BackgroundImageCache.prepareCrop(appContext, it) }
-                if (crop != null && prepared == null) {
+                val prepared = BackgroundImageCache.prepareCrops(appContext, images.uris)
+                if (prepared == null) {
                     showSaveFailure()
                     return@launch
                 }
-                val previous = AppSettingsStore.backgroundImageUriState.value
-                val uri = crop?.toString().orEmpty()
+                val previous = AppSettingsStore.backgroundImageState.value
                 suspendCancellableCoroutine<Unit> { continuation ->
                     backgroundSwitch {
                         if (continuation.isActive) {
-                            committed = AppSettingsStore.setBackgroundImageUri(appContext, uri)
-                            if (committed) BackgroundImageCache.publish(uri, prepared)
+                            committed = AppSettingsStore.setBackgroundImages(appContext, images)
+                            if (committed) BackgroundImageCache.publish(prepared)
                             continuation.resume(Unit)
                         }
                     }
                 }
                 if (!committed) showSaveFailure()
-                if (committed && previous.isNotBlank()) {
+                if (committed) {
                     withContext(NonCancellable + Dispatchers.IO) {
-                        releaseBackgroundImage(appContext, Uri.parse(previous))
+                        (previous.uris - images.uris.toSet()).forEach { uri ->
+                            releaseBackgroundImage(appContext, Uri.parse(uri))
+                        }
                     }
                 }
             } finally {
                 applyingBackground = false
-                if (!committed && crop != null) {
+                if (!committed && !images.isEmpty) {
                     withContext(NonCancellable + Dispatchers.IO) {
-                        releaseBackgroundImage(appContext, crop)
+                        images.uris.forEach { uri -> releaseBackgroundImage(appContext, Uri.parse(uri)) }
                     }
                 }
             }
@@ -407,7 +430,7 @@ internal fun AppSettingsScreen() {
                             // 自定义背景图：铺在页面背景之上、主题色粒子之下
                             ArrowPreference(
                                 title = stringResource(R.string.settings_background_image),
-                                summary = if (backgroundImageUri.isBlank()) {
+                                summary = if (backgroundImages.isEmpty) {
                                     stringResource(R.string.settings_background_image_none)
                                 } else {
                                     stringResource(R.string.settings_background_image_selected)
@@ -415,7 +438,7 @@ internal fun AppSettingsScreen() {
                                 enabled = !applyingBackground,
                                 onClick = { backgroundPicker.launch(arrayOf("image/*")) },
                             )
-                            ExpandVisibility(visible = backgroundImageUri.isNotBlank()) {
+                            ExpandVisibility(visible = !backgroundImages.isEmpty) {
                                 Column {
                                     val alphaLabel = stringResource(R.string.settings_background_image_alpha)
                                     SliderValueHeader(
@@ -471,7 +494,7 @@ internal fun AppSettingsScreen() {
                                     ArrowPreference(
                                         title = stringResource(R.string.settings_background_image_clear),
                                         enabled = !applyingBackground,
-                                        onClick = { applyBackground(null) },
+                                        onClick = { applyBackground(BackgroundImageSelection()) },
                                     )
                                 }
                             }
@@ -681,15 +704,34 @@ internal fun AppSettingsScreen() {
     }
 
     cropSource?.let { uri ->
-        BackgroundImageCropDialog(
-            imageUri = uri,
-            onDismiss = { cropSource = null },
-            onPickImage = { backgroundPicker.launch(arrayOf("image/*")) },
-            onConfirm = { crop ->
-                cropSource = null
-                applyBackground(crop)
-            },
-        )
+        val firstCrop = portraitCrop
+        val useBoth = (tablet && cropBoth) || firstCrop != null
+        key(firstCrop != null) {
+            BackgroundImageCropDialog(
+                imageUri = uri,
+                cropBoth = useBoth,
+                landscapeStep = firstCrop != null,
+                onCropBothChange = if (tablet && firstCrop == null) { enabled -> cropBoth = enabled } else null,
+                onDismiss = ::dismissCrop,
+                onPickImage = if (firstCrop == null) {
+                    { backgroundPicker.launch(arrayOf("image/*")) }
+                } else null,
+                onConfirm = { crop ->
+                    if (useBoth && firstCrop == null) {
+                        portraitCrop = crop
+                    } else {
+                        portraitCrop = null
+                        cropSource = null
+                        val images = if (firstCrop == null) {
+                            BackgroundImageSelection(primaryUri = crop.toString())
+                        } else {
+                            BackgroundImageSelection(firstCrop.toString(), landscapeUri = crop.toString())
+                        }
+                        applyBackground(images)
+                    }
+                },
+            )
+        }
     }
 
     if (dialog == SettingsDialog.ColorPicker) {

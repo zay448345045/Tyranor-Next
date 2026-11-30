@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,8 +50,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -109,24 +114,65 @@ internal fun GameShortcutCropDialog(
 @Composable
 internal fun BackgroundImageCropDialog(
     imageUri: Uri,
+    cropBoth: Boolean,
+    landscapeStep: Boolean,
+    onCropBothChange: ((Boolean) -> Unit)?,
     onDismiss: () -> Unit,
-    onPickImage: () -> Unit,
+    onPickImage: (() -> Unit)?,
     onConfirm: (Uri) -> Unit,
 ) {
-    val configuration = LocalConfiguration.current
-    val aspectRatio = configuration.screenWidthDp.coerceAtLeast(1).toFloat() /
-        configuration.screenHeightDp.coerceAtLeast(1)
-    ImageCropDialog(imageUri, onDismiss, onPickImage, onConfirm, CropDestination.Background, aspectRatio)
+    val window = LocalWindowInfo.current.containerSize
+    val windowAspect = window.width.coerceAtLeast(1).toFloat() / window.height.coerceAtLeast(1)
+    val aspectRatio = when {
+        !cropBoth -> windowAspect
+        landscapeStep -> maxOf(windowAspect, 1f / windowAspect)
+        else -> minOf(windowAspect, 1f / windowAspect)
+    }
+    val title = when {
+        !cropBoth -> R.string.settings_background_image_crop_title
+        landscapeStep -> R.string.settings_background_image_crop_landscape
+        else -> R.string.settings_background_image_crop_portrait
+    }
+    val cropBothOption: (@Composable (Boolean) -> Unit)? = onCropBothChange?.let { onToggle ->
+        { enabled ->
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(value = cropBoth, enabled = enabled, role = Role.Checkbox, onValueChange = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = cropBoth, onCheckedChange = null, enabled = enabled)
+                Text(
+                    stringResource(R.string.settings_background_image_crop_both),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+    ImageCropDialog(
+        imageUri = imageUri,
+        onDismiss = onDismiss,
+        onPickImage = onPickImage,
+        onConfirm = onConfirm,
+        destination = CropDestination.Background,
+        aspectRatio = aspectRatio,
+        title = title,
+        confirmLabel = if (cropBoth && !landscapeStep) R.string.settings_background_image_crop_next else R.string.common_confirm,
+        options = cropBothOption,
+    )
 }
 
 @Composable
 private fun ImageCropDialog(
     imageUri: Uri,
     onDismiss: () -> Unit,
-    onPickImage: () -> Unit,
+    onPickImage: (() -> Unit)?,
     onConfirm: (Uri) -> Unit,
     destination: CropDestination,
     aspectRatio: Float,
+    title: Int = R.string.game_desktop_shortcut_crop_title,
+    confirmLabel: Int = R.string.common_confirm,
+    options: (@Composable (enabled: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -205,14 +251,13 @@ private fun ImageCropDialog(
 
     val isBackground = destination == CropDestination.Background
     if (isBackground || LocalAppDialogHost.current != null) {
-        val title = if (isBackground) R.string.settings_background_image_crop_title
-            else R.string.game_desktop_shortcut_crop_title
         AppAlertDialog(
             onDismissRequest = onDismiss,
             dismissEnabledNow = { !confirming },
             title = { Text(stringResource(title), style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    options?.invoke(!confirming)
                     CropDialogContent(
                         loadState, metrics, transform, cropFailed, cropFailCount, updateViewport, updateTransform,
                         Modifier.weight(1f, fill = false).align(Alignment.CenterHorizontally).aspectRatio(aspectRatio),
@@ -228,7 +273,8 @@ private fun ImageCropDialog(
                         confirming = confirming,
                         closing = false,
                         canConfirm = loadState is CropImageLoadState.Ready && metrics.isValid,
-                        onPickImage = { if (!confirming) onPickImage() },
+                        onPickImage = onPickImage,
+                        confirmLabel = confirmLabel,
                         onDismiss = {
                             if (!confirming) {
                                 if (exit != null) exit.closeThen(onDismiss) else onDismiss()
@@ -307,7 +353,7 @@ private fun ImageCropDialog(
                 cropFailCount = cropFailCount,
                 onViewportSizeChanged = updateViewport,
                 onTransform = updateTransform,
-                onPickImage = { if (!confirming && !overlay.isClosing) onPickImage() },
+                onPickImage = { if (!confirming && !overlay.isClosing) onPickImage?.invoke() },
                 onDismiss = ::dismiss,
                 onConfirm = {
                     if (!overlay.isClosing) confirmCrop { croppedUri, markHandedOff ->
@@ -499,20 +545,23 @@ private fun CropDialogActions(
     confirming: Boolean,
     closing: Boolean,
     canConfirm: Boolean,
-    onPickImage: () -> Unit,
+    onPickImage: (() -> Unit)?,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
+    confirmLabel: Int = R.string.common_confirm,
 ) {
     val interactive = !confirming && !closing
     SplitEndsActionRow(
         modifier = modifier,
         leading = {
-            DialogTextButton(
-                text = stringResource(R.string.game_desktop_shortcut_crop_choose_image),
-                onClick = onPickImage,
-                enabled = interactive,
-            )
+            if (onPickImage != null) {
+                DialogTextButton(
+                    text = stringResource(R.string.game_desktop_shortcut_crop_choose_image),
+                    onClick = onPickImage,
+                    enabled = interactive,
+                )
+            }
         },
         trailing = {
             // 窄屏/大字体宽度不足时右对齐整组折行，不因 Spacer 占位残留空行
@@ -531,7 +580,7 @@ private fun CropDialogActions(
                     text = if (busy) {
                         stringResource(R.string.common_loading)
                     } else {
-                        stringResource(R.string.common_confirm)
+                        stringResource(confirmLabel)
                     },
                     modifier = Modifier.breathing(active = busy),
                     onClick = onConfirm,
