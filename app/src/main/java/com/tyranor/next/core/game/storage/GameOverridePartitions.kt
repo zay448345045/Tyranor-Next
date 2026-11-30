@@ -164,6 +164,25 @@ internal object GameOverridePartitions {
     const val KEY_EASYRPG_NO_RTP = "easyrpg_no_rtp"
     const val KEY_EASYRPG_PATCH_MODE = "easyrpg_patch_mode"
     const val KEY_EASYRPG_TEST_PLAY = "easyrpg_test_play"
+    // YU-RIS 无独立分区：覆盖随 tyrano 分区持久化，显式登记防止未来收紧分区时丢键
+    // （与 PerGameSettingsStore.F_YURIS_*、EngineSettingsStore.KEY_YURIS_* 字面量锚定）
+    const val KEY_YURIS_FPS = "yuris_fps"
+    const val KEY_YURIS_BACKEND = "yuris_backend"
+    const val KEY_YURIS_GPU_BACKEND = "yuris_gpu_backend"
+    const val KEY_YURIS_MOVIE_BACKEND = "yuris_movie_backend"
+    const val KEY_YURIS_SAVE_CODEC = "yuris_save_codec"
+    const val KEY_YURIS_PATCH = "yuris_patch"
+    const val KEY_YURIS_TRANSLATE = "yuris_translate"
+    const val KEY_YURIS_TRANSLATE_FILE = "yuris_translate_file"
+    const val KEY_YURIS_SHOW_FPS = "yuris_show_fps"
+    const val KEY_YURIS_SHOW_VERSION = "yuris_show_version"
+    const val KEY_YURIS_BILINEAR_SCALE = "yuris_bilinear_scale"
+    const val KEY_YURIS_FONT_FALLBACK = "yuris_font_fallback"
+    const val KEY_YURIS_PREFETCH = "yuris_prefetch"
+    const val KEY_YURIS_SNAPSHOT_DEFER = "yuris_snapshot_defer"
+    const val KEY_YURIS_DEBUG_LOG = "yuris_debug_log"
+    const val KEY_YURIS_MOUSE_MODE = "yuris_mouse_mode"
+    const val KEY_YURIS_AUDIO = "yuris_audio"
     const val ONS_OBJECT_KEY = "ons"
     const val KEY_RUNTIME_MODULE_SETTINGS = "runtime_module_settings"
 
@@ -230,6 +249,12 @@ internal object GameOverridePartitions {
         KEY_EASYRPG_STRETCH, KEY_EASYRPG_VSYNC, KEY_EASYRPG_FPS_LIMIT, KEY_EASYRPG_SHOW_FPS,
         KEY_EASYRPG_DISABLE_AUDIO, KEY_EASYRPG_MUSIC_VOLUME, KEY_EASYRPG_SOUND_VOLUME,
         KEY_EASYRPG_NO_RTP, KEY_EASYRPG_PATCH_MODE, KEY_EASYRPG_TEST_PLAY,
+        KEY_YURIS_FPS, KEY_YURIS_BACKEND, KEY_YURIS_GPU_BACKEND, KEY_YURIS_MOVIE_BACKEND,
+        KEY_YURIS_SAVE_CODEC, KEY_YURIS_PATCH, KEY_YURIS_TRANSLATE,
+        KEY_YURIS_TRANSLATE_FILE,
+        KEY_YURIS_SHOW_FPS, KEY_YURIS_SHOW_VERSION,
+        KEY_YURIS_BILINEAR_SCALE, KEY_YURIS_FONT_FALLBACK, KEY_YURIS_PREFETCH,
+        KEY_YURIS_SNAPSHOT_DEFER, KEY_YURIS_DEBUG_LOG, KEY_YURIS_MOUSE_MODE, KEY_YURIS_AUDIO,
     )
     // Ren'Py 分区：版本选择 + 外置模块配置，显式建模防止未来收紧分区时丢键
     val RENPY_KEYS: Set<String> = setOf(

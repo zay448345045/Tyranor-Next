@@ -24,6 +24,8 @@
         <!-- 随 APK 分发的可重建解压副本（原生插件 / 引擎运行库），不参与备份与换机迁移 -->
         <exclude domain="file" path="engine_plugins/" />
         <exclude domain="file" path="engine_runtime/" />
+        <!-- YU-RIS 单游戏翻译文件（files/yuris/，单文件可达 16 MB）：可随时重新导入，不参与备份 -->
+        <exclude domain="file" path="yuris/" />
         <exclude domain="file" path="book_guide/" />
         <exclude domain="file" path="book_guide_images/" />
         <exclude domain="file" path="background_images/" />
@@ -47,5 +49,7 @@
         <!-- 随 APK 分发的可重建解压副本（原生插件 / 引擎运行库），不参与备份与换机迁移 -->
         <exclude domain="file" path="engine_plugins/" />
         <exclude domain="file" path="engine_runtime/" />
+        <!-- YU-RIS 单游戏翻译文件（files/yuris/）：可随时重新导入，不参与换机迁移 -->
+        <exclude domain="file" path="yuris/" />
     </device-transfer>
 </data-extraction-rules>

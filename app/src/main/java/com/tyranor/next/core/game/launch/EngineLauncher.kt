@@ -166,7 +166,7 @@ object EngineLauncher {
         EngineType.IMPACTO,
         EngineType.EASYRPG,
         EngineType.SHIINARIO,
-        // YURIS / CatSystem2 / PC 由外置 Winlator 承载（GAL 分组），引擎页条目点击进入引擎专属弹窗
+        // YURIS 走外置宿主；CatSystem2 / PC 仍经外置 Winlator（GAL 分组），引擎页条目点击进入引擎专属弹窗
         EngineType.YURIS,
         EngineType.CATSYSTEM2,
         EngineType.PC,
@@ -414,26 +414,29 @@ object EngineLauncher {
             return launchRuntimeModule(context, game, runtimeModule, expectedSaveDirectoryKey, onDispatched)
         }
         // 外置模拟器跳转：PSP / Switch 为 ROM 文件型（不解析目录），
-        // YURIS 为 Windows 游戏（目录 + 主 exe，经 Winlator 外置启动协议挂载目录）
-        ExternalEmulatorRegistry.forEngine(game.engine)?.let { target ->
-            currentCoroutineContext().ensureActive()
-            if (target.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL) {
-                return launchWindowsViaWinlator(context, game, target, onDispatched)
+        // CatSystem2 / 手动添加的 PC 为 Windows 游戏（目录 + 主 exe，经 Winlator 挂载目录）。
+        // 已有外置 APK 模块的引擎（含 YU-RIS）优先走原生宿主，不再落入 Winlator。
+        ExternalEmulatorRegistry.forEngine(game.engine)
+            ?.takeUnless { ExternalEngineModuleRegistry.isExternalEngine(game.engine) }
+            ?.let { target ->
+                currentCoroutineContext().ensureActive()
+                if (target.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL) {
+                    return launchWindowsViaWinlator(context, game, target, onDispatched)
+                }
+                // PSP：按三级设置的「PPSSPP 版本」解析标准版/黄金版目标；其余目标（Eden）固定
+                val resolvedTarget = if (target.supports(EngineType.PSP)) {
+                    ExternalEmulatorRegistry.ppssppTarget(
+                        EngineSettingsResolver.resolve(context, game, null).ppssppVersion,
+                    )
+                } else {
+                    target
+                }
+                val result = ExternalEmulatorLauncher.launch(context, resolvedTarget, game.uri)
+                if (result.success) {
+                    return completeLaunch(context, game, onDispatched)
+                }
+                return LaunchResult.Failure.ExternalEmulatorFailed(result)
             }
-            // PSP：按三级设置的「PPSSPP 版本」解析标准版/黄金版目标；其余目标（Eden）固定
-            val resolvedTarget = if (target.supports(EngineType.PSP)) {
-                ExternalEmulatorRegistry.ppssppTarget(
-                    EngineSettingsResolver.resolve(context, game, null).ppssppVersion,
-                )
-            } else {
-                target
-            }
-            val result = ExternalEmulatorLauncher.launch(context, resolvedTarget, game.uri)
-            if (result.success) {
-                return completeLaunch(context, game, onDispatched)
-            }
-            return LaunchResult.Failure.ExternalEmulatorFailed(result)
-        }
         // 外置模块先于内置目录解析确定路径：文件型入口（SWF）取所在目录，其余保持目录解析
         val defaultModule = ExternalEngineModuleRegistry.moduleForEngine(game.engine)
         val path = if (defaultModule?.launchEntryIsFile == true) {
@@ -1403,12 +1406,12 @@ object EngineLauncher {
             EngineType.RUFFLE,
             EngineType.IMPACTO,
             EngineType.EASYRPG,
-            EngineType.SHIINARIO -> error("${engine.displayName} is handled by external engine launcher")
+            EngineType.SHIINARIO,
+            EngineType.YURIS -> error("${engine.displayName} is handled by external engine launcher")
 
             EngineType.RUNTIME_MODULE -> error("${engine.displayName} is handled by RuntimeModuleLauncher")
 
-            // YURIS / CatSystem2 / PC 由外置 Winlator 承载，在 launchInternalChecked 前置分流，不会走到这里
-            EngineType.YURIS,
+            // CatSystem2 / PC 由外置 Winlator 承载，在 launchInternalChecked 前置分流，不会走到这里
             EngineType.CATSYSTEM2,
             EngineType.PC -> error("${engine.displayName} is handled by ExternalEmulatorLauncher")
 
@@ -1485,9 +1488,12 @@ object EngineLauncher {
     }
 
     /**
-     * Windows 游戏（YU-RIS / 手动添加的 PC）经外置 Winlator 启动：解析游戏目录真实路径 →
+     * Windows 游戏（CatSystem2 / 手动添加的 PC）经外置 Winlator 启动：解析游戏目录真实路径 →
      * 解析主 exe（`launchFile` 优先）→ 交给 Winlator 挂载目录（自动空闲盘符）并按相对文件名启动。
      * 运行参数由 Winlator 管理，主 App 只负责识别与跳转。
+     *
+     * YU-RIS 不会到这里：它已有外置 APK 模块，在调用方的
+     * `ExternalEngineModuleRegistry.isExternalEngine` 分流处就被排除。
      */
     private suspend fun launchWindowsViaWinlator(
         context: Context,
@@ -2810,9 +2816,10 @@ object EngineLauncher {
         val path = resolveGameDirectory(context, game)
         val entries = readLaunchFileEntries(context, game, path)
         return when (game.engine) {
-            // YU-RIS / CatSystem2 / 手动添加的 PC 共用 Windows exe 候选（过滤干扰项并按可信度排序）；
-            // CatSystem2 额外接受 .bin（Runtime 可能被改名/改扩展名）并优先 cs2.exe
-            EngineType.YURIS, EngineType.CATSYSTEM2, EngineType.PC -> {
+            // CatSystem2 / 手动添加的 PC 用 Windows exe 候选（过滤干扰项并按可信度排序）；
+            // CatSystem2 额外接受 .bin（Runtime 可能被改名/改扩展名）并优先 cs2.exe。
+            // YU-RIS 不在其列：外置宿主直接吃游戏目录，操作面板已不为它显示「启动文件」。
+            EngineType.CATSYSTEM2, EngineType.PC -> {
                 val allowBin = game.engine == EngineType.CATSYSTEM2
                 val candidates = YurisLaunchFiles.candidatesOf(
                     entries.map { YurisLaunchFiles.ExeCandidate(it.name, it.size) },

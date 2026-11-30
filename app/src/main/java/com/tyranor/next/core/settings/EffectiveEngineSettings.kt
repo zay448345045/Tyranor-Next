@@ -290,6 +290,46 @@ object EffectiveEngineSettings {
     }
 
     /**
+     * YU-RIS 外置宿主全局设置 + 单游戏覆盖合并：布尔 / 枚举字段 null 跟随全局；
+     * 字符串枚举经白名单校验、数值字段经闭区间校验，非法覆盖回退全局。
+     * 例外是翻译：全局配置节没有翻译项，结果只取单游戏覆盖，无覆盖时显式清零。
+     * 字体文件同理只在全局设置，不参与合并。
+     */
+    fun mergeYuris(
+        global: EngineSettingsStore.Yuris,
+        override: YurisOverride?,
+    ): EngineSettingsStore.Yuris {
+        if (override == null) return global.copy(translate = false, translateFile = "")
+        fun normalized(value: String?): String? = value?.trim()?.lowercase(java.util.Locale.ROOT)
+        return global.copy(
+            fps = override.fps?.trim()?.toIntOrNull()
+                ?.takeIf { it in EngineSettingsStore.YURIS_FPS_RANGE }
+                ?: EngineSettingsStore.normalizeYurisFps(global.fps),
+            backend = normalized(override.backend)?.takeIf { it in EngineSettingsStore.YURIS_BACKENDS }
+                ?: EngineSettingsStore.normalizeYurisBackend(global.backend),
+            gpuBackend = normalized(override.gpuBackend)?.takeIf { it in EngineSettingsStore.YURIS_GPU_BACKENDS }
+                ?: EngineSettingsStore.normalizeYurisGpuBackend(global.gpuBackend),
+            movieBackend = normalized(override.movieBackend)?.takeIf { it in EngineSettingsStore.YURIS_MOVIE_BACKENDS }
+                ?: EngineSettingsStore.normalizeYurisMovieBackend(global.movieBackend),
+            saveCodec = normalized(override.saveCodec)?.takeIf { it in EngineSettingsStore.YURIS_SAVE_CODECS }
+                ?: EngineSettingsStore.normalizeYurisSaveCodec(global.saveCodec),
+            patch = normalized(override.patch)?.takeIf { it in EngineSettingsStore.YURIS_PATCHES }
+                ?: EngineSettingsStore.normalizeYurisPatch(global.patch),
+            translate = override.translate == true,
+            translateFile = override.translateFile?.trim()?.takeIf { it.isNotEmpty() } ?: "",
+            showFps = resolveBool(override.showFps, global.showFps),
+            showVersion = resolveBool(override.showVersion, global.showVersion),
+            bilinearScale = resolveBool(override.bilinearScale, global.bilinearScale),
+            fontFallback = resolveBool(override.fontFallback, global.fontFallback),
+            prefetch = resolveBool(override.prefetch, global.prefetch),
+            snapshotDefer = resolveBool(override.snapshotDefer, global.snapshotDefer),
+            debugLog = resolveBool(override.debugLog, global.debugLog),
+            mouseMode = resolveBool(override.mouseMode, global.mouseMode),
+            audio = resolveBool(override.audio, global.audio),
+        )
+    }
+
+    /**
      * Web 壳端口三级合并：单游戏覆盖值合法（1..65535）时优先，否则回退全局生效值。
      */
     fun resolveWebShellPort(override: String?, global: Int): Int =
@@ -441,6 +481,30 @@ data class EasyRpgOverride(
     val noRtp: Boolean? = null,
     val patchMode: String? = null,
     val testPlay: Boolean? = null,
+)
+
+/**
+ * YU-RIS 外置宿主单游戏覆盖字段（null = 跟随全局；fps 按字符串存储）。
+ * 翻译两项没有全局对应值，只由覆盖决定；字体文件不在覆盖范围内。
+ */
+data class YurisOverride(
+    val fps: String? = null,
+    val backend: String? = null,
+    val gpuBackend: String? = null,
+    val movieBackend: String? = null,
+    val saveCodec: String? = null,
+    val patch: String? = null,
+    val translate: Boolean? = null,
+    val translateFile: String? = null,
+    val showFps: Boolean? = null,
+    val showVersion: Boolean? = null,
+    val bilinearScale: Boolean? = null,
+    val fontFallback: Boolean? = null,
+    val prefetch: Boolean? = null,
+    val snapshotDefer: Boolean? = null,
+    val debugLog: Boolean? = null,
+    val mouseMode: Boolean? = null,
+    val audio: Boolean? = null,
 )
 
 /** ONS 单游戏覆盖字段（null = 跟随全局）。 */

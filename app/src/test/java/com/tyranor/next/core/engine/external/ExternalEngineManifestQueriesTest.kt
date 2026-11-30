@@ -39,4 +39,9 @@ class ExternalEngineManifestQueriesTest {
     fun easyRpgHostPackageIsDeclared() {
         assertTrue(EasyRpgHostContract.PACKAGE in declaredQueryPackages())
     }
+
+    @Test
+    fun yurisHostPackageIsDeclared() {
+        assertTrue(YurisHostContract.PACKAGE in declaredQueryPackages())
+    }
 }

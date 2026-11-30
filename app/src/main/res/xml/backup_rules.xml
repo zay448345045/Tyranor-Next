@@ -25,6 +25,9 @@
     <!-- 引擎原生插件与运行库是随 APK 分发的可重建解压副本（插件约 100 MB + 运行库约 144 MB），不参与备份 -->
     <exclude domain="file" path="engine_plugins/" />
     <exclude domain="file" path="engine_runtime/" />
+    <!-- YU-RIS 单游戏翻译文件（files/yuris/，单文件可达 16 MB、数量随游戏增加）：
+         可随时重新导入，进备份只会顶掉 25 MB 云备份配额、拖累整个应用的备份 -->
+    <exclude domain="file" path="yuris/" />
     <exclude domain="file" path="book_guide/" />
     <exclude domain="file" path="book_guide_images/" />
     <exclude domain="file" path="background_images/" />

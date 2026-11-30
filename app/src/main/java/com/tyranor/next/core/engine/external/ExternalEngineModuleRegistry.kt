@@ -16,6 +16,7 @@ object ExternalEngineModuleRegistry {
         ImpactoExternalEngineModule,
         EasyRpgExternalEngineModule,
         ShiinaRioExternalEngineModule,
+        YurisExternalEngineModule,
     )
 
     fun moduleForEngine(engine: EngineType): ExternalEngineModule? =

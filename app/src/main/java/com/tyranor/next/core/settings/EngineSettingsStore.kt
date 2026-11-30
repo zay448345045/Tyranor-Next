@@ -167,6 +167,29 @@ object EngineSettingsStore {
     const val KEY_EASYRPG_PATCH_MODE = "easyrpg_patch_mode"
     const val KEY_EASYRPG_TEST_PLAY = "easyrpg_test_play"
 
+    // YU-RIS 外置宿主的 App prefs 键；与 PerGameSettingsStore.F_YURIS_*、
+    // GameOverridePartitions.KEY_YURIS_* 字面量锚定（由 YurisSettingsKeysTest / YurisOverridePartitionsTest 约束）
+    const val KEY_YURIS_FPS = "yuris_fps"
+    const val KEY_YURIS_BACKEND = "yuris_backend"
+    const val KEY_YURIS_GPU_BACKEND = "yuris_gpu_backend"
+    const val KEY_YURIS_MOVIE_BACKEND = "yuris_movie_backend"
+    const val KEY_YURIS_SAVE_CODEC = "yuris_save_codec"
+    const val KEY_YURIS_PATCH = "yuris_patch"
+    const val KEY_YURIS_FONT_FILE = "yuris_font_file"
+    // 旧版全局翻译项：翻译已改为单游戏覆盖（见 PerGameSettingsStore.F_YURIS_TRANSLATE*），
+    // 这里只为在 saveYuris / resetYuris 时清掉历史值而保留，本身不再读写。
+    const val KEY_YURIS_TRANSLATE = "yuris_translate"
+    const val KEY_YURIS_TRANSLATE_FILE = "yuris_translate_file"
+    const val KEY_YURIS_SHOW_FPS = "yuris_show_fps"
+    const val KEY_YURIS_SHOW_VERSION = "yuris_show_version"
+    const val KEY_YURIS_BILINEAR_SCALE = "yuris_bilinear_scale"
+    const val KEY_YURIS_FONT_FALLBACK = "yuris_font_fallback"
+    const val KEY_YURIS_PREFETCH = "yuris_prefetch"
+    const val KEY_YURIS_SNAPSHOT_DEFER = "yuris_snapshot_defer"
+    const val KEY_YURIS_DEBUG_LOG = "yuris_debug_log"
+    const val KEY_YURIS_MOUSE_MODE = "yuris_mouse_mode"
+    const val KEY_YURIS_AUDIO = "yuris_audio"
+
     // Tyrano 与 RPG Maker Web 共用同一套 WebView 宿主设置；启动链路按同一键读取。
     const val KEY_TYRANO_EXTERNAL_NETWORK = "tyrano_external_network"
     const val KEY_TYRANO_SCOPED_SAVE_DIR = "tyrano_scoped_save_dir"
@@ -403,6 +426,29 @@ object EngineSettingsStore {
 
     const val EASYRPG_PATCH_MODE_AUTO = "auto"
     val EASYRPG_PATCH_MODES: Set<String> = linkedSetOf(EASYRPG_PATCH_MODE_AUTO, "none", "easyrpg", "maniac", "dynrpg")
+
+    // YU-RIS 宿主设置取值域（与宿主 YurisSettings 白名单严格同步）
+    const val YURIS_BACKEND_WGPU = "wgpu"
+    const val YURIS_BACKEND_SOFT = "soft"
+    val YURIS_BACKENDS: Set<String> = linkedSetOf(YURIS_BACKEND_WGPU, YURIS_BACKEND_SOFT)
+
+    const val YURIS_GPU_BACKEND_AUTO = "auto"
+    val YURIS_GPU_BACKENDS: Set<String> = linkedSetOf(YURIS_GPU_BACKEND_AUTO, "gles", "vulkan")
+
+    const val YURIS_MOVIE_BACKEND_AUTO = "auto"
+    val YURIS_MOVIE_BACKENDS: Set<String> =
+        linkedSetOf(YURIS_MOVIE_BACKEND_AUTO, "media", "ffmpeg", "builtin")
+
+    const val YURIS_SAVE_CODEC_AUTO = "auto"
+    val YURIS_SAVE_CODECS: Set<String> = linkedSetOf(YURIS_SAVE_CODEC_AUTO, "zlib", "snappy")
+
+    const val YURIS_PATCH_AUTO = "auto"
+    val YURIS_PATCHES: Set<String> =
+        linkedSetOf(YURIS_PATCH_AUTO, "original", "gbk", "big5", "cp949", "cp1252", "tunnel", "utf8")
+
+    const val YURIS_FPS_DEFAULT = 60
+    val YURIS_FPS_RANGE: IntRange = 30..120
+    const val YURIS_FONT_MAX_LENGTH = 1024
 
     // Siglus 语言取值常量（auto 不设置 SIGLUS_LANGUAGE，保持引擎默认 JP）
     const val SIGLUS_LANGUAGE_AUTO = "auto"
@@ -1595,6 +1641,49 @@ object EngineSettingsStore {
         var testPlay: Boolean = false,
     )
 
+    /**
+     * YU-RIS 外置宿主配置节。字段与 `EXTRA_SETTINGS` JSON 键不是一一对应：JSON 是扁平 17 键，
+     * 布尔 [Yuris.translate] 与 [Yuris.translateFile] 合并下发为同一个字符串键 `translate`
+     * （空串 = 关闭），映射见 `YurisExternalEngineModule.buildSettingsJson`。
+     */
+    data class Yuris(
+        var fps: Int = YURIS_FPS_DEFAULT,
+        var backend: String = YURIS_BACKEND_WGPU,
+        var gpuBackend: String = YURIS_GPU_BACKEND_AUTO,
+        var movieBackend: String = YURIS_MOVIE_BACKEND_AUTO,
+        var saveCodec: String = YURIS_SAVE_CODEC_AUTO,
+        var patch: String = YURIS_PATCH_AUTO,
+        /** 已导入到应用私有目录的字体文件绝对路径；空 = 内置字体。 */
+        var fontFile: String = "",
+        /** 运行时翻译开关；打开时 [translateFile] 必须非空。 */
+        var translate: Boolean = false,
+        /** 已导入到应用私有目录的翻译文件绝对路径（保留用户选择的文件名；宿主侧固定复制为 translate.json）。 */
+        var translateFile: String = "",
+        var showFps: Boolean = true,
+        var showVersion: Boolean = true,
+        var bilinearScale: Boolean = true,
+        var fontFallback: Boolean = false,
+        var prefetch: Boolean = false,
+        var snapshotDefer: Boolean = false,
+        var debugLog: Boolean = false,
+        var mouseMode: Boolean = false,
+        var audio: Boolean = true,
+    )
+
+    private val YURIS_BOOL_KEYS = listOf(
+        KEY_YURIS_SHOW_FPS, KEY_YURIS_SHOW_VERSION,
+        KEY_YURIS_BILINEAR_SCALE, KEY_YURIS_FONT_FALLBACK,
+        KEY_YURIS_PREFETCH, KEY_YURIS_SNAPSHOT_DEFER, KEY_YURIS_DEBUG_LOG,
+        KEY_YURIS_MOUSE_MODE, KEY_YURIS_AUDIO,
+    )
+
+    private val YURIS_INT_KEYS = listOf(KEY_YURIS_FPS)
+
+    private val YURIS_STRING_KEYS = listOf(
+        KEY_YURIS_BACKEND, KEY_YURIS_GPU_BACKEND, KEY_YURIS_MOVIE_BACKEND,
+        KEY_YURIS_SAVE_CODEC, KEY_YURIS_PATCH, KEY_YURIS_FONT_FILE,
+    )
+
     private val EASYRPG_BOOL_KEYS = listOf(
         KEY_EASYRPG_STRETCH, KEY_EASYRPG_VSYNC, KEY_EASYRPG_SHOW_FPS,
         KEY_EASYRPG_DISABLE_AUDIO, KEY_EASYRPG_NO_RTP, KEY_EASYRPG_TEST_PLAY,
@@ -1645,6 +1734,86 @@ object EngineSettingsStore {
             putBoolean(KEY_EASYRPG_TEST_PLAY, s.testPlay)
         }.apply()
     }
+
+    fun loadYuris(c: Context): Yuris {
+        val p = prefs(c)
+        val d = Yuris()
+        return Yuris(
+            fps = normalizeYurisFps(p.getInt(KEY_YURIS_FPS, d.fps)),
+            backend = normalizeYurisBackend(p.getString(KEY_YURIS_BACKEND, null)),
+            gpuBackend = normalizeYurisGpuBackend(p.getString(KEY_YURIS_GPU_BACKEND, null)),
+            movieBackend = normalizeYurisMovieBackend(p.getString(KEY_YURIS_MOVIE_BACKEND, null)),
+            saveCodec = normalizeYurisSaveCodec(p.getString(KEY_YURIS_SAVE_CODEC, null)),
+            patch = normalizeYurisPatch(p.getString(KEY_YURIS_PATCH, null)),
+            fontFile = normalizeYurisPath(p.getString(KEY_YURIS_FONT_FILE, null)),
+            showFps = p.getBoolean(KEY_YURIS_SHOW_FPS, d.showFps),
+            showVersion = p.getBoolean(KEY_YURIS_SHOW_VERSION, d.showVersion),
+            bilinearScale = p.getBoolean(KEY_YURIS_BILINEAR_SCALE, d.bilinearScale),
+            fontFallback = p.getBoolean(KEY_YURIS_FONT_FALLBACK, d.fontFallback),
+            prefetch = p.getBoolean(KEY_YURIS_PREFETCH, d.prefetch),
+            snapshotDefer = p.getBoolean(KEY_YURIS_SNAPSHOT_DEFER, d.snapshotDefer),
+            debugLog = p.getBoolean(KEY_YURIS_DEBUG_LOG, d.debugLog),
+            mouseMode = p.getBoolean(KEY_YURIS_MOUSE_MODE, d.mouseMode),
+            audio = p.getBoolean(KEY_YURIS_AUDIO, d.audio),
+        )
+    }
+
+    fun saveYuris(c: Context, s: Yuris) {
+        prefs(c).edit().apply {
+            putInt(KEY_YURIS_FPS, normalizeYurisFps(s.fps))
+            putString(KEY_YURIS_BACKEND, normalizeYurisBackend(s.backend))
+            putString(KEY_YURIS_GPU_BACKEND, normalizeYurisGpuBackend(s.gpuBackend))
+            putString(KEY_YURIS_MOVIE_BACKEND, normalizeYurisMovieBackend(s.movieBackend))
+            putString(KEY_YURIS_SAVE_CODEC, normalizeYurisSaveCodec(s.saveCodec))
+            putString(KEY_YURIS_PATCH, normalizeYurisPatch(s.patch))
+            putString(KEY_YURIS_FONT_FILE, normalizeYurisPath(s.fontFile))
+            remove(KEY_YURIS_TRANSLATE)
+            remove(KEY_YURIS_TRANSLATE_FILE)
+            putBoolean(KEY_YURIS_SHOW_FPS, s.showFps)
+            putBoolean(KEY_YURIS_SHOW_VERSION, s.showVersion)
+            putBoolean(KEY_YURIS_BILINEAR_SCALE, s.bilinearScale)
+            putBoolean(KEY_YURIS_FONT_FALLBACK, s.fontFallback)
+            putBoolean(KEY_YURIS_PREFETCH, s.prefetch)
+            putBoolean(KEY_YURIS_SNAPSHOT_DEFER, s.snapshotDefer)
+            putBoolean(KEY_YURIS_DEBUG_LOG, s.debugLog)
+            putBoolean(KEY_YURIS_MOUSE_MODE, s.mouseMode)
+            putBoolean(KEY_YURIS_AUDIO, s.audio)
+        }.apply()
+    }
+
+    /** 仅重置 yuris 节，其余引擎设置不动。 */
+    fun resetYuris(c: Context) {
+        val editor = prefs(c).edit()
+        YURIS_BOOL_KEYS.forEach(editor::remove)
+        YURIS_INT_KEYS.forEach(editor::remove)
+        YURIS_STRING_KEYS.forEach(editor::remove)
+        // 旧版全局翻译键不在上面三组里，单独清，避免重置后残留历史值。
+        editor.remove(KEY_YURIS_TRANSLATE)
+        editor.remove(KEY_YURIS_TRANSLATE_FILE)
+        editor.apply()
+    }
+
+    fun normalizeYurisFps(v: Int?): Int =
+        v?.takeIf { it in YURIS_FPS_RANGE } ?: YURIS_FPS_DEFAULT
+
+    fun normalizeYurisBackend(v: String?): String =
+        normalizeAllowed(v, YURIS_BACKENDS, YURIS_BACKEND_WGPU)
+
+    fun normalizeYurisGpuBackend(v: String?): String =
+        normalizeAllowed(v, YURIS_GPU_BACKENDS, YURIS_GPU_BACKEND_AUTO)
+
+    fun normalizeYurisMovieBackend(v: String?): String =
+        normalizeAllowed(v, YURIS_MOVIE_BACKENDS, YURIS_MOVIE_BACKEND_AUTO)
+
+    fun normalizeYurisSaveCodec(v: String?): String =
+        normalizeAllowed(v, YURIS_SAVE_CODECS, YURIS_SAVE_CODEC_AUTO)
+
+    fun normalizeYurisPatch(v: String?): String =
+        normalizeAllowed(v, YURIS_PATCHES, YURIS_PATCH_AUTO)
+
+    /** 字体 / 翻译文件路径：仅裁剪与限长，是否存在由导入与启动准备阶段检查。 */
+    fun normalizeYurisPath(v: String?): String =
+        v?.trim()?.take(YURIS_FONT_MAX_LENGTH) ?: ""
 
     /** 仅重置 easyRpg 节，其余引擎设置不动。 */
     fun resetEasyRpg(c: Context) {

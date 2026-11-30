@@ -17,6 +17,7 @@ enum class EngineSettingsKind(@param:StringRes val titleRes: Int) {
     IMPACTO(R.string.engine_settings_impacto_title),
     EASYRPG(R.string.engine_settings_easyrpg_title),
     SHIINARIO(R.string.engine_settings_shiinario_title),
+    YURIS(R.string.engine_settings_yuris_title),
     SIGLUS(R.string.engine_settings_siglus_title),
     FRAMEBUFFER(R.string.engine_settings_framebuffer_title),
     FVP(R.string.engine_settings_fvp_title),
@@ -53,7 +54,8 @@ internal fun engineSettingsKindOf(engine: EngineType): EngineSettingsKind? = whe
     EngineType.XSYS35 -> EngineSettingsKind.XSYS35
     EngineType.XSYS4 -> EngineSettingsKind.XSYS4
     EngineType.PSP -> EngineSettingsKind.PPSSPP
-    EngineType.YURIS, EngineType.CATSYSTEM2, EngineType.PC -> EngineSettingsKind.WINLATOR
+    EngineType.YURIS -> EngineSettingsKind.YURIS
+    EngineType.CATSYSTEM2, EngineType.PC -> EngineSettingsKind.WINLATOR
     EngineType.NINTENDO_SWITCH,
     EngineType.RUNTIME_MODULE,
     EngineType.ANDROID_APP,
@@ -94,6 +96,7 @@ internal fun EngineSettingsKind.graphicsFamily(): GraphicsFamily? = when (this) 
     EngineSettingsKind.XSYS35,
     EngineSettingsKind.XSYS4,
     EngineSettingsKind.PPSSPP,
+    EngineSettingsKind.YURIS,
     EngineSettingsKind.WINLATOR,
     -> null
 }
