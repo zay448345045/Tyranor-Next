@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,18 +49,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tyranor.next.R
+import com.tyranor.next.core.game.shortcut.CropDestination
 import com.tyranor.next.core.game.shortcut.CropImageMetrics
 import com.tyranor.next.core.game.shortcut.CropTransform
 import com.tyranor.next.core.game.shortcut.applyCropGesture
 import com.tyranor.next.core.game.shortcut.cropRenderRect
 import com.tyranor.next.core.game.shortcut.deleteShortcutCropBitmap
-import com.tyranor.next.core.game.shortcut.decodeShortcutCropBitmap
+import com.tyranor.next.core.game.shortcut.decodeCropBitmap
 import com.tyranor.next.core.game.shortcut.constrainCropTransform
-import com.tyranor.next.core.game.shortcut.writeShortcutCropBitmap
+import com.tyranor.next.core.game.shortcut.releaseBackgroundImage
+import com.tyranor.next.core.game.shortcut.writeCropBitmap
 import com.tyranor.next.theme.AppThemeColors
 import com.tyranor.next.theme.GlassPanel
 import com.tyranor.next.theme.MilkGlassPanelBackground
@@ -89,7 +91,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.min
 import kotlin.math.ceil
 import kotlin.math.floor
 import com.tyranor.next.ui.common.motion.DelayedProgress
@@ -102,10 +103,35 @@ internal fun GameShortcutCropDialog(
     onPickImage: () -> Unit,
     onConfirm: (Uri) -> Unit,
 ) {
+    ImageCropDialog(imageUri, onDismiss, onPickImage, onConfirm, CropDestination.Shortcut, aspectRatio = 1f)
+}
+
+@Composable
+internal fun BackgroundImageCropDialog(
+    imageUri: Uri,
+    onDismiss: () -> Unit,
+    onPickImage: () -> Unit,
+    onConfirm: (Uri) -> Unit,
+) {
+    val configuration = LocalConfiguration.current
+    val aspectRatio = configuration.screenWidthDp.coerceAtLeast(1).toFloat() /
+        configuration.screenHeightDp.coerceAtLeast(1)
+    ImageCropDialog(imageUri, onDismiss, onPickImage, onConfirm, CropDestination.Background, aspectRatio)
+}
+
+@Composable
+private fun ImageCropDialog(
+    imageUri: Uri,
+    onDismiss: () -> Unit,
+    onPickImage: () -> Unit,
+    onConfirm: (Uri) -> Unit,
+    destination: CropDestination,
+    aspectRatio: Float,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loadState by remember(imageUri) { mutableStateOf<CropImageLoadState>(CropImageLoadState.Loading) }
-    var viewportSize by remember(imageUri) { mutableFloatStateOf(0f) }
+    var viewport by remember(imageUri, aspectRatio) { mutableStateOf(IntSize.Zero) }
     // Save zoom relative to fit and pan in viewport units, never old-window pixels or the bitmap.
     var framing by rememberSaveable(imageUri, stateSaver = CropFramingSaver) { mutableStateOf(CropTransform()) }
     var confirming by remember(imageUri) { mutableStateOf(false) }
@@ -115,28 +141,29 @@ internal fun GameShortcutCropDialog(
     LaunchedEffect(imageUri) {
         loadState = CropImageLoadState.Loading
         loadState = withContext(Dispatchers.IO) {
-            decodeShortcutCropBitmap(context.applicationContext, imageUri)
+            decodeCropBitmap(context.applicationContext, imageUri)
                 ?.let { CropImageLoadState.Ready(it) }
                 ?: CropImageLoadState.Failed
         }
     }
 
     val bitmap = (loadState as? CropImageLoadState.Ready)?.bitmap
-    val metrics = remember(bitmap, viewportSize) {
+    val metrics = remember(bitmap, viewport) {
         CropImageMetrics(
-            viewportSize = viewportSize,
+            viewportWidth = viewport.width.toFloat(),
+            viewportHeight = viewport.height.toFloat(),
             imageWidth = bitmap?.width?.toFloat() ?: 0f,
             imageHeight = bitmap?.height?.toFloat() ?: 0f,
         )
     }
     val transform = constrainCropTransform(
-        CropTransform(framing.scale * metrics.minimumScale, framing.offsetX * viewportSize, framing.offsetY * viewportSize),
+        CropTransform(framing.scale * metrics.minimumScale, framing.offsetX * metrics.viewportWidth, framing.offsetY * metrics.viewportHeight),
         metrics,
     )
-    val updateViewport: (androidx.compose.ui.unit.IntSize) -> Unit = { viewportSize = min(it.width, it.height).toFloat() }
+    val updateViewport: (IntSize) -> Unit = { viewport = it }
     val updateTransform: (CropTransform) -> Unit = {
         if (metrics.isValid) framing = CropTransform(
-            it.scale / metrics.minimumScale, it.offsetX / viewportSize, it.offsetY / viewportSize,
+            it.scale / metrics.minimumScale, it.offsetX / metrics.viewportWidth, it.offsetY / metrics.viewportHeight,
         )
     }
     /** Exports the current bounded crop off the main thread and returns it to the caller. */
@@ -151,7 +178,7 @@ internal fun GameShortcutCropDialog(
             var handedOff = false
             try {
                 val croppedUri = withContext(Dispatchers.IO) {
-                    writeShortcutCropBitmap(context.applicationContext, currentBitmap, current, metrics)
+                    writeCropBitmap(context.applicationContext, currentBitmap, current, metrics, destination)
                         ?.also { createdUri.set(it) }
                 }
                 if (croppedUri == null) {
@@ -165,7 +192,10 @@ internal fun GameShortcutCropDialog(
                 if (!handedOff) {
                     createdUri.get()?.let { stale ->
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deleteShortcutCropBitmap(context.applicationContext, stale)
+                            when (destination) {
+                                CropDestination.Shortcut -> deleteShortcutCropBitmap(context, stale)
+                                CropDestination.Background -> releaseBackgroundImage(context, stale)
+                            }
                         }
                     }
                 }
@@ -173,17 +203,21 @@ internal fun GameShortcutCropDialog(
         }
     }
 
-    if (LocalAppDialogHost.current != null) {
+    val isBackground = destination == CropDestination.Background
+    if (isBackground || LocalAppDialogHost.current != null) {
+        val title = if (isBackground) R.string.settings_background_image_crop_title
+            else R.string.game_desktop_shortcut_crop_title
         AppAlertDialog(
             onDismissRequest = onDismiss,
             dismissEnabledNow = { !confirming },
-            title = { Text(stringResource(R.string.game_desktop_shortcut_crop_title), style = MaterialTheme.typography.titleMedium) },
+            title = { Text(stringResource(title), style = MaterialTheme.typography.titleMedium) },
             text = {
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CropDialogContent(
                         loadState, metrics, transform, cropFailed, cropFailCount, updateViewport, updateTransform,
-                        Modifier.weight(1f, fill = false).align(Alignment.CenterHorizontally).aspectRatio(1f),
-                        inBook = true,
+                        Modifier.weight(1f, fill = false).align(Alignment.CenterHorizontally).aspectRatio(aspectRatio),
+                        aspectRatio = aspectRatio,
+                        inAppDialog = true,
                     )
                 }
             },
@@ -304,7 +338,7 @@ private fun CropDialogCard(
     closing: Boolean,
     cropFailed: Boolean,
     cropFailCount: Int,
-    onViewportSizeChanged: (androidx.compose.ui.unit.IntSize) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
     onTransform: (CropTransform) -> Unit,
     onPickImage: () -> Unit,
     onDismiss: () -> Unit,
@@ -358,7 +392,7 @@ private fun CropDialogCard(
                     // only the space left over; never crop its hit area or hide Confirm.
                     imageModifier = if (tablet) Modifier.weight(1f, fill = false)
                         .align(Alignment.CenterHorizontally).aspectRatio(1f) else Modifier,
-                    inBook = false,
+                    inAppDialog = false,
                 )
                 CropDialogActions(
                     confirming = confirming,
@@ -382,16 +416,17 @@ private fun CropDialogContent(
     transform: CropTransform,
     cropFailed: Boolean,
     cropFailCount: Int,
-    onViewportSizeChanged: (androidx.compose.ui.unit.IntSize) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
     onTransform: (CropTransform) -> Unit,
     imageModifier: Modifier,
-    inBook: Boolean,
+    inAppDialog: Boolean,
+    aspectRatio: Float = 1f,
 ) {
     Text(
         text = stringResource(R.string.game_desktop_shortcut_crop_hint),
         style = MaterialTheme.typography.bodyMedium,
         color = SecondaryTextColor,
-        modifier = if (inBook) Modifier else Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Input),
+        modifier = if (inAppDialog) Modifier else Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Input),
     )
     CropDialogImage(
         loadState = loadState,
@@ -399,8 +434,9 @@ private fun CropDialogContent(
         transform = transform,
         onViewportSizeChanged = onViewportSizeChanged,
         onTransform = onTransform,
-        modifier = if (inBook) imageModifier else imageModifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Content),
-        inBook = inBook,
+        modifier = if (inAppDialog) imageModifier else imageModifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Content),
+        inAppDialog = inAppDialog,
+        aspectRatio = aspectRatio,
     )
     ExpandVisibility(cropFailed, modifier = Modifier.shakeOnTrigger(cropFailCount)) {
         Text(
@@ -417,23 +453,24 @@ private fun CropDialogImage(
     loadState: CropImageLoadState,
     metrics: CropImageMetrics,
     transform: CropTransform,
-    onViewportSizeChanged: (androidx.compose.ui.unit.IntSize) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
     onTransform: (CropTransform) -> Unit,
     modifier: Modifier = Modifier,
-    inBook: Boolean,
+    inAppDialog: Boolean,
+    aspectRatio: Float,
 ) {
     // 加载中 / 失败 / 可编辑 之间模糊替换（按状态类别切换，换图重新加载时才触发）
     BlurCrossfade(loadState, modifier = modifier, contentKey = { it::class }) { state ->
     when (state) {
         CropImageLoadState.Loading -> Box(
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+            modifier = Modifier.fillMaxWidth().aspectRatio(aspectRatio),
             contentAlignment = Alignment.Center,
         ) {
             DelayedProgress { CircularProgressIndicator() }
         }
 
         CropImageLoadState.Failed -> Box(
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+            modifier = Modifier.fillMaxWidth().aspectRatio(aspectRatio),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -449,7 +486,8 @@ private fun CropDialogImage(
             transform = transform,
             onViewportSizeChanged = onViewportSizeChanged,
             onTransform = onTransform,
-            inBook = inBook,
+            inAppDialog = inAppDialog,
+            aspectRatio = aspectRatio,
         )
     }
     }
@@ -516,9 +554,10 @@ private fun CropPreview(
     bitmap: Bitmap,
     metrics: CropImageMetrics,
     transform: CropTransform,
-    onViewportSizeChanged: (androidx.compose.ui.unit.IntSize) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
     onTransform: (CropTransform) -> Unit,
-    inBook: Boolean,
+    inAppDialog: Boolean,
+    aspectRatio: Float,
 ) {
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
     val currentTransform by rememberUpdatedState(transform)
@@ -528,12 +567,12 @@ private fun CropPreview(
         modifier = Modifier
             .testTag("shortcutCropPreview")
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .aspectRatio(aspectRatio)
             .clip(AppComponentShape)
             .background(Color.Black)
             .onSizeChanged(onViewportSizeChanged)
             .then(guides.observe(Modifier))
-            .then(if (inBook) Modifier.reserveCropPreviewDrag() else Modifier)
+            .then(if (inAppDialog) Modifier.reserveCropPreviewDrag() else Modifier)
             .pointerInput(bitmap, metrics) {
                 // MOVE events can arrive in a batch before the next composition. Accumulate
                 // each delta here; the last rendered transform may be several events behind.
@@ -552,8 +591,7 @@ private fun CropPreview(
                 }
             },
     ) {
-        val side = min(size.width, size.height)
-        if (side <= 0f || renderRect == null) return@Canvas
+        if (size.width <= 0f || size.height <= 0f || renderRect == null) return@Canvas
         val destinationWidth = ceil(renderRect.width).toInt().coerceAtLeast(size.width.toInt())
         val destinationHeight = ceil(renderRect.height).toInt().coerceAtLeast(size.height.toInt())
         drawImage(

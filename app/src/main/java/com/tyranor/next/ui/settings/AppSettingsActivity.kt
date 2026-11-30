@@ -77,6 +77,7 @@ import com.tyranor.next.ui.common.motion.pressSquishGroup
 import com.tyranor.next.ui.common.motion.shakeOnTrigger
 import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.notice.AppNotice
+import com.tyranor.next.core.game.shortcut.releaseBackgroundImage
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.core.settings.DefaultThemeParticleStyle
 import com.tyranor.next.core.settings.HomeWebUrls
@@ -89,7 +90,11 @@ import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.theme.AppComponentCornerRadius
 import com.tyranor.next.ui.common.AppAlertDialog
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
+import com.tyranor.next.ui.game.BackgroundImageCropDialog
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -144,17 +149,56 @@ internal fun AppSettingsScreen() {
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
     // 「重置悬浮按钮位置」点击次数：驱动该行的落点回弹（第一次组合不弹）
     var floatingNavResetTick by remember { mutableIntStateOf(0) }
-    // 换图后立刻解码（不等下次进入页面）：写入 BackgroundImageCache 的同一个 State，
-    // 所有正在显示背景的页面会即时重组换图
-    LaunchedEffect(backgroundImageUri) {
-        // 空 uri 也要走一次：ensureLoaded 会清空缓存，释放旧位图（清除背景图后不再滞留内存）
-        try {
-            BackgroundImageCache.ensureLoaded(ctx.applicationContext, backgroundImageUri)
-        } catch (cancellation: CancellationException) {
-            // 取消不是解码失败，必须原样向上传播（runCatching 会把它一并吞掉）
-            throw cancellation
-        } catch (_: Exception) {
-            // 解码失败按未就绪处理：下次 uri 变化或重新进入页面会再次尝试
+    var cropSource by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var applyingBackground by remember { mutableStateOf(false) }
+    val backgroundSwitch = rememberThemeSwitch()
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) cropSource = uri
+    }
+    fun applyBackground(crop: Uri?) {
+        applyingBackground = true
+        settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val appContext = ctx.applicationContext
+            var committed = false
+            fun showSaveFailure() {
+                AppNotice.makeText(
+                    ctx,
+                    R.string.settings_background_image_save_failed,
+                    Toast.LENGTH_SHORT,
+                    AppNotice.Kind.Failure,
+                ).show()
+            }
+            try {
+                val prepared = crop?.let { BackgroundImageCache.prepareCrop(appContext, it) }
+                if (crop != null && prepared == null) {
+                    showSaveFailure()
+                    return@launch
+                }
+                val previous = AppSettingsStore.backgroundImageUriState.value
+                val uri = crop?.toString().orEmpty()
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    backgroundSwitch {
+                        if (continuation.isActive) {
+                            committed = AppSettingsStore.setBackgroundImageUri(appContext, uri)
+                            if (committed) BackgroundImageCache.publish(uri, prepared)
+                            continuation.resume(Unit)
+                        }
+                    }
+                }
+                if (!committed) showSaveFailure()
+                if (committed && previous.isNotBlank()) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        releaseBackgroundImage(appContext, Uri.parse(previous))
+                    }
+                }
+            } finally {
+                applyingBackground = false
+                if (!committed && crop != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        releaseBackgroundImage(appContext, crop)
+                    }
+                }
+            }
         }
     }
     // 本页可能先于主界面被组合（进程重建后直接恢复到设置页）：主动加载一次持久化值，
@@ -361,61 +405,6 @@ internal fun AppSettingsScreen() {
                     MiuixCard(modifier = Modifier.pressSquishGroup().staggeredEntrance(3).fillMaxWidth().glassBorder(), cornerRadius = AppComponentCornerRadius) {
                         Column(Modifier.padding(vertical = 4.dp)) {
                             // 自定义背景图：铺在页面背景之上、主题色粒子之下
-                            val backgroundPicker = rememberLauncherForActivityResult(
-                                ActivityResultContracts.OpenDocument(),
-                            ) { uri: Uri? ->
-                                if (uri != null) {
-                                    val uriText = uri.toString()
-                                    val previous = AppSettingsStore.getBackgroundImageUri(ctx)
-                                    // 重选同一张图：授权本来就在，无需重新 take / release
-                                    if (previous != uriText) {
-                                        // 先确认新授权拿到了再动旧状态：take 失败时若已释放旧授权
-                                        // 并保存新 uri，重启后新图读不到、旧图权限也没了
-                                        val taken = runCatching {
-                                            ctx.contentResolver.takePersistableUriPermission(
-                                                uri,
-                                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                            )
-                                        }.isSuccess
-                                        if (!taken) {
-                                            AppNotice.makeText(
-                                                ctx,
-                                                R.string.settings_background_image_take_failed,
-                                                Toast.LENGTH_SHORT,
-                                                AppNotice.Kind.Failure,
-                                            ).show()
-                                            return@rememberLauncherForActivityResult
-                                        }
-                                        val saved = AppSettingsStore.setBackgroundImageUri(ctx, uriText)
-                                        if (!saved) {
-                                            // 新 URI 未落盘：释放刚拿到的授权，旧图与旧授权保持不变
-                                            runCatching {
-                                                ctx.contentResolver.releasePersistableUriPermission(
-                                                    uri,
-                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                )
-                                            }
-                                            AppNotice.makeText(
-                                                ctx,
-                                                R.string.settings_background_image_save_failed,
-                                                Toast.LENGTH_SHORT,
-                                                AppNotice.Kind.Failure,
-                                            ).show()
-                                            return@rememberLauncherForActivityResult
-                                        }
-                                        // 新图已确认落盘后再释放旧图的持久授权：系统对每个应用有
-                                        // 配额上限（约 128 个），反复换图不释放会耗尽配额
-                                        if (previous.isNotBlank()) {
-                                            runCatching {
-                                                ctx.contentResolver.releasePersistableUriPermission(
-                                                    Uri.parse(previous),
-                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             ArrowPreference(
                                 title = stringResource(R.string.settings_background_image),
                                 summary = if (backgroundImageUri.isBlank()) {
@@ -423,6 +412,7 @@ internal fun AppSettingsScreen() {
                                 } else {
                                     stringResource(R.string.settings_background_image_selected)
                                 },
+                                enabled = !applyingBackground,
                                 onClick = { backgroundPicker.launch(arrayOf("image/*")) },
                             )
                             ExpandVisibility(visible = backgroundImageUri.isNotBlank()) {
@@ -480,28 +470,8 @@ internal fun AppSettingsScreen() {
                                     )
                                     ArrowPreference(
                                         title = stringResource(R.string.settings_background_image_clear),
-                                        onClick = {
-                                            val previous = AppSettingsStore.getBackgroundImageUri(ctx)
-                                            val cleared = AppSettingsStore.setBackgroundImageUri(ctx, "")
-                                            if (!cleared) {
-                                                // 落盘失败：保留旧 URI 与旧授权，避免「界面已清除、重启又回来」
-                                                AppNotice.makeText(
-                                                    ctx,
-                                                    R.string.settings_background_image_save_failed,
-                                                    Toast.LENGTH_SHORT,
-                                                    AppNotice.Kind.Failure,
-                                                ).show()
-                                            } else if (previous.isNotBlank()) {
-                                                // 清除已落盘后再释放该 uri 的持久授权，
-                                                // 否则每清除一次就泄漏一个授权配额槽位
-                                                runCatching {
-                                                    ctx.contentResolver.releasePersistableUriPermission(
-                                                        Uri.parse(previous),
-                                                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                    )
-                                                }
-                                            }
-                                        },
+                                        enabled = !applyingBackground,
+                                        onClick = { applyBackground(null) },
                                     )
                                 }
                             }
@@ -708,6 +678,18 @@ internal fun AppSettingsScreen() {
             }
         }
       }
+    }
+
+    cropSource?.let { uri ->
+        BackgroundImageCropDialog(
+            imageUri = uri,
+            onDismiss = { cropSource = null },
+            onPickImage = { backgroundPicker.launch(arrayOf("image/*")) },
+            onConfirm = { crop ->
+                cropSource = null
+                applyBackground(crop)
+            },
+        )
     }
 
     if (dialog == SettingsDialog.ColorPicker) {

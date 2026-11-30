@@ -1825,7 +1825,7 @@
     <string name="settings_background_image_blur">背景画像のぼかし</string>
     <string name="settings_background_image_blur_value">%1$d%%</string>
     <string name="settings_background_image_clear">背景画像を削除</string>
-    <string name="settings_background_image_take_failed">画像へのアクセス権を保持できませんでした。選び直してください</string>
+    <string name="settings_background_image_crop_title">背景画像を切り抜く</string>
     <string name="settings_background_image_save_failed">背景画像の設定を保存できませんでした。もう一度お試しください</string>
     <string name="engine_settings_systemnnn_layout_ext_status">EXT 拡張セーブ：%1$s</string>
     <string name="engine_settings_systemnnn_layout_ext_on">有効</string>

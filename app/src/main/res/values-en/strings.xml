@@ -1825,7 +1825,7 @@
     <string name="settings_background_image_blur">Background blur</string>
     <string name="settings_background_image_blur_value">%1$d%%</string>
     <string name="settings_background_image_clear">Clear background image</string>
-    <string name="settings_background_image_take_failed">Cannot keep access to this image, please pick again</string>
+    <string name="settings_background_image_crop_title">Crop background image</string>
     <string name="settings_background_image_save_failed">Couldn\'t save the background image setting, try again</string>
     <string name="engine_settings_systemnnn_layout_ext_status">EXT save blocks: %1$s</string>
     <string name="engine_settings_systemnnn_layout_ext_on">Enabled</string>
