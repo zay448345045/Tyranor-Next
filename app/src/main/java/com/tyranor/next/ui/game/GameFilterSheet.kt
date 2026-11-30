@@ -44,8 +44,10 @@ import com.tyranor.next.ui.common.OverlayDropdownPreference
 import com.tyranor.next.ui.common.Slider
 import com.tyranor.next.ui.common.SliderValueHeader
 import com.tyranor.next.ui.common.SlidingTabRow
+import com.tyranor.next.ui.common.motion.ExpandVisibility
 import com.tyranor.next.ui.common.motion.pressSquishGroup
 import kotlin.math.roundToInt
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.SliderDefaults
@@ -206,39 +208,41 @@ internal fun GameFilterSheet(
                                         onExpandedChange = { dropdownExpanded = it },
                                         onSelectedIndexChange = { cardStyles.getOrNull(it)?.first?.let(onCardStyleChange) },
                                     )
-                                }
-                                if (cardStyle == AppSettingsStore.GAME_CARD_STYLE_GRID ||
-                                    cardStyle == AppSettingsStore.GAME_CARD_STYLE_WATERFALL
-                                ) {
-                                    MiuixCard(
-                                        modifier = Modifier.fillMaxWidth().glassBorder(),
-                                        cornerRadius = AppComponentCornerRadius,
-                                        colors = CardDefaults.defaultColors(color = cardColor),
-                                    ) {
-                                        val title = stringResource(R.string.game_filter_card_columns)
-                                        val value = stringResource(R.string.game_filter_card_columns_value, cardColumns)
-                                        SliderValueHeader(
-                                            title = title,
-                                            value = value,
-                                            modifier = Modifier.fillMaxWidth()
-                                                .padding(horizontal = FilterSheetInset)
-                                                .padding(top = 10.dp)
-                                                .clearAndSetSemantics {},
-                                        )
-                                        Slider(
-                                            value = cardColumns.toFloat(),
-                                            onValueChange = { onColumnsChange(it.roundToInt()) },
-                                            valueRange = columnRange.first.toFloat()..columnRange.last.toFloat(),
-                                            steps = columnRange.count() - 2,
-                                            showKeyPoints = true,
-                                            hapticEffect = SliderDefaults.SliderHapticEffect.Step,
-                                            modifier = Modifier.fillMaxWidth()
-                                                .padding(horizontal = FilterSheetInset, vertical = 4.dp)
-                                                .semantics {
-                                                    contentDescription = title
-                                                    stateDescription = value
-                                                },
-                                        )
+                                    val showCardColumns = cardStyle == AppSettingsStore.GAME_CARD_STYLE_GRID ||
+                                        cardStyle == AppSettingsStore.GAME_CARD_STYLE_WATERFALL
+                                    ExpandVisibility(visible = showCardColumns) {
+                                        Column {
+                                            val title = stringResource(R.string.game_filter_card_columns)
+                                            val value = stringResource(R.string.game_filter_card_columns_value, cardColumns)
+                                            SliderValueHeader(
+                                                title = title,
+                                                value = value,
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .padding(horizontal = FilterSheetInset)
+                                                    .padding(top = 10.dp)
+                                                    .clearAndSetSemantics {},
+                                            )
+                                            Slider(
+                                                value = cardColumns.toFloat(),
+                                                enabled = showCardColumns,
+                                                onValueChange = { onColumnsChange(it.roundToInt()) },
+                                                valueRange = columnRange.first.toFloat()..columnRange.last.toFloat(),
+                                                steps = columnRange.count() - 2,
+                                                showKeyPoints = true,
+                                                hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .padding(
+                                                        start = FilterSheetInset,
+                                                        top = 4.dp,
+                                                        end = FilterSheetInset,
+                                                        bottom = BasicComponentDefaults.InsideMargin.calculateBottomPadding(),
+                                                    )
+                                                    .semantics {
+                                                        contentDescription = title
+                                                        stateDescription = value
+                                                    },
+                                            )
+                                        }
                                     }
                                 }
                             }
