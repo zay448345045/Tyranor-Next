@@ -36,8 +36,8 @@ iOS版本计划中...  鸿蒙设备可使用卓易通安装
 
 ## 感谢各位贡献者们！一起成为光吧！
 
-<a href="https://github.com/Weiss-UltimateSavior/Tyranor-Next/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Weiss-UltimateSavior/Tyranor-Next" />
+<a href="https://github.com/SIRENA-Core/Tyranor-Next/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=SIRENA-Core/Tyranor-Next" />
 </a>
 
 ## 支持范围
