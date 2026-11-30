@@ -51,10 +51,10 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 
 /**
- * 游戏页「筛选与排序」抽屉。
+ * 游戏页「筛选、排序与布局」抽屉。
  *
  * 外壳复用 [AppBottomSheet]；引擎类型复用 [SlidingTabRow] 横向选择，
- * 排序和游玩状态使用 Miuix 的窗口下拉选择项（抽屉是独立窗口）。
+ * 排序、游玩状态和布局使用 Miuix 的窗口下拉选择项（抽屉是独立窗口）。
  *
  * 「重置」恢复字母序、全部引擎和全部状态。短窗中跟随内容滚动，其余时候固定在底部。
  *
@@ -82,10 +82,18 @@ internal fun GameFilterSheet(
     onSortChange: (String) -> Unit,
     onEngineChange: (String) -> Unit,
     onPlayedChange: (String) -> Unit,
+    onCardStyleChange: (String) -> Unit,
     onColumnsChange: (Int) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val cardStyles = listOf(
+        AppSettingsStore.GAME_CARD_STYLE_WATERFALL to stringResource(R.string.settings_game_card_style_waterfall),
+        AppSettingsStore.GAME_CARD_STYLE_GRID to stringResource(R.string.settings_game_card_style_grid),
+        AppSettingsStore.GAME_CARD_STYLE_COVER_FLOW to stringResource(R.string.settings_game_card_style_cover_flow),
+        AppSettingsStore.GAME_CARD_STYLE_SHELF to stringResource(R.string.settings_game_card_style_shelf),
+    )
+    val cardStyleIndex = cardStyles.indexOfFirst { it.first == cardStyle }.coerceAtLeast(0)
     val allLabel = stringResource(R.string.game_filter_all)
     val sortModes = listOf(
         AppSettingsStore.GAME_SORT_ALPHA to stringResource(R.string.settings_sort_alpha),
@@ -184,6 +192,19 @@ internal fun GameFilterSheet(
                                         selectedIndex = playedIndex,
                                         onExpandedChange = { dropdownExpanded = it },
                                         onSelectedIndexChange = { playedOptions.getOrNull(it)?.first?.let(onPlayedChange) },
+                                    )
+                                }
+                                MiuixCard(
+                                    modifier = Modifier.pressSquishGroup().fillMaxWidth().glassBorder(),
+                                    cornerRadius = AppComponentCornerRadius,
+                                    colors = CardDefaults.defaultColors(color = cardColor),
+                                ) {
+                                    OverlayDropdownPreference(
+                                        title = stringResource(R.string.game_filter_layout),
+                                        items = cardStyles.map { it.second },
+                                        selectedIndex = cardStyleIndex,
+                                        onExpandedChange = { dropdownExpanded = it },
+                                        onSelectedIndexChange = { cardStyles.getOrNull(it)?.first?.let(onCardStyleChange) },
                                     )
                                 }
                                 if (cardStyle == AppSettingsStore.GAME_CARD_STYLE_GRID ||

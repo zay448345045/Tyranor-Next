@@ -775,6 +775,7 @@ private fun GameLibraryContent(
             onSortChange = { AppSettingsStore.setGameSort(context, it) },
             onEngineChange = { AppSettingsStore.setGameFilterEngine(context, it) },
             onPlayedChange = { AppSettingsStore.setGameFilterPlayed(context, it) },
+            onCardStyleChange = { AppSettingsStore.setGameCardStyle(context, it) },
             onColumnsChange = { AppSettingsStore.setGameCardColumns(context, wideScreen, it) },
             onReset = { AppSettingsStore.resetGameConditions(context) },
             onDismiss = { showFilterSheet = false },

@@ -94,6 +94,7 @@ class AppBottomSheetDeviceTest {
                     cardColumns = columns,
                     columnRange = GameCardColumnSettings.range(wideScreen),
                     onSortChange = {}, onEngineChange = {}, onPlayedChange = {},
+                    onCardStyleChange = { cardStyle = it },
                     onColumnsChange = { columns = it },
                     onReset = {}, onDismiss = {},
                 )
@@ -142,6 +143,7 @@ class AppBottomSheetDeviceTest {
                             cardColumns = 3,
                             columnRange = 2..6,
                             onSortChange = {}, onEngineChange = {}, onPlayedChange = {}, onReset = {},
+                            onCardStyleChange = {},
                             onColumnsChange = {},
                             onDismiss = { dismissals++; visible = false },
                         )

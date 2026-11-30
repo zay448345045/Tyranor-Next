@@ -128,7 +128,6 @@ internal fun AppSettingsScreen() {
     val engineCardIcon by AppSettingsStore.engineCardIconState.collectSettingAsState()
     val sideRailEnabled by AppSettingsStore.sideRailState.collectSettingAsState()
     val hideCardTitleTag by AppSettingsStore.gameCardTitleTagState.collectSettingAsState()
-    val gameCardStyle by AppSettingsStore.gameCardStyleState.collectSettingAsState()
     val gameCardBadge by AppSettingsStore.gameCardBadgeState.collectSettingAsState()
     val backgroundImageUri by AppSettingsStore.backgroundImageUriState.collectSettingAsState()
     val backgroundImageAlpha by AppSettingsStore.backgroundImageAlphaState.collectSettingAsState()
@@ -685,25 +684,6 @@ internal fun AppSettingsScreen() {
                 stagedItem(9, staged) {
                     MiuixCard(modifier = Modifier.pressSquishGroup().staggeredEntrance(9).fillMaxWidth().glassBorder(), cornerRadius = AppComponentCornerRadius) {
                         Column(Modifier.padding(vertical = 4.dp)) {
-                            // 游戏页卡片风格：瀑布（默认）/ 网格 / 列表（封面流）/ 书架
-                            val cardStyleModes = listOf(
-                                AppSettingsStore.GAME_CARD_STYLE_WATERFALL to stringResource(R.string.settings_game_card_style_waterfall),
-                                AppSettingsStore.GAME_CARD_STYLE_GRID to stringResource(R.string.settings_game_card_style_grid),
-                                AppSettingsStore.GAME_CARD_STYLE_COVER_FLOW to stringResource(R.string.settings_game_card_style_cover_flow),
-                                AppSettingsStore.GAME_CARD_STYLE_SHELF to stringResource(R.string.settings_game_card_style_shelf),
-                            )
-                            val cardStyleIndex = cardStyleModes.indexOfFirst { it.first == gameCardStyle }
-                                .coerceAtLeast(0)
-                            OverlayDropdownPreference(
-                                title = stringResource(R.string.settings_game_card_style),
-                                items = cardStyleModes.map { it.second },
-                                selectedIndex = cardStyleIndex,
-                                onSelectedIndexChange = { index ->
-                                    cardStyleModes.getOrNull(index)?.first?.let { style ->
-                                        AppSettingsStore.setGameCardStyle(ctx, style)
-                                    }
-                                },
-                            )
                             GameCardCornerPreference()
                             // 游戏页卡片名称隐藏【】/[] 标签（切换即时生效并持久化）
                             SwitchPreference(
