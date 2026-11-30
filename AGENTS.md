@@ -2,6 +2,8 @@
 
 本文档是 AI Agent 在本项目内开发时必须遵循的统一规范。新增或修改代码前请先阅读，与既有实现保持一致。
 
+除仅依据现有规范进行审核外，开展 AI 辅助工作前必须按[文档工作流 Skills](#文档工作流-skillsdocsskills)加载三个仓库版 Skill。
+
 > 领域术语：项目核心概念（引擎/游戏库/设置/封面/存档/界面规范等）的权威定义见 `CONTEXT.md`（仓库根目录）。开发与代码评审时若涉及上述领域词汇，以 `CONTEXT.md` 中的术语与 `_Avoid_` 意见为准，避免引入异名同义的新词。
 
 ## 仓库导航与工作范围
@@ -98,13 +100,17 @@ Windows PowerShell 使用 `./gradlew.bat`；Linux/macOS 使用 `./gradlew`。Pyt
 
 ## 文档工作流 Skills（docs/skills）
 
-项目内置三类文档工作流 skill（与全局用户级 skill 同名，以本仓库版本为准），用于打磨设计与沉淀领域知识：
+开展分析、实现、文档等工作前，AI 会话（含独立子代理会话）必须加载下表的三个 Skill。以当前会话已获得三份仓库版 `SKILL.md` 的完整指令为准。当前会话可直接加载，也可使用随会话生效的全局预加载。全局预加载须使用本仓库当前版本。凡未加载或无法确认版本的，必须先在当前会话逐份完整读取下表文件。
 
-| Skill | 位置 | 用途 |
+仅依据现有规范进行审核时，主会话和独立子代理均可跳过这三个 Skill 的加载和使用，直接按[改动范围](#按改动范围阅读规范)阅读适用规则。审核任务若扩展为设计、实施修改或编写文档，须在开始相应工作前完成加载。
+
+加载完成后，按任务实际满足的条件执行相应工作流。
+
+| Skill | 仓库版本 | 用途 |
 | --- | --- | --- |
-| grilling | `docs/skills/grilling/SKILL.md` | 对计划/决策/想法进行逐轮质询，以「设计树 + 轮次」方式收敛到共享理解 |
-| grill-with-docs | `docs/skills/grill-with-docs/SKILL.md` | grilling 之上叠加文档产出：质询过程中同步落 ADR 与术语表 |
-| domain-modeling | `docs/skills/domain-modeling/SKILL.md` | 构建/打磨项目领域模型：维护 `CONTEXT.md` 术语表、撰写 ADR（格式见 `docs/skills/domain-modeling/CONTEXT-FORMAT.md` 与 `ADR-FORMAT.md`） |
+| grilling | [SKILL.md](docs/skills/grilling/SKILL.md) | 对计划/决策/想法进行逐轮质询，以「设计树 + 轮次」方式收敛到共享理解 |
+| grill-with-docs | [SKILL.md](docs/skills/grill-with-docs/SKILL.md) | grilling 之上叠加文档产出：质询过程中同步落 ADR 与术语表 |
+| domain-modeling | [SKILL.md](docs/skills/domain-modeling/SKILL.md) | 构建/打磨项目领域模型：维护 `CONTEXT.md` 术语表、撰写 ADR（格式见 `docs/skills/domain-modeling/CONTEXT-FORMAT.md` 与 `ADR-FORMAT.md`） |
 
 约束：
 
