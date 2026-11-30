@@ -166,10 +166,8 @@ object AppSettingsStore {
 
     // ---- 自定义背景图片（应用设置 → 外观）----
 
-    /** 自定义背景图 URI（SAF 持久授权）；空 = 未设置。 */
     const val KEY_BACKGROUND_IMAGE_URI = "background_image_uri"
-
-    /** 自定义背景图默认 URI：空。 */
+    private const val KEY_BACKGROUND_IMAGE_LANDSCAPE_URI = "background_image_landscape_uri"
     const val DEFAULT_BACKGROUND_IMAGE_URI = ""
 
     /** 背景图透明度（0..100，100 = 完全不透明）；默认 100。 */
@@ -394,8 +392,7 @@ object AppSettingsStore {
     val engineCardIconState: MutableStateFlow<Boolean> = MutableStateFlow(DEFAULT_ENGINE_CARD_ICON)
 
     /** 自定义背景图 URI 内存态（空 = 不启用）；切换后所有页面背景即时重组。 */
-    val backgroundImageUriState: MutableStateFlow<String> =
-        MutableStateFlow(DEFAULT_BACKGROUND_IMAGE_URI)
+    internal val backgroundImageState = MutableStateFlow(BackgroundImageSelection())
 
     /** 背景图透明度内存态（0..100）。 */
     val backgroundImageAlphaState: MutableStateFlow<Int> =
@@ -544,25 +541,33 @@ object AppSettingsStore {
 
     /** 首次组合时从持久化加载自定义背景图设置到内存态（幂等）。 */
     fun initBackgroundImage(c: Context) {
-        backgroundImageUriState.value = getBackgroundImageUri(c)
+        backgroundImageState.value = getBackgroundImages(c)
         backgroundImageAlphaState.value = getBackgroundImageAlpha(c)
         backgroundImageBlurState.value = getBackgroundImageBlur(c)
     }
 
-    /** 自定义背景图 URI（空 = 未设置，使用外观风格自带背景）。 */
-    fun getBackgroundImageUri(c: Context): String =
-        prefs(c).getString(KEY_BACKGROUND_IMAGE_URI, DEFAULT_BACKGROUND_IMAGE_URI).orEmpty()
+    private fun getBackgroundImages(c: Context): BackgroundImageSelection = prefs(c).let {
+        val primary = it.getString(KEY_BACKGROUND_IMAGE_URI, DEFAULT_BACKGROUND_IMAGE_URI).orEmpty()
+        // 旧版清除背景只更新主键，因此空主键优先于遗留横屏值。
+        BackgroundImageSelection(
+            primaryUri = primary,
+            landscapeUri = if (primary.isBlank()) "" else it.getString(KEY_BACKGROUND_IMAGE_LANDSCAPE_URI, "").orEmpty(),
+        )
+    }
 
-    /**
-     * 保存自定义背景图 URI。使用同步 `commit()` 并返回是否落盘成功：调用方（设置页）
-     * 必须在新 URI 真正写入磁盘后再释放旧图的持久授权，否则进程在异步落盘前被杀会留下
-     * 「磁盘旧 URI + 旧授权已释放」，背景永久失效且没有提示。
-     */
-    fun setBackgroundImageUri(c: Context, uri: String): Boolean {
-        val committed = runCatching {
-            prefs(c).edit().putString(KEY_BACKGROUND_IMAGE_URI, uri).commit()
-        }.getOrDefault(false)
-        if (committed) backgroundImageUriState.value = uri
+    /** 在 IO 线程将两个方向一并落盘；成功后由调用方提交显示状态。 */
+    internal fun persistBackgroundImages(c: Context, images: BackgroundImageSelection): Boolean {
+        val preferences = prefs(c)
+        fun edit(selection: BackgroundImageSelection) = preferences.edit()
+            .putString(KEY_BACKGROUND_IMAGE_URI, selection.primaryUri)
+            .putString(KEY_BACKGROUND_IMAGE_LANDSCAPE_URI, selection.landscapeUri)
+
+        val previous = backgroundImageState.value
+        val committed = runCatching { edit(images).commit() }.getOrDefault(false)
+        if (!committed) {
+            // SharedPreferences 的 commit 即使写盘失败也可能已更新内存副本。
+            edit(previous).apply()
+        }
         return committed
     }
 

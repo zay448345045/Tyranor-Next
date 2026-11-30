@@ -5,16 +5,23 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -26,7 +33,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.MotionDeviceAcceptance
@@ -115,6 +126,36 @@ class NoticeMotionDeviceTest {
         dialog.performTouchInput { click(Offset(2f, 2f)) }
         dialog.assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, scrimDismissals) }
+    }
+
+    @Test fun longNoticeFitsNarrowHostWithLargeFont() {
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                MaterialTheme {
+                    Box(Modifier.width(300.dp).fillMaxHeight().testTag(PAGE)) {
+                        NoticeHost(Modifier.matchParentSize())
+                    }
+                }
+            }
+        }
+        val message = "A long error message with a path: " + "subfolder/".repeat(40) + "sample.png"
+        show(message)
+
+        val host = compose.onNodeWithTag(PAGE).fetchSemanticsNode().boundsInRoot
+        val capsule = compose.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(capsule.left > host.left)
+        assertTrue(capsule.right < host.right)
+
+        val layouts = mutableListOf<TextLayoutResult>()
+        text(message).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(1.5f, layout.layoutInput.density.fontScale)
+        assertEquals(2, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(1))
     }
 
     private fun mount() {

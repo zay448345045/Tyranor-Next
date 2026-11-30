@@ -3,6 +3,7 @@ package com.tyranor.next.theme
 import android.content.ComponentCallbacks2
 import android.content.ContentResolver
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -36,6 +38,7 @@ import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.ui.common.collectSettingAsState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -78,16 +81,12 @@ private const val OldBitmapRecycleDelayMillis = 500L
 internal object BackgroundImageCache {
     private const val TAG = "BackgroundImageCache"
 
-    /**
-     * 当前已就绪的位图。**必须是同一个 State 实例**：每次赋值都新建 `mutableStateOf` 的话，
-     * 已经订阅旧实例的界面永远读不到新值（表现就是"刚开始没图、之后也不出现"）。
-     */
-    private val mutableImage = mutableStateOf<ImageBitmap?>(null)
-    val image: androidx.compose.runtime.State<ImageBitmap?> = mutableImage
+    private val images = mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+    private val unavailableUris = mutableStateOf<Set<String>>(emptySet())
 
-    /** 解码失败 / 永久不可用的 uri（锁门据此不再等待背景就绪）。 */
-    private val mutableUnavailableUri = mutableStateOf<String?>(null)
-    val unavailableUri: androidx.compose.runtime.State<String?> = mutableUnavailableUri
+    fun image(uri: String): ImageBitmap? = images.value[uri]
+
+    fun isUnavailable(uri: String): Boolean = uri in unavailableUris.value
 
     /**
      * CRITICAL / COMPLETE 释放后的**立即**重载信号：这两档按既有取舍即使处于后台也马上重解码。
@@ -97,14 +96,12 @@ internal object BackgroundImageCache {
     private val mutableReloadSignal = mutableIntStateOf(0)
     val reloadSignal: androidx.compose.runtime.State<Int> = mutableReloadSignal
 
-    /** 当前位图对应的 uri（用于换图时判断是否需要重新解码）。 */
-    private var currentUri: String = ""
-
-    /** 正在解码中的 uri：避免同图重复解码。 */
-    private var loadingUri: String = ""
-
-    /** 串行化：并发调用（启动预热 + 设置页 effect）会同时读写 currentUri/loadingUri。 */
+    /** 串行化启动预热、页面恢复和内存紧张后的重载，避免重复解码。 */
     private val loadMutex = Mutex()
+    private val selectionMutex = Mutex()
+
+    suspend fun <T> withSelectionUpdate(update: suspend () -> T): T =
+        selectionMutex.withLock { update() }
 
     /** 旧位图延迟回收的作用域：等绘制切到新图后再释放，避免 RenderThread 仍在引用。 */
     private val recycleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -119,55 +116,62 @@ internal object BackgroundImageCache {
         data object PermanentlyUnavailable : LoadResult
     }
 
-    /** 应用启动或设置里换图时调用：解码完成后一次性替换缓存（旧图保留到新图就绪）。 */
-    suspend fun ensureLoaded(context: Context, uri: String) = loadMutex.withLock {
-        ensureLoadedLocked(context, uri)
+    /** Prepares both orientations without changing the displayed background. */
+    suspend fun prepareCrops(context: Context, uris: List<String>): Map<String, Bitmap>? = withContext(Dispatchers.IO) {
+        buildMap {
+            for (uri in uris) {
+                val ready = load(context, uri) as? LoadResult.Ready ?: return@withContext null
+                put(uri, ready.bitmap)
+            }
+        }
     }
 
-    private suspend fun ensureLoadedLocked(context: Context, uri: String) {
-        if (uri.isBlank()) {
-            currentUri = ""
-            loadingUri = ""
-            mutableUnavailableUri.value = null
-            val previous = mutableImage.value?.asAndroidBitmap()
-            mutableImage.value = null
-            if (previous != null) recycleAfterDraw(previous, keep = null)
-            return
-        }
-        if (uri == currentUri && mutableImage.value != null) return
-        if (uri == loadingUri) return
-        loadingUri = uri
-        // finally 必须清理：解码途中被取消（清空背景 / 快速换图）时若停在 loadingUri，
-        // 之后重选同一张图会命中上面的 early return，背景永远加载不出来
-        val result = try {
-            withContext(Dispatchers.IO) { load(context, uri) }
-        } finally {
-            if (loadingUri == uri) loadingUri = ""
-        }
-        when (result) {
-            is LoadResult.Ready -> {
-                currentUri = uri
-                mutableUnavailableUri.value = null
-                val previous = mutableImage.value?.asAndroidBitmap()
-                mutableImage.value = result.bitmap.asImageBitmap()
-                // 换图 / 首次就绪：旧图等下一帧绘制切走后回收，避免两份大图长期同时驻留
-                if (previous != null && previous !== result.bitmap) {
-                    recycleAfterDraw(previous, keep = result.bitmap)
-                }
+    /** Publishes prepared images in the same frame as the settings change. Called on main. */
+    fun publish(prepared: Map<String, Bitmap>) {
+        val previous = images.value
+        unavailableUris.value = emptySet()
+        images.value = prepared.mapValues { (_, bitmap) -> bitmap.asImageBitmap() }
+        previous.values.forEach { recycleAfterDraw(it.asAndroidBitmap()) }
+    }
+
+    /** 应用启动或页面恢复时解码；旧请求不能覆盖已生效的换图或清除操作。 */
+    suspend fun ensureLoaded(
+        context: Context,
+        uri: String,
+        retryUnavailable: Boolean = true,
+    ) = withContext(Dispatchers.Main.immediate) {
+        loadMutex.withLock {
+            if (uri.isBlank() || uri !in AppSettingsStore.backgroundImageState.value.uris ||
+                image(uri) != null || (!retryUnavailable && isUnavailable(uri))
+            ) return@withLock
+
+            val result = withContext(Dispatchers.IO) { load(context, uri) }
+            val selection = AppSettingsStore.backgroundImageState.value
+            if (uri !in selection.uris) {
+                if (result is LoadResult.Ready) result.bitmap.recycle()
+                return@withLock
             }
-            LoadResult.TransientFailure -> {
-                // 本次进程内标记不可用：锁门不再为它等 400ms；设置保留，下次冷启动重试
-                mutableUnavailableUri.value = uri
-            }
-            LoadResult.PermanentlyUnavailable -> {
-                // 备份恢复后没有持久授权 / 文件已删除：清除设置，避免每次启动都等解码失败。
-                // commit() 是同步落盘，放到 IO，避免从锁门 / 图层的主线程调用点阻塞。
-                withContext(Dispatchers.IO) {
-                    AppSettingsStore.setBackgroundImageUri(context, "")
+            when (result) {
+                is LoadResult.Ready -> {
+                    images.value += uri to result.bitmap.asImageBitmap()
+                    unavailableUris.value -= uri
                 }
-                mutableUnavailableUri.value = uri
-                currentUri = ""
-                mutableImage.value = null
+                LoadResult.TransientFailure -> unavailableUris.value += uri
+                LoadResult.PermanentlyUnavailable -> {
+                    withSelectionUpdate {
+                        val current = AppSettingsStore.backgroundImageState.value
+                        if (uri in current.uris) {
+                            val remaining = current.without(uri)
+                            withContext(NonCancellable) {
+                                val saved = withContext(Dispatchers.IO) {
+                                    AppSettingsStore.persistBackgroundImages(context, remaining)
+                                }
+                                if (saved) AppSettingsStore.backgroundImageState.value = remaining
+                                unavailableUris.value += uri
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -190,13 +194,12 @@ internal object BackgroundImageCache {
         val critical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         if (!backgroundLow && !critical) return
-        val previous = mutableImage.value?.asAndroidBitmap() ?: return
-        currentUri = ""
-        loadingUri = ""
-        mutableImage.value = null
+        val previous = images.value
+        if (previous.isEmpty()) return
+        images.value = emptyMap()
         // 后台 RUNNING_LOW 只释放不重载；CRITICAL / COMPLETE 维持立即重解码
         if (critical) mutableReloadSignal.intValue++
-        recycleAfterDraw(previous, keep = null)
+        previous.values.forEach { recycleAfterDraw(it.asAndroidBitmap()) }
     }
 
     /** Application.onTrimMemory 在主线程派发；STARTED 及以上视为前台。 */
@@ -207,8 +210,7 @@ internal object BackgroundImageCache {
      * 延迟回收旧位图：State 更新后当前帧可能仍在绘制旧图，立即 recycle 会让 RenderThread
      * 用到已回收位图；等约半秒（下一帧早已切到新图）再释放。动画结束后 GC 也会兜底。
      */
-    private fun recycleAfterDraw(bitmap: Bitmap, keep: Bitmap?) {
-        if (bitmap === keep) return
+    private fun recycleAfterDraw(bitmap: Bitmap) {
         recycleScope.launch {
             delay(OldBitmapRecycleDelayMillis)
             runCatching { bitmap.recycle() }
@@ -221,11 +223,11 @@ internal object BackgroundImageCache {
      */
     private fun load(context: Context, uriText: String): LoadResult {
         val uri = Uri.parse(uriText)
-        if (uri.scheme == ContentResolver.SCHEME_CONTENT && !hasPersistedReadPermission(context, uri)) {
-            Log.w(TAG, "Background image has no persisted read permission: $uri")
-            return LoadResult.PermanentlyUnavailable
-        }
         return try {
+            if (uri.scheme == ContentResolver.SCHEME_CONTENT && !hasPersistedReadPermission(context, uri)) {
+                Log.w(TAG, "Background image has no persisted read permission: $uri")
+                return LoadResult.PermanentlyUnavailable
+            }
             decode(context, uri)?.let(LoadResult::Ready) ?: LoadResult.TransientFailure
         } catch (missing: FileNotFoundException) {
             Log.w(TAG, "Background image file is missing: $uri", missing)
@@ -403,7 +405,9 @@ internal fun backgroundSampleSize(
 @Composable
 fun CustomBackgroundImageLayer(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val uri by AppSettingsStore.backgroundImageUriState.collectSettingAsState()
+    val selection by AppSettingsStore.backgroundImageState.collectSettingAsState()
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val uri = selection.preferredUri(landscape)
     val alphaPercent by AppSettingsStore.backgroundImageAlphaState.collectSettingAsState()
     val blurPercent by AppSettingsStore.backgroundImageBlurState.collectSettingAsState()
 
@@ -412,18 +416,29 @@ fun CustomBackgroundImageLayer(modifier: Modifier = Modifier) {
     // 首次组合 / 换图 / CRITICAL 释放后立即重解码（旧图保留到新图就绪）
     val appContext = context.applicationContext
     val reloadSignal by BackgroundImageCache.reloadSignal
-    LaunchedEffect(uri, reloadSignal) {
-        BackgroundImageCache.ensureLoaded(appContext, uri)
+    val handledReload = remember { mutableIntStateOf(reloadSignal) }
+    LaunchedEffect(selection, uri, reloadSignal) {
+        val retryUnavailable = reloadSignal != handledReload.intValue
+        handledReload.intValue = reloadSignal
+        BackgroundImageCache.ensureLoaded(appContext, uri, retryUnavailable)
+        selection.uris.asSequence().filter { it != uri }.forEach {
+            BackgroundImageCache.ensureLoaded(appContext, it, retryUnavailable)
+        }
     }
     // 后台 RUNNING_LOW 释放后不递增信号；回到前台（ON_START）按当前存储 uri 补一次，
     // 避免后台刚释放就被 LaunchedEffect 立即解回来。
     val scope = rememberCoroutineScope()
+    var hasStarted by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        scope.launch { BackgroundImageCache.ensureLoaded(appContext, uri) }
+        val retryUnavailable = hasStarted
+        hasStarted = true
+        scope.launch { BackgroundImageCache.ensureLoaded(appContext, uri, retryUnavailable) }
     }
 
     // 组合期直接读同一个 State：启动预热完成后会即时刷新，不需要等页面重新组合
-    val image: ImageBitmap = BackgroundImageCache.image.value ?: return
+    val image = BackgroundImageCache.image(uri)
+        ?: selection.uris.firstNotNullOfOrNull(BackgroundImageCache::image)
+        ?: return
     val blurDp = (blurPercent.coerceIn(0, 100) / 100f) * MaxBlurDp
     Image(
         bitmap = image,
@@ -454,11 +469,11 @@ fun CustomBackgroundImageLayer(modifier: Modifier = Modifier) {
  */
 @Composable
 fun rememberBackgroundImageReady(timeoutMillis: Long = 400L): Boolean {
-    val uri by AppSettingsStore.backgroundImageUriState.collectSettingAsState()
+    val selection by AppSettingsStore.backgroundImageState.collectSettingAsState()
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val uri = selection.preferredUri(landscape)
     if (uri.isBlank()) return true
-    if (BackgroundImageCache.unavailableUri.value == uri) return true
-    val decoded = BackgroundImageCache.image.value
-    if (decoded != null) return true
+    if (BackgroundImageCache.isUnavailable(uri) || BackgroundImageCache.image(uri) != null) return true
     var timedOut by remember(uri) { mutableStateOf(false) }
     LaunchedEffect(uri) {
         delay(timeoutMillis)

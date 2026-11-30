@@ -152,7 +152,7 @@ internal fun EngineCard() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     Dialog(onDismissRequest = {}) {}
 }
 """
@@ -169,7 +169,7 @@ private fun CropDialogCard() {
 }
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     val host = LocalAppDialogHost.current
     if (host != null) {
         host.Present(spec)
@@ -184,7 +184,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     if (LocalAppDialogHost.current != null) {
         AppAlertDialog(onDismissRequest = {}, title = {}, text = {}, confirmButton = {})
         return
@@ -193,6 +193,23 @@ internal fun GameShortcutCropDialog() {
 }
 """
         self.assertEqual(MOD.check_file("ui/game/GameShortcutCropDialog.kt", hosted_alert), [])
+
+        for condition, allowed in (
+            ("isBackground || LocalAppDialogHost.current != null", True),
+            ("LocalAppDialogHost.current != null || isBackground", True),
+            ("isBackground && LocalAppDialogHost.current != null", False),
+            ("isBackground || LocalAppDialogHost.current == null", False),
+        ):
+            with self.subTest(condition=condition):
+                source = hosted_alert.replace(
+                    "    if (LocalAppDialogHost.current != null) {",
+                    f"    val isBackground = destination == CropDestination.Background\n    if ({condition}) {{",
+                )
+                errors = MOD.check_file("ui/game/GameShortcutCropDialog.kt", source)
+                if allowed:
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(any("Dialog()" in message for _, message in errors))
 
         for bad_exit in ("", "if (busy) return", "return@callback"):
             with self.subTest(bad_exit=bad_exit):
@@ -204,7 +221,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     val host = LocalAppDialogHost.current
     if (host == null) {
         AppAlertDialog(onDismissRequest = {}, title = {}, text = {}, confirmButton = {})
@@ -217,7 +234,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     if (LocalAppDialogHost.current == null) {
         AppAlertDialog(onDismissRequest = {}, title = {}, text = {}, confirmButton = {})
         return
@@ -234,7 +251,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     val host = LocalAppDialogHost.current
     if (ready) {
         if (host != null) {
@@ -249,7 +266,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     val host = LocalAppDialogHost.current
     if (ready) if (host != null) {
         host.Present(spec)
@@ -262,7 +279,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     val host = LocalAppDialogHost.current
     if (host != null) {
         if (enabled) host.Present(spec)
@@ -275,7 +292,7 @@ internal fun GameShortcutCropDialog() {
 package com.tyranor.next.ui.game
 
 @Composable
-internal fun GameShortcutCropDialog() {
+private fun ImageCropDialog() {
     val host = LocalAppDialogHost.current
     if (skip) {
         return

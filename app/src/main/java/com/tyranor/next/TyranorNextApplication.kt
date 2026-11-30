@@ -1,6 +1,7 @@
 package com.tyranor.next
 
 import android.app.Application
+import android.content.res.Configuration as AndroidConfiguration
 import android.os.Build
 import android.util.Log
 import android.webkit.WebView
@@ -20,6 +21,8 @@ import com.tyranor.next.core.privacy.AppLockController
 import com.tyranor.next.core.settings.EngineSettingsStore
 import com.tyranor.next.core.settings.AppIconSwitcher
 import com.tyranor.next.core.settings.AppSettingsStore
+import com.tyranor.next.core.game.shortcut.orphanBackgroundCropsAtStartup
+import com.tyranor.next.core.game.shortcut.releaseBackgroundImage
 import com.tyranor.next.theme.BackgroundImageCache
 import com.tyranor.next.core.settings.PrefsRenameMigration
 import com.tyranor.next.core.updater.BackgroundUpdateWorker
@@ -94,16 +97,17 @@ class TyranorNextApplication : Application(), DefaultLifecycleObserver, Configur
             AppSettingsStore.initBackgroundImage(this)
             // 启动即预热背景图：解码完成后所有页面同步可用（冷启动首帧可能早于解码完成，
             // 此时背景为空、解码完成后自动出现；只有锁门会等待就绪以对齐首帧）
-            val backgroundUri = AppSettingsStore.getBackgroundImageUri(this)
-            if (backgroundUri.isNotBlank()) {
+            val backgrounds = AppSettingsStore.backgroundImageState.value
+            val orphanCrops = orphanBackgroundCropsAtStartup(this, backgrounds.uris)
+            if (orphanCrops.isNotEmpty()) {
+                background.launch { orphanCrops.forEach { releaseBackgroundImage(applicationContext, it) } }
+            }
+            if (!backgrounds.isEmpty) {
+                val landscape = resources.configuration.orientation == AndroidConfiguration.ORIENTATION_LANDSCAPE
+                val preferred = backgrounds.preferredUri(landscape)
                 background.launch {
-                    try {
-                        BackgroundImageCache.ensureLoaded(applicationContext, backgroundUri)
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        // 取消不是解码失败，必须原样向上传播（取消语义）
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // 解码失败按未就绪处理：进入页面时 ensureLoaded 会再次尝试
+                    (listOf(preferred) + backgrounds.uris).distinct().forEach { uri ->
+                        BackgroundImageCache.ensureLoaded(applicationContext, uri, retryUnavailable = false)
                     }
                 }
             }

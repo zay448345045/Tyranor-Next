@@ -94,7 +94,7 @@ BOOK_SHARED_FUNCTIONS = {
 # 允许先经过 LocalAppDialogHost.current 接管并 return 后，才为抽屉/常规入口保留 1 个自绘全屏 Dialog() fallback 的函数。
 HOSTED_RAW_DIALOG_FALLBACKS = {
     ("ui/game/GameScreen.kt", "CoverSearchDialog"),
-    ("ui/game/GameShortcutCropDialog.kt", "GameShortcutCropDialog"),
+    ("ui/game/GameShortcutCropDialog.kt", "ImageCropDialog"),
 }
 
 # 仅服务书外独立窗体 / 非书页形态的局部辅助函数，豁免书内纸墨样式约束（仍受跳转与窗口守卫检查）。
@@ -329,7 +329,11 @@ def returns_after_hosted_dialog(prefix: str) -> bool:
 
     def is_non_null_host_condition(cond_raw: str) -> bool:
         cond = strip_outer_parens(cond_raw)
-        if re.fullmatch(rf"(?:{host_union}\s*!=\s*null|null\s*!=\s*{host_union})", cond):
+        host_non_null = rf"(?:{host_union}\s*!=\s*null|null\s*!=\s*{host_union})"
+        if re.fullmatch(host_non_null, cond):
+            return True
+        # 背景裁切也使用宿主弹窗。析取任一边成立即可，合取则不能保证非空宿主总能接管。
+        if re.fullmatch(rf"(?:isBackground\s*\|\|\s*{host_non_null}|{host_non_null}\s*\|\|\s*isBackground)", cond):
             return True
         if null_when_hosted_vars:
             null_union = "(?:" + "|".join(rf"\b{re.escape(v)}\b" for v in sorted(null_when_hosted_vars)) + ")"

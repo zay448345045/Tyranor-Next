@@ -13,6 +13,8 @@ import androidx.compose.ui.layout.layout
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.MotionTokens
+import com.tyranor.next.ui.common.motion.PressSquishDefaults
+import com.tyranor.next.ui.common.motion.pressSquish
 import com.tyranor.next.ui.common.motion.bounceOnChange
 import com.tyranor.next.ui.common.motion.pageOffsetOf
 import com.tyranor.next.ui.common.motion.staggeredEntrance
@@ -66,6 +68,9 @@ internal fun Modifier.coverFlowPage(
         }
         // 首屏入场：离停稳页越近越先升起（放在层级放置之内，不影响 zIndex）
         .staggeredEntrance((page - settledPage).absoluteValue, stepMillis = 45L)
+        // 形变放在半透明图层外，回弹超出原尺寸时仍保留完整圆角。
+        .bounceOnChange(settledPage == page, depth = 0.05f)
+        .pressSquish(scale = PressSquishDefaults.CardScale, charge = true)
         .graphicsLayer {
             val offset = pagerState.pageOffsetOf(page)
             val absOffset = min(offset.absoluteValue, 2f)
@@ -79,8 +84,6 @@ internal fun Modifier.coverFlowPage(
             scaleY = scale * (1f - LEAN_SQUASH * lean.absoluteValue)
             alpha = 1f - 0.45f * min(absOffset, 1f)
         }
-        // 选中落点：翻到 / 点到某张并吸附停稳时，那张卡轻轻一压再 Q 弹回原样（首次组合不弹）
-        .bounceOnChange(settledPage == page, depth = 0.05f)
 }
 
 internal suspend fun PagerState.centerCover(page: Int) {

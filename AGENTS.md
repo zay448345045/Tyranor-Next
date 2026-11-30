@@ -253,6 +253,7 @@ Column(fillMaxSize)                                // 页面根
 | 屏幕旋转（平板横竖屏） | 页面不重建、不「重载」：由 `ui/common/motion/ScreenRotation.kt` 统一。各页面 Activity 在清单里声明 `orientation\|screenSize\|smallestScreenSize\|screenLayout\|keyboardHidden`（连同 `uiMode`），`onConfigurationChanged` 里先调 `ScreenRotationSync`（`PixelCopy` 截旧画面），根部 `ProvideMotionEnvironment` 里的 `ScreenRotationHost` 让整个界面在「虚拟窗口」里连续长成新版式；重的内容块（书架的书、藏书阁书柜、后台常驻页）挂 `rotationMorphBlock`。业务页不另写。 |
 | 只有一个业务域理解的编排 | 引擎容量环用 `rememberStorageSweep`；归档步骤、选色与进度归 `ArchiveMotion.kt`；游戏浮层、裁剪与引导分别归游戏域、引导域的具名组件。业务对象和导航留在页面；可复用的运动计算归公共层。不要为各页另建只转发相同参数的壳。 |
 
+- **整页外观切换**：语言、深浅色、主题色、外观风格和自定义背景图等改变整页外观的操作统一使用 `rememberThemeSwitch` / `ThemeRevealHost`。需要异步加载的内容先准备就绪，再由揭开回调提交新状态。
 - **新增效果**：先找同语义入口。没有入口时，跨页面原语放进 `ui/common/motion/`，组件固有的效果放进对应公共组件，独有行为封装在功能域内，补充上表或入口说明。禁止在页面内用 `Animatable`、`animate*AsState`、`animateItem` 等另写一份。窗口 XML、平台/库的原版效果和自绘效果由各自的入口管理。
 - **两档与性能**：每个入口保留曲线、时序、阈值、打断/取消、触摸和无障碍语义，系统关闭动画时自己瞬间完成。共用规格不等于共享控件的时钟。整页变换走绘制阶段图层；底栏样式、图标运动与底栏玻璃不参与迁移。
 - **叠层窗口遮罩**：经 `syncDialogWindow` 按 Activity 实例和真实 Window 协调原生 dim 与自绘 scrim，保留一层合成暗度，不因上层出现额外叠深。嵌套窗口接受关闭时立即撤销上层 dim 资格及自绘输出，由下层继续遮住页面，让下层面板立即恢复亮度；退出中的进度更新不得复活遮罩，只有明确重开才恢复最新请求，不能在 finally 清理中无条件恢复。单窗口仍沿用原渐隐。抽屉登记自绘来源，仍不增加原生 dim；收起/抓回只交接遮罩，不破坏抽屉交互。释放走 `releaseDialogDim`，不得直接 `setDimAmount(0)` 绕过协调；注销同步撤销 `FLAG_DIM_BEHIND`，避免尚未移除的零暗度窗口抢占下层遮罩。验证须采实际屏幕合成结果，Compose `captureToImage` 无法观察 WMS 的 dim。

@@ -14,8 +14,8 @@ import kotlin.math.max
 
 private const val CROP_SOURCE_MAX_DIMENSION_PX = 2048
 
-/** Decodes an image for the shortcut cropper, including EXIF orientation correction. */
-internal fun decodeShortcutCropBitmap(context: Context, uri: Uri): Bitmap? {
+/** Decodes an image for the crop editor, including EXIF orientation correction. */
+internal fun decodeCropBitmap(context: Context, uri: Uri): Bitmap? {
     var decoded: Bitmap? = null
     var oriented: Bitmap? = null
     var returned = false
@@ -52,12 +52,23 @@ internal fun decodeShortcutCropBitmap(context: Context, uri: Uri): Bitmap? {
     }
 }
 
-/** Writes the selected square crop to a private temporary PNG for ShortcutManager. */
-internal fun writeShortcutCropBitmap(
+internal enum class CropDestination(val prefix: String) {
+    Shortcut("shortcut_crop_"),
+    Background("background_crop_");
+
+    fun directory(context: Context): File = when (this) {
+        Shortcut -> context.cacheDir
+        Background -> File(context.filesDir, "background_images")
+    }
+}
+
+/** Writes the selected crop as a private PNG. */
+internal fun writeCropBitmap(
     context: Context,
     bitmap: Bitmap,
     transform: CropTransform,
     metrics: CropImageMetrics,
+    destination: CropDestination,
 ): Uri? {
     val sourceRect = cropSourceRect(transform, metrics) ?: return null
     var outputFile: File? = null
@@ -67,12 +78,14 @@ internal fun writeShortcutCropBitmap(
             bitmap,
             sourceRect.left,
             sourceRect.top,
-            sourceRect.size,
-            sourceRect.size,
+            sourceRect.width,
+            sourceRect.height,
         )
         try {
-            clearPreviousShortcutCropFiles(context.cacheDir)
-            outputFile = File.createTempFile("shortcut_crop_", ".png", context.cacheDir)
+            val directory = destination.directory(context)
+            if (destination == CropDestination.Shortcut) clearPreviousShortcutCropFiles(directory)
+            directory.mkdirs()
+            outputFile = File.createTempFile(destination.prefix, ".png", directory)
             FileOutputStream(outputFile).use { output ->
                 check(cropped.compress(Bitmap.CompressFormat.PNG, 100, output))
             }
@@ -95,11 +108,34 @@ internal fun writeShortcutCropBitmap(
 internal fun deleteShortcutCropBitmap(context: Context, uri: Uri?) {
     if (uri?.scheme != "file") return
     val file = uri.path?.let(::File) ?: return
-    val cacheDir = runCatching { context.cacheDir.canonicalFile }.getOrNull() ?: return
+    deleteCropFile(context, file, CropDestination.Shortcut)
+}
+
+/** Retires a replaced crop or releases the document grant of a legacy background. */
+internal fun releaseBackgroundImage(context: Context, uri: Uri) {
+    when (uri.scheme) {
+        "file" -> uri.path?.let { deleteCropFile(context, File(it), CropDestination.Background) }
+        "content" -> runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+    }
+}
+
+/** Snapshot before the first Activity can write a new crop. */
+internal fun orphanBackgroundCropsAtStartup(context: Context, selectedUris: List<String>): List<Uri> {
+    return CropDestination.Background.directory(context).listFiles().orEmpty()
+        .filter { it.name.startsWith(CropDestination.Background.prefix) && it.extension == "png" }
+        .map(Uri::fromFile)
+        .filterNot { it.toString() in selectedUris }
+}
+
+private fun deleteCropFile(context: Context, file: File, destination: CropDestination) {
+    val directory = runCatching { destination.directory(context).canonicalFile }.getOrNull() ?: return
     val cropFile = runCatching { file.canonicalFile }.getOrNull() ?: return
-    val isGeneratedCrop = cropFile.name.startsWith("shortcut_crop_") && cropFile.name.endsWith(".png")
-    val isInCache = cropFile.path.startsWith(cacheDir.path + File.separator)
-    if (isGeneratedCrop && isInCache) {
+    if (cropFile.parentFile == directory && cropFile.name.startsWith(destination.prefix) && cropFile.extension == "png") {
         runCatching { cropFile.delete() }
     }
 }

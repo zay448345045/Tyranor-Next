@@ -27,5 +27,6 @@
     <exclude domain="file" path="engine_runtime/" />
     <exclude domain="file" path="book_guide/" />
     <exclude domain="file" path="book_guide_images/" />
+    <exclude domain="file" path="background_images/" />
     <exclude domain="file" path="game_notes/" />
 </full-backup-content>

@@ -28,6 +28,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +58,7 @@ import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.collectSettingAsState
 import com.tyranor.next.ui.common.effectiveNavStyle
 import com.tyranor.next.ui.common.isSideRailLayout
+import com.tyranor.next.ui.common.isTabletScreen
 import com.tyranor.next.ui.common.BottomInsetSpacer
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
@@ -77,7 +80,9 @@ import com.tyranor.next.ui.common.motion.pressSquishGroup
 import com.tyranor.next.ui.common.motion.shakeOnTrigger
 import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.notice.AppNotice
+import com.tyranor.next.core.game.shortcut.releaseBackgroundImage
 import com.tyranor.next.core.settings.AppSettingsStore
+import com.tyranor.next.core.settings.BackgroundImageSelection
 import com.tyranor.next.core.settings.DefaultThemeParticleStyle
 import com.tyranor.next.core.settings.HomeWebUrls
 import com.tyranor.next.theme.PageTextColor
@@ -89,7 +94,11 @@ import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.theme.AppComponentCornerRadius
 import com.tyranor.next.ui.common.AppAlertDialog
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
+import com.tyranor.next.ui.game.BackgroundImageCropDialog
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,9 +137,8 @@ internal fun AppSettingsScreen() {
     val engineCardIcon by AppSettingsStore.engineCardIconState.collectSettingAsState()
     val sideRailEnabled by AppSettingsStore.sideRailState.collectSettingAsState()
     val hideCardTitleTag by AppSettingsStore.gameCardTitleTagState.collectSettingAsState()
-    val gameCardStyle by AppSettingsStore.gameCardStyleState.collectSettingAsState()
     val gameCardBadge by AppSettingsStore.gameCardBadgeState.collectSettingAsState()
-    val backgroundImageUri by AppSettingsStore.backgroundImageUriState.collectSettingAsState()
+    val backgroundImages by AppSettingsStore.backgroundImageState.collectSettingAsState()
     val backgroundImageAlpha by AppSettingsStore.backgroundImageAlphaState.collectSettingAsState()
     val backgroundImageBlur by AppSettingsStore.backgroundImageBlurState.collectSettingAsState()
     val homeStyle by AppSettingsStore.homeStyleState.collectSettingAsState()
@@ -145,17 +153,84 @@ internal fun AppSettingsScreen() {
     var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
     // 「重置悬浮按钮位置」点击次数：驱动该行的落点回弹（第一次组合不弹）
     var floatingNavResetTick by remember { mutableIntStateOf(0) }
-    // 换图后立刻解码（不等下次进入页面）：写入 BackgroundImageCache 的同一个 State，
-    // 所有正在显示背景的页面会即时重组换图
-    LaunchedEffect(backgroundImageUri) {
-        // 空 uri 也要走一次：ensureLoaded 会清空缓存，释放旧位图（清除背景图后不再滞留内存）
-        try {
-            BackgroundImageCache.ensureLoaded(ctx.applicationContext, backgroundImageUri)
-        } catch (cancellation: CancellationException) {
-            // 取消不是解码失败，必须原样向上传播（runCatching 会把它一并吞掉）
-            throw cancellation
-        } catch (_: Exception) {
-            // 解码失败按未就绪处理：下次 uri 变化或重新进入页面会再次尝试
+    var cropSource by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val tablet = isTabletScreen()
+    var cropBoth by rememberSaveable(cropSource) { mutableStateOf(false) }
+    var portraitCrop by remember { mutableStateOf<Uri?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { portraitCrop?.let { releaseBackgroundImage(ctx.applicationContext, it) } }
+    }
+    fun dismissCrop() {
+        cropSource = null
+        val discarded = portraitCrop
+        portraitCrop = null
+        if (discarded != null) {
+            settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    releaseBackgroundImage(ctx.applicationContext, discarded)
+                }
+            }
+        }
+    }
+    var applyingBackground by remember { mutableStateOf(false) }
+    val backgroundSwitch = rememberThemeSwitch()
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) cropSource = uri
+    }
+    fun applyBackground(images: BackgroundImageSelection) {
+        applyingBackground = true
+        settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val appContext = ctx.applicationContext
+            var committed = false
+            fun showSaveFailure() {
+                AppNotice.makeText(
+                    ctx,
+                    R.string.settings_background_image_save_failed,
+                    Toast.LENGTH_SHORT,
+                    AppNotice.Kind.Failure,
+                ).show()
+            }
+            try {
+                val prepared = BackgroundImageCache.prepareCrops(appContext, images.uris)
+                if (prepared == null) {
+                    showSaveFailure()
+                    return@launch
+                }
+                val previous = BackgroundImageCache.withSelectionUpdate {
+                    val selection = AppSettingsStore.backgroundImageState.value
+                    // 落盘成功后即使页面离开，也要完成显示状态的提交，避免删除已保存的裁切图。
+                    withContext(NonCancellable) {
+                        committed = withContext(Dispatchers.IO) {
+                            AppSettingsStore.persistBackgroundImages(appContext, images)
+                        }
+                        if (committed) {
+                            suspendCoroutine<Unit> { continuation ->
+                                backgroundSwitch {
+                                    BackgroundImageCache.publish(prepared)
+                                    AppSettingsStore.backgroundImageState.value = images
+                                    continuation.resume(Unit)
+                                }
+                            }
+                        }
+                    }
+                    selection
+                }
+                if (!committed) showSaveFailure()
+                if (committed) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        (previous.uris - images.uris.toSet()).forEach { uri ->
+                            releaseBackgroundImage(appContext, Uri.parse(uri))
+                        }
+                    }
+                }
+            } finally {
+                applyingBackground = false
+                if (!committed && !images.isEmpty) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        images.uris.forEach { uri -> releaseBackgroundImage(appContext, Uri.parse(uri)) }
+                    }
+                }
+            }
         }
     }
     // 本页可能先于主界面被组合（进程重建后直接恢复到设置页）：主动加载一次持久化值，
@@ -169,7 +244,7 @@ internal fun AppSettingsScreen() {
             AppSettingsStore.initGameCardStyle(ctx)
             AppSettingsStore.initGameCardCorners(ctx)
             AppSettingsStore.initGameCardBadge(ctx)
-            AppSettingsStore.initBackgroundImage(ctx)
+            BackgroundImageCache.withSelectionUpdate { AppSettingsStore.initBackgroundImage(ctx) }
             AppSettingsStore.initHomeStyle(ctx)
             AppSettingsStore.initHomePageEnabled(ctx)
             AppSettingsStore.initClassicIcon(ctx)
@@ -362,71 +437,17 @@ internal fun AppSettingsScreen() {
                     MiuixCard(modifier = Modifier.pressSquishGroup().staggeredEntrance(3).fillMaxWidth().glassBorder(), cornerRadius = AppComponentCornerRadius) {
                         Column(Modifier.padding(vertical = 4.dp)) {
                             // 自定义背景图：铺在页面背景之上、主题色粒子之下
-                            val backgroundPicker = rememberLauncherForActivityResult(
-                                ActivityResultContracts.OpenDocument(),
-                            ) { uri: Uri? ->
-                                if (uri != null) {
-                                    val uriText = uri.toString()
-                                    val previous = AppSettingsStore.getBackgroundImageUri(ctx)
-                                    // 重选同一张图：授权本来就在，无需重新 take / release
-                                    if (previous != uriText) {
-                                        // 先确认新授权拿到了再动旧状态：take 失败时若已释放旧授权
-                                        // 并保存新 uri，重启后新图读不到、旧图权限也没了
-                                        val taken = runCatching {
-                                            ctx.contentResolver.takePersistableUriPermission(
-                                                uri,
-                                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                            )
-                                        }.isSuccess
-                                        if (!taken) {
-                                            AppNotice.makeText(
-                                                ctx,
-                                                R.string.settings_background_image_take_failed,
-                                                Toast.LENGTH_SHORT,
-                                                AppNotice.Kind.Failure,
-                                            ).show()
-                                            return@rememberLauncherForActivityResult
-                                        }
-                                        val saved = AppSettingsStore.setBackgroundImageUri(ctx, uriText)
-                                        if (!saved) {
-                                            // 新 URI 未落盘：释放刚拿到的授权，旧图与旧授权保持不变
-                                            runCatching {
-                                                ctx.contentResolver.releasePersistableUriPermission(
-                                                    uri,
-                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                )
-                                            }
-                                            AppNotice.makeText(
-                                                ctx,
-                                                R.string.settings_background_image_save_failed,
-                                                Toast.LENGTH_SHORT,
-                                                AppNotice.Kind.Failure,
-                                            ).show()
-                                            return@rememberLauncherForActivityResult
-                                        }
-                                        // 新图已确认落盘后再释放旧图的持久授权：系统对每个应用有
-                                        // 配额上限（约 128 个），反复换图不释放会耗尽配额
-                                        if (previous.isNotBlank()) {
-                                            runCatching {
-                                                ctx.contentResolver.releasePersistableUriPermission(
-                                                    Uri.parse(previous),
-                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             ArrowPreference(
                                 title = stringResource(R.string.settings_background_image),
-                                summary = if (backgroundImageUri.isBlank()) {
+                                summary = if (backgroundImages.isEmpty) {
                                     stringResource(R.string.settings_background_image_none)
                                 } else {
                                     stringResource(R.string.settings_background_image_selected)
                                 },
+                                enabled = !applyingBackground,
                                 onClick = { backgroundPicker.launch(arrayOf("image/*")) },
                             )
-                            ExpandVisibility(visible = backgroundImageUri.isNotBlank()) {
+                            ExpandVisibility(visible = !backgroundImages.isEmpty) {
                                 Column {
                                     val alphaLabel = stringResource(R.string.settings_background_image_alpha)
                                     SliderValueHeader(
@@ -481,28 +502,8 @@ internal fun AppSettingsScreen() {
                                     )
                                     ArrowPreference(
                                         title = stringResource(R.string.settings_background_image_clear),
-                                        onClick = {
-                                            val previous = AppSettingsStore.getBackgroundImageUri(ctx)
-                                            val cleared = AppSettingsStore.setBackgroundImageUri(ctx, "")
-                                            if (!cleared) {
-                                                // 落盘失败：保留旧 URI 与旧授权，避免「界面已清除、重启又回来」
-                                                AppNotice.makeText(
-                                                    ctx,
-                                                    R.string.settings_background_image_save_failed,
-                                                    Toast.LENGTH_SHORT,
-                                                    AppNotice.Kind.Failure,
-                                                ).show()
-                                            } else if (previous.isNotBlank()) {
-                                                // 清除已落盘后再释放该 uri 的持久授权，
-                                                // 否则每清除一次就泄漏一个授权配额槽位
-                                                runCatching {
-                                                    ctx.contentResolver.releasePersistableUriPermission(
-                                                        Uri.parse(previous),
-                                                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                    )
-                                                }
-                                            }
-                                        },
+                                        enabled = !applyingBackground,
+                                        onClick = { applyBackground(BackgroundImageSelection()) },
                                     )
                                 }
                             }
@@ -685,25 +686,6 @@ internal fun AppSettingsScreen() {
                 stagedItem(9, staged) {
                     MiuixCard(modifier = Modifier.pressSquishGroup().staggeredEntrance(9).fillMaxWidth().glassBorder(), cornerRadius = AppComponentCornerRadius) {
                         Column(Modifier.padding(vertical = 4.dp)) {
-                            // 游戏页卡片风格：瀑布（默认）/ 网格 / 列表（封面流）/ 书架
-                            val cardStyleModes = listOf(
-                                AppSettingsStore.GAME_CARD_STYLE_WATERFALL to stringResource(R.string.settings_game_card_style_waterfall),
-                                AppSettingsStore.GAME_CARD_STYLE_GRID to stringResource(R.string.settings_game_card_style_grid),
-                                AppSettingsStore.GAME_CARD_STYLE_COVER_FLOW to stringResource(R.string.settings_game_card_style_cover_flow),
-                                AppSettingsStore.GAME_CARD_STYLE_SHELF to stringResource(R.string.settings_game_card_style_shelf),
-                            )
-                            val cardStyleIndex = cardStyleModes.indexOfFirst { it.first == gameCardStyle }
-                                .coerceAtLeast(0)
-                            OverlayDropdownPreference(
-                                title = stringResource(R.string.settings_game_card_style),
-                                items = cardStyleModes.map { it.second },
-                                selectedIndex = cardStyleIndex,
-                                onSelectedIndexChange = { index ->
-                                    cardStyleModes.getOrNull(index)?.first?.let { style ->
-                                        AppSettingsStore.setGameCardStyle(ctx, style)
-                                    }
-                                },
-                            )
                             GameCardCornerPreference()
                             // 游戏页卡片名称隐藏【】/[] 标签（切换即时生效并持久化）
                             SwitchPreference(
@@ -728,6 +710,37 @@ internal fun AppSettingsScreen() {
             }
         }
       }
+    }
+
+    cropSource?.let { uri ->
+        val firstCrop = portraitCrop
+        val useBoth = (tablet && cropBoth) || firstCrop != null
+        key(firstCrop != null) {
+            BackgroundImageCropDialog(
+                imageUri = uri,
+                cropBoth = useBoth,
+                landscapeStep = firstCrop != null,
+                onCropBothChange = if (tablet && firstCrop == null) { enabled -> cropBoth = enabled } else null,
+                onDismiss = ::dismissCrop,
+                onPickImage = if (firstCrop == null) {
+                    { backgroundPicker.launch(arrayOf("image/*")) }
+                } else null,
+                onConfirm = { crop ->
+                    if (useBoth && firstCrop == null) {
+                        portraitCrop = crop
+                    } else {
+                        portraitCrop = null
+                        cropSource = null
+                        val images = if (firstCrop == null) {
+                            BackgroundImageSelection(primaryUri = crop.toString())
+                        } else {
+                            BackgroundImageSelection(firstCrop.toString(), landscapeUri = crop.toString())
+                        }
+                        applyBackground(images)
+                    }
+                },
+            )
+        }
     }
 
     if (dialog == SettingsDialog.ColorPicker) {
