@@ -98,7 +98,7 @@ import com.tyranor.next.ui.game.BackgroundImageCropDialog
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -198,12 +198,18 @@ internal fun AppSettingsScreen() {
                 }
                 val previous = BackgroundImageCache.withSelectionUpdate {
                     val selection = AppSettingsStore.backgroundImageState.value
-                    suspendCancellableCoroutine<Unit> { continuation ->
-                        backgroundSwitch {
-                            if (continuation.isActive) {
-                                committed = AppSettingsStore.setBackgroundImages(appContext, images)
-                                if (committed) BackgroundImageCache.publish(prepared)
-                                continuation.resume(Unit)
+                    // 落盘成功后即使页面离开，也要完成显示状态的提交，避免删除已保存的裁切图。
+                    withContext(NonCancellable) {
+                        committed = withContext(Dispatchers.IO) {
+                            AppSettingsStore.persistBackgroundImages(appContext, images)
+                        }
+                        if (committed) {
+                            suspendCoroutine<Unit> { continuation ->
+                                backgroundSwitch {
+                                    BackgroundImageCache.publish(prepared)
+                                    AppSettingsStore.backgroundImageState.value = images
+                                    continuation.resume(Unit)
+                                }
                             }
                         }
                     }
@@ -238,7 +244,7 @@ internal fun AppSettingsScreen() {
             AppSettingsStore.initGameCardStyle(ctx)
             AppSettingsStore.initGameCardCorners(ctx)
             AppSettingsStore.initGameCardBadge(ctx)
-            AppSettingsStore.initBackgroundImage(ctx)
+            BackgroundImageCache.withSelectionUpdate { AppSettingsStore.initBackgroundImage(ctx) }
             AppSettingsStore.initHomeStyle(ctx)
             AppSettingsStore.initHomePageEnabled(ctx)
             AppSettingsStore.initClassicIcon(ctx)

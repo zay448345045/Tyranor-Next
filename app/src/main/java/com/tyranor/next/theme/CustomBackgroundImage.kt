@@ -161,10 +161,14 @@ internal object BackgroundImageCache {
                     withSelectionUpdate {
                         val current = AppSettingsStore.backgroundImageState.value
                         if (uri in current.uris) {
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                AppSettingsStore.setBackgroundImages(context, current.without(uri))
+                            val remaining = current.without(uri)
+                            withContext(NonCancellable) {
+                                val saved = withContext(Dispatchers.IO) {
+                                    AppSettingsStore.persistBackgroundImages(context, remaining)
+                                }
+                                if (saved) AppSettingsStore.backgroundImageState.value = remaining
+                                unavailableUris.value += uri
                             }
-                            unavailableUris.value += uri
                         }
                     }
                 }

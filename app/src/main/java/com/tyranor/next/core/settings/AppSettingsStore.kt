@@ -555,8 +555,8 @@ object AppSettingsStore {
         )
     }
 
-    /** 两个方向一并落盘，再通知界面换图并允许调用方清理旧文件。 */
-    internal fun setBackgroundImages(c: Context, images: BackgroundImageSelection): Boolean {
+    /** 在 IO 线程将两个方向一并落盘；成功后由调用方提交显示状态。 */
+    internal fun persistBackgroundImages(c: Context, images: BackgroundImageSelection): Boolean {
         val preferences = prefs(c)
         fun edit(selection: BackgroundImageSelection) = preferences.edit()
             .putString(KEY_BACKGROUND_IMAGE_URI, selection.primaryUri)
@@ -564,9 +564,7 @@ object AppSettingsStore {
 
         val previous = backgroundImageState.value
         val committed = runCatching { edit(images).commit() }.getOrDefault(false)
-        if (committed) {
-            backgroundImageState.value = images
-        } else {
+        if (!committed) {
             // SharedPreferences 的 commit 即使写盘失败也可能已更新内存副本。
             edit(previous).apply()
         }
