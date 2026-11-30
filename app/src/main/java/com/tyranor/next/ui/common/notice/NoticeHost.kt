@@ -23,13 +23,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
@@ -83,7 +84,6 @@ import com.tyranor.next.theme.NoticeLightCapsuleFailure
 import com.tyranor.next.theme.NoticeDarkCapsuleBackground
 import com.tyranor.next.theme.NoticeDarkCapsuleContent
 import com.tyranor.next.theme.NoticeDarkCapsuleFailure
-import com.tyranor.next.ui.common.isTabletScreen
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.MotionSprings
@@ -214,17 +214,15 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
     Box(
         modifier
             .fillMaxSize()
-            .then(if (isTabletScreen()) Modifier.windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-            ) else Modifier.statusBarsPadding())
-            .padding(top = 6.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            // 给按压放大、跟手位移及横摇预留绘制空间。
+            .padding(horizontal = 32.dp, vertical = 6.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         Layout(
             content = {
                 Row(
                     Modifier
-                        .widthIn(max = 360.dp)
                         .padding(start = 12.dp, end = 20.dp, top = 10.dp, bottom = 10.dp)
                         .graphicsLayer { alpha = smoothstep(0.12f, 0.6f, NoticeCenter.appear) },
                     verticalAlignment = Alignment.CenterVertically,
@@ -236,6 +234,7 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
                 }
             },
             modifier = Modifier
+                .widthIn(max = 360.dp)
                 .graphicsLayer {
                     val p = NoticeCenter.appear.coerceIn(0f, 1f)
                     val exit = NoticeCenter.depart.coerceIn(0f, 1f)
@@ -370,13 +369,17 @@ private fun NoticeRow(notice: Notice, colors: NoticeColors) {
             tint = tint,
             modifier = Modifier.size(20.dp),
         )
-        Text(
-            text = notice.text,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.content,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val density = LocalDensity.current
+        val textDensity = Density(density.density, density.fontScale.coerceAtMost(1.5f))
+        CompositionLocalProvider(LocalDensity provides textDensity) {
+            Text(
+                text = notice.text,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.content,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
