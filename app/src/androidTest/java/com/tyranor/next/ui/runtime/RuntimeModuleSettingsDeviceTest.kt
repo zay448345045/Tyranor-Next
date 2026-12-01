@@ -101,7 +101,10 @@ class RuntimeModuleSettingsDeviceTest {
                 "Install the standalone runtime example APK first"
             }
             val spec = requireNotNull(descriptor.settings)
-            assertEquals(setOf("vsync", "renderer", "player_name", "fps_limit"), spec.items.map { it.key }.toSet())
+            assertEquals(
+                listOf("vsync", "renderer", "player_name", "fps_limit", "config_file", "data_folder"),
+                spec.items.map { it.key },
+            )
 
             GameLibraryFacade.registerGames(context) { existing -> existing + games }
             GameLibraryRepository.awaitPendingWrites()
@@ -112,7 +115,7 @@ class RuntimeModuleSettingsDeviceTest {
             )
 
             waitForNode(hasText(spec.items.first().title))
-            spec.items.forEach { item ->
+            spec.items.filterNot { it.type.isPathSetting }.forEach { item ->
                 val title = hasText(item.title)
                 compose.onNode(hasScrollToIndexAction()).performScrollToNode(title)
                 waitForNode(title)

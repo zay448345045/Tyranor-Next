@@ -104,12 +104,12 @@ CMVS 运行库通过 JNI 请求 `CmvsActivity` 打开、读取或关闭存档备
 
 ### 第三方 APK 运行时模块
 
-`core/engine/runtime` 是独立于 JoiPlay 外置模块注册表与模拟器注册表的子系统，只使用 Android Framework 与 Kotlin，唯一的依赖是发现时读取 `ExternalEngineModuleRegistry.isRegisteredPackage` 排除内置登记的包；不进入 `engine/`、不走 JNI、不经过 `EnginePluginBootstrap`。数据流如下：
+`core/engine/runtime` 是独立于 JoiPlay 外置模块注册表与模拟器注册表的子系统，发现时读取 `ExternalEngineModuleRegistry.isRegisteredPackage` 排除内置登记的包，设置中的路径字段复用 `GamePathUtils` 解析本地路径；不进入 `engine/`、不走 JNI、不经过 `EnginePluginBootstrap`。数据流如下：
 
 1. `RuntimeModuleDiscovery` 通过 Manifest `<queries>` 声明的 `com.tyranor.runtime.action.LAUNCH` 查询可见应用，只保留 `com.tyranor.runtime.` 前缀，并排除内置注册表已登记的包（当前为 Ren'Py 8.6 运行时）；每个包选择一个入口 Activity，并容错读取 `com.tyranor.runtime.MANIFEST` 指向的 `res/raw` JSON（`RuntimeModuleDescriptor` / `RuntimeModuleScanSpec`）。不申请 `QUERY_ALL_PACKAGES`，不校验签名或版本。
 2. `RuntimeModuleRegistry` 保存发现快照与 `AppSettingsStore.KEY_RUNTIME_MODULE_ENABLED`（StringSet，默认空集），经 `StateFlow` 提供给 `ui/runtime/EngineModuleManagementScreen`；刷新、启用/禁用与扫描索引构建在同一互斥区内串行。新模块默认关闭，启用只写开关。
 3. 扫描开始时 `EngineScanner` 取 `RuntimeModuleIndex`（已发现 + 已启用 + 有扫描描述），先调用 `RuntimeModuleMatcher` 匹配 `extensions` / `markers`，未命中才执行内置识别；扫描根及 ROM/SWF 目录维持既有排除规则，命中写入 `ScanGame.runtimeModulePackage`。多模块按 `all` > `any` → marker 数 → 包名排序，旧 URI 绑定优先；扫描是唯一入库入口。
-4. `RuntimeModuleManifest` 独立解析 `scan`、`settings`、`saves`。设置由模块声明布尔、枚举、文本、整数及默认值，单游戏覆盖按 URI + 包名保存在现有覆盖记录内；`PerGameSettingsStore` 提供可等待的保存结果，复用写队列并维护 prefs 镜像。解析后的完整配置通过可选 `com.tyranor.runtime.extra.SETTINGS` JSON 下发，不增加全局设置。
+4. `RuntimeModuleManifestParser` 独立解析 `scan`、`settings`、`saves`。模块可声明布尔、枚举、文本、整数、文件路径和文件夹路径，并为各项指定默认值。卡片用来分组展示设置项，启动时卡片内外的字段均按 key 平铺，路径值为本地绝对路径字符串。单游戏覆盖按 URI + 包名保存在现有覆盖记录内；`PerGameSettingsStore` 提供可等待的保存结果，复用写队列并维护 prefs 镜像。解析后的完整配置通过可选 `com.tyranor.runtime.extra.SETTINGS` JSON 下发，不增加全局设置。
 5. `EngineLauncher` 在存档准入之前刷新并固定模块身份，交棒前复核绑定、声明与实际存档目录，再调用 `RuntimeModuleLauncher`：显式 `ComponentName` + 文件夹绝对路径/标题/协议版本，以及声明能力所需的配置；`Dispatched` 只表示交棒，`ModuleMissing` / `ModuleDisabled` 触发 `RuntimeModuleBindings.degradeGame`。
 6. `RuntimeModuleBindings.reconcile` 在重扫前与应用回前台等时机核对绑定：模块未发现、未启用或包名为空 → `EngineType.UNKNOWN`（保留最后已知 `runtimeModulePackage` 供重扫合并），保留其它字段；发现查询失败时跳过第三方绑定的降级。旧 Emberfall 内置身份的迁移独立进行。
 7. 绑定经 `ScanGame` → `GameEntity.runtime_module_package`（Room v3）→ `GameRecordCodec` prefs 镜像传播；v2→v3 使用显式 `Migration(2,3)`。配置复用现有 JSON 分区，不增加 Room schema 版本。

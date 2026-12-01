@@ -13,7 +13,14 @@
         ]
       },
       { "key": "player_name", "type": "text", "title": "Player name", "default": "", "maxLength": 64 },
-      { "key": "fps_limit", "type": "integer", "title": "FPS limit", "default": 60, "min": 30, "max": 120 }
+      { "key": "fps_limit", "type": "integer", "title": "FPS limit", "default": 60, "min": 30, "max": 120 },
+      {
+        "key": "display", "type": "card", "title": "Paths",
+        "items": [
+          { "key": "config_file", "type": "file", "title": "Configuration file", "default": "" },
+          { "key": "data_folder", "type": "folder", "title": "Data folder", "default": "" }
+        ]
+      }
     ]
   },
   "saves": { "version": 1, "directory": "saves" },

@@ -431,7 +431,14 @@ Intent("com.tyranor.runtime.action.LAUNCH").apply {
       { "key": "renderer", "type": "enum", "title": "Renderer", "default": "auto",
         "options": [{ "value": "auto", "title": "Auto" }, { "value": "software", "title": "Software" }] },
       { "key": "player_name", "type": "text", "title": "Player name", "default": "", "maxLength": 64 },
-      { "key": "fps_limit", "type": "integer", "title": "FPS limit", "default": 60, "min": 30, "max": 120 }
+      { "key": "fps_limit", "type": "integer", "title": "FPS limit", "default": 60, "min": 30, "max": 120 },
+      {
+        "key": "display", "type": "card", "title": "Paths",
+        "items": [
+          { "key": "config_file", "type": "file", "title": "Configuration file", "default": "" },
+          { "key": "data_folder", "type": "folder", "title": "Data folder", "default": "" }
+        ]
+      }
     ]
   }
 }
@@ -441,18 +448,21 @@ Intent("com.tyranor.runtime.action.LAUNCH").apply {
 
 声明约束：
 
-- `version` 必须为整数 1；最多 32 项，key 为 `[A-Za-z][A-Za-z0-9_]{0,63}`，同名采用第一个合法项。
-- 每项必需 `title`（1–128）和合法的 `default`，可选 `description`（最多 512）。未知类型或非法默认值丢弃该项。
+- `version` 必须为整数 1；顶层与卡片内共计最多 32 个设置项，key 为 `[A-Za-z][A-Za-z0-9_]{0,63}`，同名采用第一个合法项。
+- 顶层 `items` 可包含最多 16 张单层卡片。卡片使用 `type: "card"`，提供 `key`、`title` 和子 `items`，可选 `description`。卡片和字段分别按 key 去重。卡片内的有效字段超过剩余额度时，跳过整张卡片。
+- 旧版主 App 会跳过卡片及其子项，也会跳过 `file`、`folder` 字段。兼容旧版的既有字段应保留在顶层。
+- 每个设置字段必需 `title`（1–128）和合法的 `default`，可选 `description`（最多 512）。卡片标题、说明和 key 与字段采用相同的格式要求。未知类型或非法默认值丢弃该项。
 - 布尔必须是 JSON 布尔；枚举最多 32 个选项，value 长度 1–64 且唯一，default 须在选项中。
 - 整数须声明 Int 范围内的 min/max/default；不接受字符串或小数作整数。
 - 文本为单行合法 Unicode，maxLength 为 1–1024，缺省 256；保留首尾空格，拒绝 C0/C1、U+2028/U+2029 和孤立代理项。长度以 UTF-16 code unit 计算。
+- `file` 和 `folder` 分别通过系统选择器选取共享存储卷内的文件和文件夹，应用私有目录不可选。若媒体入口无法解析路径，可从「设备存储」选择同一文件。模块接收本地绝对路径字符串，并自行取得访问权限。`default` 可为空字符串或绝对路径，`maxLength` 为 1–4096 个 UTF-16 代码单元，缺省 1024。绝对路径可为根路径 `/`，其余路径的各段须非空且不能为 `.` 或 `..`。路径须使用有效 Unicode，并避开反斜杠、控制字符和 `://`。
 - 配置 JSON 上限 48 KiB；解析时按各项允许值的序列化上界累计预算，超限关闭设置能力，不影响合法 scan/saves。描述文件整体仍受 64 KiB 限制。
 - 设置文案直接使用模块声明字符串，主 App 的固定操作文案提供三语言。
 
-收到的 extra 是完整生效配置，保持原始 JSON 值类型，例如：
+收到的 extra 是完整生效配置，保持原始 JSON 值类型。卡片内外的字段都直接放在 `values` 下，以各自的 key 取值。
 
 ```json
-{ "version": 1, "values": { "vsync": false, "renderer": "auto", "player_name": "", "fps_limit": 90 } }
+{ "version": 1, "values": { "vsync": false, "renderer": "auto", "player_name": "", "fps_limit": 90, "config_file": "/storage/emulated/0/Download/game.ini", "data_folder": "/storage/emulated/0/Documents/game" } }
 ```
 
 接收示意：
@@ -462,6 +472,7 @@ val raw = intent.getStringExtra("com.tyranor.runtime.extra.SETTINGS")
 val payload = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
 val values = payload?.takeIf { it.opt("version") == 1 }?.optJSONObject("values")
 val vsync = values?.opt("vsync") as? Boolean ?: true
+val configFile = values?.opt("config_file") as? String ?: ""
 // 同样按白名单、类型和约束读取其它字段；参数优先于模块本地同名配置。
 ```
 
@@ -485,7 +496,7 @@ val vsync = values?.opt("vsync") as? Boolean ?: true
 - 云端引擎命名空间按模块包名隔离，同名游戏仍沿用现有云端标识冲突处理。存档目录声明变化不自动迁移，不直接把旧版本还原到新位置。
 - scan/settings/saves 各自容错；非法 saves 只关闭存档能力，整个 JSON 无效才同时失效。未声明有效 saves 的旧模块保持原行为。
 
-可运行的四类设置与存档示例见 [tools/runtime-module-example](../tools/runtime-module-example/README.md)，不加入主 App 构建。真实模块需自行验收参数效果和存档格式兼容性。
+可运行的六类设置、卡片分组与存档示例见 [tools/runtime-module-example](../tools/runtime-module-example/README.md)，不加入主 App 构建。真实模块需自行验收参数效果和存档格式兼容性。
 
 ## 12. 游戏目录内文件导入（可选）
 

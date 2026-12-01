@@ -1769,6 +1769,10 @@
     <string name="runtime_settings_unsaved_message">Unsaved setting changes will be lost when you go back.</string>
     <string name="runtime_settings_invalid_overrides">Some saved settings no longer apply to this module and are shown with module defaults.</string>
     <string name="runtime_settings_input_invalid">This value does not match the allowed type or range for this setting.</string>
+    <string name="runtime_settings_choose_file">Choose file</string>
+    <string name="runtime_settings_choose_folder">Choose folder</string>
+    <string name="runtime_settings_resolving_path">Resolving path…</string>
+    <string name="runtime_settings_path_unavailable">Cannot get a shared storage path for this selection. Choose a file or folder from device storage. The module still needs its own storage permission.</string>
     <string name="runtime_capability_loading">Checking runtime module capabilities…</string>
     <string name="runtime_capability_retry">Retry module capability check</string>
     <string name="runtime_capability_unavailable">Module settings or save capabilities cannot be confirmed right now</string>
