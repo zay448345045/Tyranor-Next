@@ -106,6 +106,8 @@ object EnginePluginBootstrap {
             EngineType.RPGMAKER,
             EngineType.RENPY,
             EngineType.RUFFLE,
+            EngineType.GODOT3,
+            EngineType.GODOT4,
             EngineType.IMPACTO,
             EngineType.EASYRPG,
             EngineType.SHIINARIO,

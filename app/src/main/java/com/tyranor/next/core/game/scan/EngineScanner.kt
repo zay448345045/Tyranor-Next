@@ -722,6 +722,13 @@ object EngineScanner {
             ?: localizedText(context, R.string.scan_unnamed_game)
     }
 
+    private fun isLaunchableRom(name: String, size: () -> Long?): Boolean =
+        when (romEngineOf(name)) {
+            null -> false
+            EngineType.RUFFLE -> size()?.let { it > 0L } ?: true
+            else -> true
+        }
+
     private fun romGamesForSaf(
         children: List<SafNode>,
         coverUri: String?,
@@ -730,8 +737,7 @@ object EngineScanner {
     ): List<ScanGame> {
         val roms = children.filter { child ->
             !child.isDirectory &&
-                romEngineOf(child.name) != null &&
-                (romEngineOf(child.name) != EngineType.RUFFLE || child.size == null || child.size > 0L) &&
+                isLaunchableRom(child.name) { child.size } &&
                 (known == null || child.uri.toString() !in known)
         }
         if (roms.isEmpty()) return emptyList()
@@ -762,8 +768,7 @@ object EngineScanner {
     ): List<ScanGame> {
         val roms = children.filter { child ->
             child.isFile &&
-                romEngineOf(child.name) != null &&
-                (romEngineOf(child.name) != EngineType.RUFFLE || child.length() > 0L) &&
+                isLaunchableRom(child.name, child::length) &&
                 (known == null || child.absolutePath !in known)
         }
         if (roms.isEmpty()) return emptyList()
@@ -1671,6 +1676,11 @@ object EngineScanner {
         // 像 MAGES. 但没有 profile 能识别：仍作为 MAGES. 游戏入库（标题标注「暂不支持」），用布局指定的 profile 尝试运行
         ImpactoGameCatalog.unsupportedLayoutFor(impactoEntries, impactoRules)?.let {
             return Detection(EngineType.IMPACTO, 60, it.tryProfile, IMPACTO_MODULE_ALIAS, unsupported = true)
+        }
+        // Godot 宿主会自行枚举根目录的 .pck。已有引擎与逐文件入库的 ROM 保持优先。
+        val godotPack = GodotPack.detect(children, nameOf, { !isDirectory(it) }, headOf)
+        if (godotPack != null && children.none { !isDirectory(it) && isLaunchableRom(nameOf(it)) { sizeOf(it) } }) {
+            return Detection(godotPack.engine, 96, godotPack.name)
         }
         return UNKNOWN_DETECTION
     }

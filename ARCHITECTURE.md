@@ -82,9 +82,9 @@ Schema 导出到 `app/schemas/`。v1→v2 及降级仍允许破坏性恢复并�
 
 ## 4. 扫描与启动编排
 
-1. [EngineScanner](app/src/main/java/com/tyranor/next/core/game/scan/EngineScanner.kt) 遍历已授权根目录，利用真实路径或 SAF 会话读取目录特征，按优先链识别引擎并产出 `ScanGame`；重扫合并保留手动添加记录。MAGES.（impacto）排在优先链最后，识别规则由 `ImpactoGameCatalog` 提供：每次扫描开始前与每次启动前，`ImpactoHostProfiles` 经 `PackageManager.getResourcesForApplication` 只读已安装宿主 APK 的资产 `tyn/profiles.json`（不加载、不执行宿主代码；整份校验，不合格式即放弃），读到时替换内置目录表，宿主未安装或是旧版时用内置目录表，偶发读取失败保留上一次的规则；一次识别只用同一份规则快照。扫描层不依赖 `core/engine/external`，宿主包名在两处各持一份，由 JVM 测试核对。
+1. [EngineScanner](app/src/main/java/com/tyranor/next/core/game/scan/EngineScanner.kt) 遍历已授权根目录，利用真实路径或 SAF 会话读取目录特征，按优先链识别引擎并产出 `ScanGame`；重扫合并保留手动添加记录。MAGES.（impacto）的后置识别规则由 `ImpactoGameCatalog` 提供：每次扫描开始前与每次启动前，`ImpactoHostProfiles` 经 `PackageManager.getResourcesForApplication` 只读已安装宿主 APK 的资产 `tyn/profiles.json`（不加载、不执行宿主代码；整份校验，不合格式即放弃），读到时替换内置目录表，宿主未安装或是旧版时用内置目录表，偶发读取失败保留上一次的规则；一次识别只用同一份规则快照。扫描层不依赖 `core/engine/external`，宿主包名在两处各持一份，由 JVM 测试核对。
 2. UI 处理 Artemis 补丁与 MV/MZ 存档转化等用户确认，调用 [EngineLauncher](app/src/main/java/com/tyranor/next/core/game/launch/EngineLauncher.kt)。
-3. Android 应用、第三方 APK 运行时模块与外部跳转优先分流：安卓游戏按包名直接跳转；`RUNTIME_MODULE` 按 `runtimeModulePackage` 交给显式组件；YU-RIS 交自己的外置宿主 APK（优先于 Winlator 分流，`takeUnless { isExternalEngine }`）；CatSystem2 与手动添加的 PC 交 Winlator；PSP / Nintendo Switch 交外置模拟器；Ren'Py / RPG Maker RGSS / Ruffle（SWF / Flash）交 JoiPlay 外置 APK 模块。它们的权限、目录载荷与错误协议各有契约，不统一伪装成内置宿主。Ruffle 属文件型入口（`launchEntryIsFile`）：文件记录保存 SWF 文件 URI、包装目录记录保存目录 URI，启动前统一解析出 SWF 所在目录，再以 `game` 的 `folder` + `execFile` 交给模块；运行时与存档由插件自行承担，主 App 不接管。
+3. Android 应用、第三方 APK 运行时模块与外部跳转优先分流：安卓游戏按包名直接跳转；`RUNTIME_MODULE` 按 `runtimeModulePackage` 交给显式组件；YU-RIS 交自己的外置宿主 APK（优先于 Winlator 分流，`takeUnless { isExternalEngine }`）；CatSystem2 与手动添加的 PC 交 Winlator；PSP / Nintendo Switch 交外置模拟器；Ren'Py / RPG Maker RGSS / Ruffle（SWF / Flash）/ Godot 3 / 4 交 JoiPlay 外置 APK 模块。它们的权限、目录载荷与错误协议各有契约，不统一伪装成内置宿主。Ruffle 属文件型入口（`launchEntryIsFile`）：文件记录保存 SWF 文件 URI、包装目录记录保存目录 URI，启动前统一解析出 SWF 所在目录，再以 `game` 的 `folder` + `execFile` 交给模块；运行时与存档由插件自行承担，主 App 不接管。
 4. 内置启动解析真实目录及生效设置，检查权限、插件、存档位置和适用补丁；Kirikiri 的 SAF 镜像等特殊路径由 core 负责准备。SD 卡镜像（`KrSafMirror.prepare`，engine 内 `bridge/`）产出 0 字节占位树 + v2 索引 + 类型化 bootstrap/诊断载荷，经 Intent extras（`SAF_MIRROR_INDEX`/`SAF_MIRROR_ROOT`）传给 `:kirikiri2` 宿主；宿主 `NativeBridge.configureSafMirror` 装载会话快照，libc（open/fopen/freopen/stat/rename 等）GOT 钩子按「相对路径改基 → scoped 存档重定向 → 镜像路由（只读 SAF / 写 copy-up，`KrMirrorOpenRouter`）→ libc 原实现」分流，所有权标记与分片锁由 `KrMirrorLocalFiles` 维护，失败以哨兵（-2→EIO）或类型化阶段（`PrepareException`）回传 core/UI。
 5. App 与宿主使用 [LaunchContract.kt](engine/src/main/java/com/core/engine/LaunchContract.kt) 的常量传递 Intent extras。启动结果为 `LaunchResult`；`Success` 表示已发起启动，不代表游戏已显示首帧或能够通关。
 
@@ -99,6 +99,8 @@ Schema 导出到 `app/schemas/`。v1→v2 及降级仍允许破坏性恢复并�
 CMVS 运行库通过 JNI 请求 `CmvsActivity` 打开、读取或关闭存档备注输入。宿主在 Android 主线程管理输入框，运行库按请求 ID 取回结果并负责文本编码与存档写入。单游戏选择的启动配置通过 `launch.cfg` 的 `profile=` 传给运行库，菜单由运行库构建脚本从同一上游版本的作品登记生成。[CMVS 运行库构建与验收记录](docs/CMVS-cmvs-rs引擎接入方案.md#10-运行库更新2026-11-23)
 
 - SystemNNN 在读取游戏文件前解析真实路径并完成共享存储授权。支持绝对路径、文件 URI 及系统外部存储文档 URI。私有 `:systemnnn` 宿主通过显式 Intent 启动，原 Emberfall 独立 APK 的绑定迁为内置类型。游戏资源和存档从生效目录原地读取，存档写回生效目录。原目录不可访问时返回类型化启动错误。App 的 `SystemNnnCopyStore` 负责识别与回收旧副本；宿主接收绝对路径及任务身份，运行中的任务记录随会话退出清理。应用持有副本状态和回收队列。
+
+[GodotPack](app/src/main/java/com/tyranor/next/core/game/scan/GodotPack.kt) 供扫描和启动前复核共用。识别依赖目录根部唯一的小写 `.pck` 条目和包头大版本，`ScanGame` 按目录 URI 入库，`launchTarget` 保存文件名。[GodotExternalEngineModule](app/src/main/java/com/tyranor/next/core/engine/external/GodotExternalEngineModule.kt) 将绝对目录和 JoiPlay JSON 发给固定包名的权限入口，宿主自行枚举游戏包并管理运行窗口、输入和存档。
 
 ### 第三方 APK 运行时模块
 

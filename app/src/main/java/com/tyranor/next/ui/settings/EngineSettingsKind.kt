@@ -57,6 +57,8 @@ internal fun engineSettingsKindOf(engine: EngineType): EngineSettingsKind? = whe
     EngineType.YURIS -> EngineSettingsKind.YURIS
     EngineType.CATSYSTEM2, EngineType.PC -> EngineSettingsKind.WINLATOR
     EngineType.NINTENDO_SWITCH,
+    EngineType.GODOT3,
+    EngineType.GODOT4,
     EngineType.RUNTIME_MODULE,
     EngineType.ANDROID_APP,
     EngineType.UNKNOWN,

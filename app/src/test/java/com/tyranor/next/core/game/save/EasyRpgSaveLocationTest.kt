@@ -9,7 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class EasyRpgSaveLocationTest {
     @get:Rule
@@ -64,5 +67,34 @@ class EasyRpgSaveLocationTest {
         assertEquals(2, GameSaveManager.deleteSaveDirectory(saves, { false }))
         assertEquals("db", ldb.readText())
         assertEquals("tree", lmt.readText())
+    }
+
+    @Test
+    fun importsWrappedSavesZipFlatlyIntoSavesRoot() {
+        val root = temporaryFolder.newFolder()
+        val saves = GameSaveManager.easyRpgSaveLocation(root).directory!!
+        val staging = temporaryFolder.newFolder("extracted")
+
+        val zipBytes = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                zip.putNextEntry(ZipEntry("saves/"))
+                zip.closeEntry()
+                for (slot in listOf("Save01.lsd", "Save15.lsd")) {
+                    zip.putNextEntry(ZipEntry("saves/$slot"))
+                    zip.write("LcfSaveData-$slot".toByteArray())
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+
+        assertEquals(2, GameSaveManager.extractZip(zipBytes.inputStream(), staging))
+        val unwrapped = GameSaveManager.unwrapOuterDirs(staging, EngineType.EASYRPG)
+        val copied = GameSaveManager.importSaveDirectory(saves, { false }) { unwrapped }
+
+        assertEquals(2, copied)
+        assertTrue(File(saves, "Save01.lsd").isFile)
+        assertTrue(File(saves, "Save15.lsd").isFile)
+        assertEquals("LcfSaveData-Save01.lsd", File(saves, "Save01.lsd").readText())
+        assertFalse(File(saves, "saves").exists())
     }
 }
