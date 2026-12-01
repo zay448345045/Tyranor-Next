@@ -2819,20 +2819,12 @@ object EngineLauncher {
             // CatSystem2 / 手动添加的 PC 用 Windows exe 候选（过滤干扰项并按可信度排序）；
             // CatSystem2 额外接受 .bin（Runtime 可能被改名/改扩展名）并优先 cs2.exe。
             // YU-RIS 不在其列：外置宿主直接吃游戏目录，操作面板已不为它显示「启动文件」。
-            EngineType.CATSYSTEM2, EngineType.PC -> {
-                val allowBin = game.engine == EngineType.CATSYSTEM2
-                val candidates = YurisLaunchFiles.candidatesOf(
-                    entries.map { YurisLaunchFiles.ExeCandidate(it.name, it.size) },
-                    launchFileDirName(path, game.title),
-                    allowBin = allowBin,
-                    preferCs2Runtime = game.engine == EngineType.CATSYSTEM2,
-                    manualPc = game.engine == EngineType.PC,
-                )
-                LaunchFileOptions(
-                    names = candidates.map { it.name },
-                    current = LaunchFileCandidates.windowsCurrentName(candidates, game.launchFile, allowBin),
-                )
-            }
+            EngineType.CATSYSTEM2, EngineType.PC -> LaunchFileCandidates.windowsOptions(
+                entries,
+                launchFileDirName(path, game.title),
+                game.engine,
+                game.launchFile,
+            )
             else -> LaunchFileOptions(
                 names = LaunchFileCandidates.krkrNames(entries),
                 current = LaunchFileCandidates.krkrCurrentName(entries, game),

@@ -1,5 +1,6 @@
 package com.tyranor.next.core.game.launch
 
+import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.scan.EngineScanner
 import java.util.Locale
@@ -72,8 +73,26 @@ internal object LaunchFileCandidates {
         }?.name
     }
 
+    /** Windows（PC / CatSystem2）「启动文件」弹窗数据：候选名（排序规则见 [YurisLaunchFiles.candidatesOf]）+ 当前入口名。 */
+    fun windowsOptions(
+        entries: List<Entry>,
+        dirName: String,
+        engine: EngineType,
+        manual: String?,
+    ): LaunchFileOptions {
+        val candidates = YurisLaunchFiles.candidatesOf(
+            entries.map { YurisLaunchFiles.ExeCandidate(it.name, it.size) },
+            dirName,
+            engine,
+        )
+        return LaunchFileOptions(
+            names = candidates.map { it.name },
+            current = windowsCurrentName(candidates, manual, YurisLaunchFiles.allowsBin(engine)),
+        )
+    }
+
     /**
-     * Windows（YU-RIS / PC / CatSystem2）当前入口名：手动（可含子目录）优先，其次自动首选项。
+     * Windows（PC / CatSystem2）当前入口名：手动（可含子目录）优先，其次自动首选项。
      * 子目录手动项不在根目录候选内，原样返回（弹窗不预选）。
      */
     fun windowsCurrentName(

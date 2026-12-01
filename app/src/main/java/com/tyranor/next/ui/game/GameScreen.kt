@@ -2448,7 +2448,7 @@ private fun coverSourcePickerSummary(source: String, enabled: Boolean, needsHika
     else -> stringResource(R.string.game_cover_source_generic_summary)
 }
 
-/** KRKR 专属：选择游戏启动入口文件（目录内 xp3 / exe）。 */
+/** 选择游戏启动入口文件：KRKR 为目录内 xp3 / exe，PC 为 exe，CatSystem2 为 exe / bin。 */
 @Composable
 private fun LaunchFileDialog(
     game: ScanGame,

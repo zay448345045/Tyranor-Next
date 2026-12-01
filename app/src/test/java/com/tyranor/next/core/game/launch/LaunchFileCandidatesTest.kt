@@ -151,6 +151,7 @@ class LaunchFileCandidatesTest {
                 YurisLaunchFiles.ExeCandidate("game.exe", 5000),
             ),
             dirName = "Game",
+            engine = EngineType.PC,
         )
 
         assertEquals(
@@ -200,7 +201,7 @@ class LaunchFileCandidatesTest {
 
         assertNull(
             LaunchFileCandidates.windowsCurrentName(
-                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", allowBin = false),
+                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", engine = EngineType.PC),
                 "game.bin",
                 allowBin = false,
             ),
@@ -208,7 +209,7 @@ class LaunchFileCandidatesTest {
         assertEquals(
             "game.bin",
             LaunchFileCandidates.windowsCurrentName(
-                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", allowBin = true),
+                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", engine = EngineType.CATSYSTEM2),
                 "game.bin",
                 allowBin = true,
             ),
