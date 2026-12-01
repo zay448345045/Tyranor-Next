@@ -40,13 +40,13 @@
 ## 3. 关键决策
 
 1. **数据模型零迁移**：`uri` = 所选目录的 SAF tree URI；`engine = PC`；`launchTarget = "DIR"`；**`launchFile` = 添加时指定的 exe 文件名**（相对目录）。不加新字段、不改 Room 结构（`launchFile` 已存在）。
-2. **启动 exe 解析沿用 YU-RIS 语义**：`launchFile` 优先，否则自动挑（目录名匹配 → 体积最大 → 名称）。添加时必选 exe，保证首启即用；之后可在「启动文件」里切换。
+2. **启动 exe 解析**：`launchFile` 优先，否则自动挑（目录名匹配 → 体积最大 → 名称，安装程序和崩溃处理程序排在最后，见第 8 条）。添加时必选 exe，保证首启即用；之后可在「启动文件」里切换。
 3. **一个 Winlator 目标服务两个引擎**：`EmulatorTarget` 的 `engine: EngineType` 改为 `engines: List<EngineType>`（YURIS + PC），`forEngine` 命中任一即可；**外置跳转支持弹窗仍只列一次 Winlator**（避免重复条目）。
 4. **重扫保护（关键）**：`EngineScanner.rescanLibrary` 当前以扫描结果**重建**整个游戏列表（`activeScanned.map{...}`），会把手动 PC 条目删掉。必须在合并时保留 `engine == PC` 的现存条目（不依赖扫描根、不做 `isGameUnderRoot` 过滤）。
 5. **入队写入**：添加动作走 `MainLibraryViewModel` 的命令队列（与扫描/删除串行），避免「添加后立刻重扫」互相覆盖；UI 立即发布结果（与 `acceptPersistedGames` 同模式）。
 6. **存档/设置显式排除**：`GameSaveManager.resolveSaveLocation` 增加 `PC`（unavailable）；`shouldShowSaveManagement(PC) = false`；`PerGameSettingsScreen` 增加 PC 信息卡。
 7. **引擎页展示（可选但建议）**：`PC` 进 GAL 分组，描述「手动添加的 Windows 游戏，经外置 Winlator 运行」；点击行进入「PC 引擎列表」弹窗（仅 Winlator，与 YU-RIS 同构，用于查看安装状态/跳转下载）。
-8. **exe 检索范围**：目录**根层** exe（过滤 settings/unins/setup/install/update/patch/crack/keygen 与 inst、sdrt 加四位版本号（可带 `_x64`/`_win32`）、UnityCrashHandler32/64；排序：目录名匹配 → 体积降序 → 名称）。子目录/手动输入列为二期。
+8. **exe 检索范围**：目录**根层** exe（过滤 settings/unins/setup/install/update/patch/crack/keygen；排序：目录名匹配 → 体积降序 → 名称；inst、sdrt 加四位数字（可带 `_x64`/`_win32`）、UnityCrashHandler32/64 按整个文件名匹配，排到最后）。列表不含子目录，也没有手动输入。
 9. **权限**：添加时用 SAF 列表（不需要权限）；启动时沿用 `requestAllFilesAccessIfNeeded` 获取真实路径（Winlator 需要）。
 
 ---
@@ -110,8 +110,8 @@
 [游戏页顶栏 + 图标]
   → AppAlertDialog:
       目录行：未选择 → 点击打开 SAF 目录选择器（OpenDocumentTree + takePersistableUriPermission）
-      → 选中后异步列目录：DocumentFile.listFiles() → 过滤 *.exe（排除 settings/unins/setup/install/update/patch/crack/keygen 与 inst、sdrt 加四位版本号（可带 `_x64`/`_win32`）、UnityCrashHandler32/64）
-        → 排序：目录名匹配 → 体积（DocumentFile.length()）降序 → 名称
+      → 选中后异步列目录：DocumentFile.listFiles() → 过滤 *.exe（排除 settings/unins/setup/install/update/patch/crack/keygen）
+        → 排序：目录名匹配 → 体积（DocumentFile.length()）降序 → 名称；安装程序和崩溃处理程序排到最后
         → 弹窗内单选列表（默认选中第一名）
       → 标题输入（默认目录名，可空=目录名）
       → [取消] [添加]（未选目录/exe 时禁用）
@@ -171,7 +171,7 @@
 - `EngineType`/注册表：`forEngine(PC)` 命中 Winlator 且聚合弹窗不重复
 
 **真机验收**
-1. 顶栏图标 → 选目录 → 列出 exe（默认选中目录名匹配/最大）→ 添加 → 游戏页出现 PC 卡（徽标 PC）
+1. 顶栏图标 → 选目录 → 列出 exe（默认选中目录名匹配/最大，有其他候选时不选安装程序和崩溃处理程序）→ 添加 → 游戏页出现 PC 卡（徽标 PC）
 2. 启动 → Winlator 确认框（显示挂载盘符）→ 进入游戏
 3. 详情「启动文件」切换另一个 exe → 再次启动生效
 4. 详情无「存档管理」；单游戏设置仅信息卡
