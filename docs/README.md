@@ -1,8 +1,16 @@
 # docs 目录索引
 
-`docs/` 下的文档是专题方案与历史记录，保留生成时的上下文与结论；当前实现行为以仓库根 [SPEC.md](../SPEC.md) 与 [ARCHITECTURE.md](../ARCHITECTURE.md) 为准。文档未标注状态不代表其内容仍然有效，引用前请对照当前代码与上述两份文档。
+`docs/standards/` 收录 [AGENTS.md](../AGENTS.md#按改动范围阅读规范) 引用的现行开发规范。其他专题方案与历史记录保留生成时的上下文与结论。当前实现行为以仓库根 [SPEC.md](../SPEC.md) 与 [ARCHITECTURE.md](../ARCHITECTURE.md) 为准。文档未标注状态不代表其内容仍然有效，引用前请对照当前代码与上述两份文档。
 
 本索引按类别列出 `docs/*.md`（不含 `docs/adr/`、`docs/reviews/`、`docs/skills/` 与本文件），子目录在末尾单独列出。
+
+## 现行开发规范
+
+- [App 页面与公共组件](standards/ui-components.md)
+- [界面动效、窗口与导航](standards/ui-motion.md)
+- [主题、材质与圆角](standards/ui-theme.md)
+- [书架、藏书阁与游戏盒](standards/game-shelf.md)
+- [构建、授权与发版配置](standards/build-and-release.md)
 
 ## 引擎接入
 
