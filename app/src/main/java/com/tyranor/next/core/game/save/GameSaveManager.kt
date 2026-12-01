@@ -1773,26 +1773,28 @@ class GameSaveManager(private val context: Context) {
 
         /**
          * 剥掉导入包的「外层文件夹」包装：外部存档备份常整包为一层或多层目录
-         * （如 `save/`、`Save/`、`savedata/`，或 `www/save/`），直接复制到存档目录会多套
-         * 一层（`savedata/save/`）导致引擎读不到。只要当前目录「仅含一个子目录」就继续
-         * 下钻（上限 [MAX_UNWRAP_DEPTH] 层）；含散文件或多个条目时视为已是内容根、原样返回。
-         * 下钻后若无可复制内容，由调用方以 `copied == 0` 拦截，不会清空旧存档。
+         * （如 `save/`、`Save/`、`saves/`、`savedata/`，或 `www/save/`），直接复制到存档目录
+         * 会多套一层（如 `savedata/save/`、`saves/saves/`）导致引擎读不到。只要当前目录
+         * 「仅含一个子目录」就继续下钻（上限 [MAX_UNWRAP_DEPTH] 层）；含散文件或多个条目时
+         * 视为已是内容根、原样返回。下钻后若无可复制内容，由调用方以 `copied == 0` 拦截，
+         * 不会清空旧存档。
          *
-         * 语义目录绝不剥离：若唯一子目录是 `original/`（转化留底）或 `deleted/`（删除归置），
-         * 停止下钻——否则会进入该目录内部，绕过 excludeFor 对目录名的过滤，把历史留底/
-         * 已归置文件当成活动存档复制，用旧备份覆盖当前存档。
+         * 语义目录绝不剥离（仅 RPG Maker MV/MZ）：若唯一子目录是 `original/`（转化留底）
+         * 或 `deleted/`（删除归置），停止下钻——否则会进入该目录内部，绕过 excludeFor 对
+         * 目录名的过滤，把历史留底/已归置文件当成活动存档复制，用旧备份覆盖当前存档。
          *
-         * 仅对 RPG Maker MV/MZ 生效：其它引擎的顶层目录（如 `system/`、插件数据目录）可能
-         * 带语义，剥离会改变文件结构；非 RPG 引擎原样返回 [extracted]。
+         * 对 RPG Maker MV/MZ 与 EasyRPG 生效：其它引擎的顶层目录（如 `system/`、插件数据目录）
+         * 可能带语义，剥离会改变文件结构；其余引擎原样返回 [extracted]。
          */
         internal fun unwrapOuterDirs(extracted: File, engine: EngineType): File {
-            if (!RpgSaveFormat.isRpgWebEngine(engine)) return extracted
+            val isRpgWeb = RpgSaveFormat.isRpgWebEngine(engine)
+            if (!isRpgWeb && engine != EngineType.EASYRPG) return extracted
             var current = extracted
             var depth = 0
             while (depth < MAX_UNWRAP_DEPTH) {
                 val only = current.listFiles().orEmpty().singleOrNull() ?: return current
                 if (!only.isDirectory) return current
-                if (isSemanticSaveDirName(only.name)) return current
+                if (isRpgWeb && isSemanticSaveDirName(only.name)) return current
                 current = only
                 depth++
             }
