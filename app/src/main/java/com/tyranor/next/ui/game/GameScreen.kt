@@ -1578,7 +1578,8 @@ internal fun GameActions(
         }
         if ((game.engine == EngineType.RUNTIME_MODULE && runtimeModule?.enabled == true &&
                 (runtimeModule.settings?.items?.isNotEmpty() == true || runtimeModule.fileImports.isNotEmpty())) ||
-            (game.engine != EngineType.RUNTIME_MODULE && game.engine != EngineType.UNKNOWN)
+            (game.engine != EngineType.RUNTIME_MODULE && game.engine != EngineType.UNKNOWN &&
+                game.engine != EngineType.GODOT3 && game.engine != EngineType.GODOT4)
         ) {
             add(
                 GameActionItem(
@@ -3206,6 +3207,7 @@ internal fun EngineType.coverColor(): Color = when (this) {
     EngineType.ANDROID_APP -> Color(0xFF2E7D32)
     EngineType.RENPY -> Color(0xFFE35B84)
     EngineType.RUFFLE -> Color(0xFFC62828)
+    EngineType.GODOT3, EngineType.GODOT4 -> Color(0xFF478CBF)
     EngineType.IMPACTO -> Color(0xFFB3123A)
     EngineType.EASYRPG -> Color(0xFF1B7A43)
     EngineType.SHIINARIO -> Color(0xFF5E477E)

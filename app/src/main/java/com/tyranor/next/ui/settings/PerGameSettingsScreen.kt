@@ -2453,6 +2453,7 @@ private fun PerGameSettingsView(
                             )
                         }
                     }
+                    EngineType.GODOT3, EngineType.GODOT4 -> Unit
                     EngineType.ANDROID_APP -> item {
                         SectionCard(game.engine.displayName) {
                             Text(

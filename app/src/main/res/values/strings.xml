@@ -822,6 +822,7 @@
     <string name="external_rpgm_module_name">RPGM-1.22.00</string>
     <string name="external_ruffle_module_name">Ruffle-1.02.00</string>
     <string name="external_ruffle_resolve_swf_failed">无法定位 SWF 启动文件，Ruffle 模块无法启动</string>
+    <string name="external_godot_pack_unavailable">请确认游戏目录中只有一个扩展名为小写 .pck 的 Godot 游戏包，且与扫描时识别的引擎版本一致。修改目录后请重新扫描。</string>
     <string name="external_engine_settings_file_unavailable">无法读取或更新引擎的 configuration.json。请检查游戏存储权限和可用空间。</string>
     <string name="external_ruffle_shared_configuration_conflict">共用的 configuration.json 与当前 Ruffle 设置冲突。请将此 SWF 及其资源放到独立目录后重新扫描，或调整共用文件中的设置。</string>
     <string name="launch_artemis_settings_unavailable">无法将 Artemis 引擎设置应用到 system.ini。请检查游戏目录的写入权限，以及游戏是否包含 system.ini。</string>

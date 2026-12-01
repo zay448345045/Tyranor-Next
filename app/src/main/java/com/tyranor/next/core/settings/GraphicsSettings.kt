@@ -54,6 +54,8 @@ fun EngineType.graphicsFamily(): GraphicsFamily? = when (this) {
     EngineType.ETHORNELL,
     EngineType.RENPY,
     EngineType.RUFFLE,
+    EngineType.GODOT3,
+    EngineType.GODOT4,
     EngineType.RUNTIME_MODULE,
     EngineType.YURIS,
     EngineType.CATSYSTEM2,

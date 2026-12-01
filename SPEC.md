@@ -187,6 +187,13 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
   - 主 App 的识别（荣耀 PPG-AN00 / Android 17，真实 Steam 数据，详见 `docs/impacto-upstream-only.md` 的 2026-11-18 记录）：添加含 `memo06-pc/` 的目录后识别为「Memories Off 6 ~T-Wave~ (PC)」，简体界面得到 `mo6tw-pc-zhs`；切换界面语言后的全量重扫沿用已入库的 profile，移除后重扫按当时的界面语言重新选（日文界面得到 `mo6tw-pc`，简体界面得到 `mo6tw-pc-zhs`，两个方向都观察过）；宿主 0.1.2 上启动得到「模块版本过旧」提示，且测试包当时没有「所有文件访问」授权却没有被先送去授权页，说明版本检查先于授权门禁。**没有**在真机上完成「主 App 启动 → 宿主 0.2.0 进入游戏」整条链路。
   - 识别规则、变体选择与沿用（`EngineScanner.selectLaunchTarget`）、界面语言到文本语言的映射、版本门槛的判定由 JVM 单测覆盖；「版本检查先于授权门禁」的先后只有上面的真机记录，没有单测；扫描入口把界面语言与库记录交给 `selectLaunchTarget` 的那一小段需要 Context，同样只有真机记录。这不是游戏兼容性验收；上游 profile 对应的游戏没有真实数据进到画面。
 
+### Godot 3 / 4 外置 APK 引擎模块
+
+- 扫描支持共享存储中含独立 Godot 游戏包的目录。根目录须恰有一个小写 `.pck` 后缀条目且为文件，读取完整的版本头，校验 `GDPC` 魔数并按 32 位小端大版本识别 Godot 3 或 4。其它已识别引擎与逐文件入库的 ROM 优先。大写后缀、杂项同名目录、多包目录、源码工程和仅把 PCK 内嵌到可执行文件中的布局不属于此启动路径。
+- 启动前复核文件名和大版本与扫描记录一致。固定以 `cyou.joiplay.runtime.godot3.run` 或 `cyou.joiplay.runtime.godot4.run` 发送到对应包 `cyou.joiplay.runtime.godot3` 或 `cyou.joiplay.runtime.godot4`。最低 APK 版本分别为 1.00.60（10060）和 1.01.00（10100），引擎页下载入口分别打开 [Godot 3 APK](https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/Godot3-Plugin-1.00.60.apk) 与 [Godot 4 APK](https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/Godot4-Plugin-1.01.00.apk)。JoiPlay 主 APK 无需安装。
+- Intent 下发 `game` JSON（标题、ID、目录绝对路径、包名对应的类型及文件名）和空对象形式的 `settings` JSON（使用宿主默认值）。宿主自行扫描目录、申请自身的共享存储访问权限，并管理窗口、输入与存档。主 App 提供扫描与启动，以及引擎页「主机」分类的安装状态和获取入口。
+- 2026-12-01 在 Android 15 ARM64 模拟器上，以两份上述版本的原始 JoiPlay APK 和分别由 Godot 3.6.0、4.6.3 导出的原创 PCK 验证扫描、游戏库启动、场景渲染和触屏输入。兼容性验收范围为这两个样本。
+
 ### ShiinaRio 外置 APK 引擎模块
 
 - 根目录需要 `RIO.INI` 和至少一个匹配 WARC 1.0–1.7 文件头的 `.war` 文件。安装宿主后，扫描从其 APK 资产 `tyn/games.json` 读取已登记的入口映射，唯一方案命中时优先记录对应的 `.exe`，其次记录 `.war`。未安装、目录表不可用或命中多个方案时，仍按游戏目录入库，由宿主解析方案。启动目录型记录时重新读取宿主目录表，可补上安装前未解析的入口。
@@ -424,6 +431,7 @@ App 存档管理与 native 共用 `<游戏根>/savedata` user-root。宿主和 n
 | Winlator 图形加速 | GL/GDI 第一配置槽映射、旧 WineD3D 保留容器渲染器、Box64 合并、全局/单游戏继承与空值、备份往返、save 开关及 GDI 游戏实机验证 |
 | Ruffle / SWF | 一 SWF 一条与包装目录边界（根 index、唯一 SWF、无子目录、既有引擎信号优先）、文件 URI→父目录、`game`/`settings` 契约与类型包装、模块未安装/入口缺失、全局与单游戏覆盖、`configuration.json` 只同步不创建、无存档入口与横屏限制；设备/插件验证待执行 |
 | MAGES.（impacto） | 上游布局按精确大小写的根目录条目识别、`darling` 与全小写 `mo6tw` 不识别；Windows／Steam 版 `game.exe` + `data/` 识别，大小写不符、缺 `game.exe` / `script.cpk` / `mes00.cpk`、档案平铺在根目录、与上游布局同时出现均不识别；语言变体按界面语言（含「跟随系统」的繁体）选择、重扫只在候选仍存在时沿用、候选缺失时回落；有宿主规则时按宿主规则识别（含 `USRDIR/` 子目录）、规则缺失或不合格式时回落内置目录表；未支持布局入库为「暂不支持」并以 `tryProfile` 启动，有歧义的布局仍不列出；`mo6tw-pc*` 的宿主版本提示出现在「所有文件访问」授权之前，其余 profile 不受影响；宿主缺失 / 过期引导；`SETTINGS` 下发；不能以识别通过代替宿主里的游戏运行验收 |
+| Godot 3 / 4 | 两个固定包名与版本门槛、PCK 大版本识别、大小写和多包布局、启动前文件名与大版本复核、权限入口和 JSON 传参、各用实际 PCK 样本验证运行 |
 | ShiinaRio | 宿主缺失仍可扫描；目录文件名忽略大小写；排除普通 WAR、不符或截断的文件头、嵌套封包；核对已安装宿主目录表、无目标记录补查、安装和更新提示、显式组件与设置 JSON、私有存档边界 |
 | EasyRPG | 根目录 `RPG_RT.ldb` + `RPG_RT.lmt` 或 `Easy_RT.edb` + `Easy_RT.emt` 识别（忽略大小写）；`SIRENA-Core/Tyranor-Next-EasyRPG` 安装态与发布页更新提示、`EasyRpgHostContract` 最低版本校验与「所有文件访问」权限门禁；13 项全局设置及单游戏逐项覆盖经 `SETTINGS` JSON 下发；`<游戏目录>/saves/` 存档管理与外置退出确认 |
 | 第三方运行时模块 | 原发现/扫描/绑定行为保持；scan/settings/saves 独立容错、四类单游戏配置隔离与传参、游戏内存档目录事务、WebDAV关闭时退出保护、旧会话确认、模块命名空间与目录变化保护；无全局设置与按键映射入口 |

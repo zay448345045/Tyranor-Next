@@ -215,8 +215,10 @@ class GameSaveManager(private val context: Context) {
         }
         // Ruffle 的 SWF 记录指向文件本身，且外置模块没有 App 可管理的文件存档接口；
         // 先于目录解析返回，避免 SWF 文件 URI 落到「无法解析游戏目录」的误导文案。
-        // MAGES. 与 ShiinaRio 的存档由各自宿主管理，位于宿主专属目录。
-        if (game.engine == EngineType.RUFFLE || game.engine == EngineType.IMPACTO || game.engine == EngineType.SHIINARIO) {
+        // MAGES.、ShiinaRio 与 Godot 的存档由各自宿主管理。
+        if (game.engine == EngineType.RUFFLE || game.engine == EngineType.IMPACTO ||
+            game.engine == EngineType.SHIINARIO || game.engine == EngineType.GODOT3 || game.engine == EngineType.GODOT4
+        ) {
             return SaveLocation(
                 null,
                 R.string.save_location_engine_no_file_interface,
@@ -334,7 +336,7 @@ class GameSaveManager(private val context: Context) {
             // Ren'Py returns its API-gated save location above; exhaustive fallback only.
             EngineType.RENPY,
             // RUFFLE 在函数开头已提前返回（外置模块无 App 可管理的文件存档接口），此分支仅为 when 完备性
-            EngineType.RUFFLE,
+            EngineType.RUFFLE, EngineType.GODOT3, EngineType.GODOT4,
             // 第三方运行时模块无统一存档接口，此分支仅为 when 完备性
             EngineType.RUNTIME_MODULE,
             // ETHORNELL returns its game-local user root above; exhaustive fallback only.

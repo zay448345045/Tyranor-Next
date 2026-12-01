@@ -20,6 +20,8 @@
         <!-- Ren'Py 8.6 运行时（t-satoru-Studio/renpy-android-runtime），内置注册表硬编码 -->
         <package android:name="com.tyranor.runtime.renpy86" />
         <package android:name="cyou.joiplay.runtime.ruffle" />
+        <package android:name="cyou.joiplay.runtime.godot3" />
+        <package android:name="cyou.joiplay.runtime.godot4" />
         <!-- Impacto 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
         <package android:name="com.tyranor.next.impacto" />
         <!-- EasyRPG 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->

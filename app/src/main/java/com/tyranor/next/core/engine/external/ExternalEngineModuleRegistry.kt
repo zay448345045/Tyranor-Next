@@ -13,6 +13,8 @@ object ExternalEngineModuleRegistry {
         RenPy77ExternalEngineModule,
         RpgMakerExternalEngineModule,
         RuffleExternalEngineModule,
+        Godot3ExternalEngineModule,
+        Godot4ExternalEngineModule,
         ImpactoExternalEngineModule,
         EasyRpgExternalEngineModule,
         ShiinaRioExternalEngineModule,

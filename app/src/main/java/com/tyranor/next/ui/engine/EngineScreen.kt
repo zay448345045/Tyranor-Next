@@ -1044,6 +1044,7 @@ private fun engineIconRes(engine: EngineType): Int = when (engine) {
     EngineType.PC -> R.drawable.ic_engine_card_pc
     EngineType.PSP -> R.drawable.ic_engine_card_psp
     EngineType.NINTENDO_SWITCH -> R.drawable.ic_engine_card_switch
+    EngineType.GODOT3, EngineType.GODOT4 -> R.drawable.ic_engine_card_godot
     EngineType.ANDROID_APP, EngineType.RUNTIME_MODULE, EngineType.UNKNOWN -> R.drawable.ic_engine_icon
 }
 
@@ -1113,7 +1114,8 @@ private fun engineTabOf(engine: EngineType): EngineTab = when (engine) {
     EngineType.ETHORNELL, EngineType.CMVS, EngineType.SYSTEMNNN,
     EngineType.RENPY, EngineType.YURIS, EngineType.CATSYSTEM2, EngineType.IMPACTO, EngineType.SHIINARIO -> EngineTab.GAL
     // PC（手动添加，经 Winlator 运行）与主机模拟器同属「主机」分类
-    EngineType.PSP, EngineType.NINTENDO_SWITCH, EngineType.PC -> EngineTab.CONSOLE
+    EngineType.PSP, EngineType.NINTENDO_SWITCH, EngineType.PC,
+    EngineType.GODOT3, EngineType.GODOT4 -> EngineTab.CONSOLE
     // 手动添加的安卓应用不进入引擎页（supportedEngines 未收录），此处仅为 when 完备性
     EngineType.ANDROID_APP -> EngineTab.CONSOLE
     // Flash 属于 Web 时代的格式，与 Tyrano / WebOther / VN 同归「网页」分类
