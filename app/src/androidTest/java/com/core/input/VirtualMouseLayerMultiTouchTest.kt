@@ -410,4 +410,21 @@ class VirtualMouseLayerMultiTouchTest {
         dispatch(layer, event(t, t + 40, MotionEvent.ACTION_UP, pointer(0, 300f, 800f)))
         assertEquals("旋转后新触摸应恢复正常", 1, sink.clicks.size)
     }
+
+    @Test
+    fun dragMovesAreCoalescedByFlushThrottle() {
+        attachedLayer { layer, sink ->
+            instrumentation.waitForIdleSync()
+            val baseline = sink.moves.size
+            val down = SystemClock.uptimeMillis()
+            dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+            for (i in 1..10) {
+                dispatch(layer, event(down, down + i * 4L, MotionEvent.ACTION_MOVE, pointer(0, 900f + i * 10f, 1200f)))
+            }
+            dispatch(layer, event(down, down + 80, MotionEvent.ACTION_UP, pointer(0, 1000f, 1200f)))
+            val moves = sink.moves.size - baseline
+            assertTrue("拖动应至少派发一次 move", moves >= 1)
+            assertTrue("10 次 MOVE 应被 16ms 节流合并（实际 $moves 次）", moves < 10)
+        }
+    }
 }
