@@ -100,15 +100,15 @@ android --sdk=/tmp/androidsdk install --device='adb-AUUEUT3C22008394-f7wkhv._adb
 
 **先核对 APK applicationId 确为 `com.tyranor.next.ethornelltest`，不要覆盖正式 `com.tyranor.next`。** 两个 APK 属于不同包，必须分两次 install；逗号传入一次会被当作同一包 split，出现 `Split null` 重复错误。测试库只提供 arm64-v8a；真实 API 36 / 4KB 设备与 API35 arm64 模拟器可执行，但不等于 API26 / 16KB 验证。
 
-## 2026-12-02 本轮最终设备结果（d9a742f 新库）
+## 2026-12-02 早先设备结果（02c494 库，历史）
 
-本节仅对应随包 `libethornell.so`（26,905,464 字节，SHA-256 `02c49404fa67fc0248a5f8084cfc8f67673192e34df599ef8c7e72b2676be1ee`，source revision `d9a742f4d0ef83f5c4d3e65cbde0663154ac2750`）及本轮宿主。环境为 Pixel_Tablet AVD、Android 15（API 36）、`emulator-5554`、隔离包 `com.tyranor.next.ethornelltest`；下方及历史文档中的旧设备结果不得冒充本库证据。
+本节仅对应当日早先随包库（26,905,464 字节，SHA-256 `02c49404fa67fc0248a5f8084cfc8f67673192e34df599ef8c7e72b2676be1ee`，source revision `d9a742f4d0ef83f5c4d3e65cbde0663154ac2750`），不是当前随包库；当前最终库与载入字体修复证据见 [Ethornell 测试验收记录的最终章节](../../../docs/Ethornell测试验收记录.md#2026-12-02--存档载入字体兼容修复最终随包库)。本节环境为 Pixel_Tablet AVD、Android 15（API 36）、`emulator-5554`、隔离包 `com.tyranor.next.ethornelltest`；下方及历史文档中的旧设备结果不得冒充本库证据。
 
 - `EthornellPrivateActivityTest#closeFixtureNormallyAndReenterAfterAcknowledgedExit`：OK，1 test，7.139 s；同一测试内两轮真实 `closed_event` → `destroy_ack` → 宿主 PID 退出 → 新 PID 重进，成功路径与轮间无测试强杀。此前失败由模拟器“Process system/System UI isn't responding”系统 ANR 弹窗持有窗口焦点、保留 `PAUSE_FOCUS` 导致；选择 Wait 清除环境弹窗后通过，不据此宣称产品关闭 bug 已修复。
 - `EthornellDeviceTest`：SJIS 与 GBK 各自 runner `OK (10 tests)`，实际各为 5 项核心用例通过、5 项 assumption skip。核心覆盖 ABI/build_info、UTF-8/线程/token、严格 GPU 四色/黑底像素与 Surface detach/reattach/旧 generation、原创 BP Closed、合成 VM 全局 user-data。跳过项为未提供 `game_path` 的可选真实样本，以及仅允许 `com.tyranor.next.startuptest` + `startup_test=true` 的 4 项共享存储/Sys80/OFD 测试；skip 不得写成通过。
 - `EthornellPauseDeviceTest`：3/3 通过，3.655 s；只覆盖直接 JNI 的暂停原因、时钟/CANCEL、Surface 与像素，不外推 Activity 焦点、音频路由或商业游戏。
 
-合成 fixture、直接 JNI 与静态哈希结果不等于真实游戏兼容。本轮未验收真实 MotionEvent/Handler 集成、真实菜单焦点交错、真实触控手感或商业样本；完整新库记录、回归失败和既有补丁风险见 [Ethornell 测试验收记录](../../../docs/Ethornell测试验收记录.md#2026-12-02--d9a742f本轮新库)。
+合成 fixture、直接 JNI 与静态哈希结果不等于真实游戏兼容。该早先轮次未验收真实 MotionEvent/Handler 集成、真实菜单焦点交错、真实触控手感或商业样本；完整历史记录、回归失败和既有补丁风险见 [Ethornell 测试验收记录](../../../docs/Ethornell测试验收记录.md#2026-12-02--d9a742f本轮新库)，当前最终库见[载入字体兼容修复章节](../../../docs/Ethornell测试验收记录.md#2026-12-02--存档载入字体兼容修复最终随包库)。
 
 ## 自动合成夹具测试
 

@@ -9,7 +9,7 @@
 3. `0003-public-storage-ofd-writer-lock.patch`：当 `flock(LOCK_EX | LOCK_NB)` 仅返回 `ENOSYS`、`EOPNOTSUPP` 或 `ENOTSUP` 时，在 Android/Linux 尝试全文件非阻塞 `F_OFD_SETLK` 写锁。忙锁、权限错误与其他失败原样拒绝；OFD 失败也拒绝。OFD 锁随宿主持有的文件描述符关闭而释放。
 4. `0006-graph-text-integer-arguments.patch`：图形文本参数允许整数形式的有效内存地址，按当前编码读取该地址或已记录的字符串。越界整数保持原值。
 5. `0007-host-failure-diagnostics-and-user-data-aliases.patch`：宿主失败只向 ABI 发布有界的数值字段（`stop`/`pc`/`offset`/`group`/`id`/`cause`/`origin`/`capability`/`stage`/`errno`），原子写失败按阶段编码，不输出 trace 文本或用户路径；同时把顶层 `BGIError.txt` 与 `bgi-resource/savedata/**` 归入 `bgi-user/`，使载入时的存档与游戏错误日志都落在私有 user-root。
-6. `0008-draw-time-font-id-fallback.patch`：仅在绘制期把未登记的字体 id 回退到宿主自带 `ＭＳ` 字体。存档或 `BGI.gdb` 可能保存 Windows 字体枚举下的 id（例如远大于宿主字体表的编号），此类 id 不再中止游戏；intern、注册与 `B0:CF` 清理仍保持原有严格语义，并补充绘制期回退与既有错误分支的单测。
+6. `0008-draw-time-font-id-fallback.patch`：仅在绘制期容忍未登记的非负字体 id，不再中止游戏；字形仍由宿主字体后端渲染，该 id 不匹配命名字体变换、按默认度量处理。存档或 `BGI.gdb` 可能保存 Windows 字体枚举下的 id（例如远大于宿主字体表的编号），此类 id 因此可通过；负值、测量与注册路径不适用。intern 与注册仍保持严格语义，`B0:CF` 只清空字体文件资源缓存、不重置已登记字体 id。原生子窗口文本（B0:1A）与输入框（B0:20）的字体校验仍严格，并补充绘制期容忍、缓存重置与既有错误分支的单测。
 
 历史补丁 `0004-virtual-user-file-reads.patch` 和 `0005-amachoco-graph-startup-compat.patch` 仅用于旧基线。当前基线自带虚拟根、存档读取映射和 Graph91:00 强制呈现实现。
 

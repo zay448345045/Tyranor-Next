@@ -5,11 +5,11 @@
 | 项目 | 本轮值 |
 | --- | --- |
 | 随包库 | `engine/src/main/jniLibs/arm64-v8a/libethornell.so` |
-| 大小 / SHA-256 | 26,908,312 字节；`41eacf5ef11cd50e78a0dd1f39b67c974a066d8bb6284c4ab63042a03ffc8f49` |
+| 大小 / SHA-256 | 26,908,280 字节；`d63d42256f87ac8429be535c6af482369f2752a6dfa19d3e87f8a4f47be706bb` |
 | 内嵌 source revision | `d9a742f4d0ef83f5c4d3e65cbde0663154ac2750` |
 | 本地补丁 | `0001`、`0002`、`0003`、`0006`、`0007`、`0008`（顺序见 `tools/ethornell/patches/README.md`） |
 | 来源状态 | `dirty=true`；`release_ready=false` |
-| 静态检查 | `verify_provenance.py --local-static --host-tag darwin-x86_64` 退出 0；tools **80/80**；Rust `ethornell-app` **580 passed / 13 ignored**、`ethornell-vm` **353 passed / 1 ignored** |
+| 静态检查 | `verify_provenance.py --local-static --host-tag darwin-x86_64` 退出 0；tools **80/80**；Rust `ethornell-app` **581 passed / 13 ignored**、`ethornell-vm` **353 passed / 1 ignored** |
 
 ### 根因
 
@@ -17,7 +17,7 @@
 
 ### 修复边界
 
-绘制路径（Graph92:9C、Graph92:1C/1D/1E、Graph91:88、Graph91 文本绘制）对未登记字体 id 回退到宿主自带字体；字体 intern、命名注册与 `B0:CF` 清理仍使用严格查找，脚本级无效字体继续返回原错误。绘制本身不按字面选择字形，回退只影响命名变换查找，不改变已有可见排版。
+游戏脚本文本绘制路径（Graph92:9C、Graph92:1C/1D/1E、Graph91:88、Graph91 文本绘制）对未登记的非负字体 id 不再中止，继续以宿主字体渲染；该 id 不匹配命名字体变换，按默认度量处理。负值、测量（91:9B/92:99）与注册路径仍按未登记返回原错误。字体 intern 与命名注册仍使用严格查找。`B0:CF` 只清空字体文件资源，不重置已登记字体 id；原生子窗口文本（B0:1A）与输入框（B0:20）仍严格。绘制本身不按字面选择字形，因此这一容忍不改变既有可见排版。
 
 ### 设备证据（隔离包 `com.tyranor.next.ethornelltest`）
 

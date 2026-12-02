@@ -749,7 +749,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
 diff --git a/crates/ethornell-app/src/lib.rs b/crates/ethornell-app/src/lib.rs
 --- a/crates/ethornell-app/src/lib.rs
 +++ b/crates/ethornell-app/src/lib.rs
-@@ -23189,8 +23191,7 @@
+@@ -23189,8 +23234,7 @@
              self.file_exists_cache.clear();
              self.file_size_cache.clear();
              if !ok {

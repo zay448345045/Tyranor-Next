@@ -24,8 +24,8 @@ implementation sets the forced presentation flag for the Amachoco ABI.
 Commercial-game slot save/readback and format compatibility require separate
 acceptance.
 
-The current bundled arm64-v8a `libethornell.so` is 26,908,312 bytes with SHA-256
-`41eacf5ef11cd50e78a0dd1f39b67c974a066d8bb6284c4ab63042a03ffc8f49`.
+The current bundled arm64-v8a `libethornell.so` is 26,908,280 bytes with SHA-256
+`d63d42256f87ac8429be535c6af482369f2752a6dfa19d3e87f8a4f47be706bb`.
 Its embedded source revision and provenance identify local `ethornell-rs` revision
 `d9a742f4d0ef83f5c4d3e65cbde0663154ac2750`, with local patches 0001, 0002,
 0003, 0006, 0007 and 0008 retained (`dirty=true`, `release_ready=false`). The main-session
@@ -55,10 +55,11 @@ The current library was then exercised on 2026-12-02 on a Lenovo TB375FC
 (`HA2DY81R`, Android 16/API 36) with the same isolated package. A real commercial
 sample that previously aborted in Graph92:9C on a restored Windows font id now opens
 the load screen, and a 120 s private-Activity run reported `OK (1 test)` with the host
-alive to `phase=end` and an unchanged game `BGIError.txt`. A human tap on the game's
-own load-confirmation modal completed the load without a crash. The clean rebuilt
-library repeated the load-screen smoke run with the same result. Injected adb taps
-are not delivered to that game-drawn modal, so the automated pass stops at the modal.
+alive to `phase=end` and an unchanged game `BGIError.txt`. On the same source with
+temporary diagnostics, a human tap on the game's own load-confirmation modal completed
+the load without a crash; the clean rebuilt library repeated the load-screen smoke run
+only. Injected adb taps are not delivered to that game-drawn modal, so the automated
+pass stops at the modal.
 
 `LaunchContract.ETHORNELL_DISPATCH_TOKEN` is a required one-shot random launch token.
 `EthornellDispatchRegistry` persists ISSUED/CLAIMED/TERMINAL/REVOKED under the same JVM

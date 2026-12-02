@@ -7,10 +7,10 @@
     "ndk_host_tag": "darwin-x86_64",
     "system": "Darwin"
   },
-  "build_log": "/tmp/tyranornext-ethornell-d9a742f.89zbQ0/build-final-ndk.log",
-  "build_log_sha256": "fab746d052bad2b78559e492848ef2a353878d702ddcfecc7e017f0cad883d2a",
+  "build_log": "/private/tmp/tyranornext-ethornell-d9a742f.89zbQ0/build-final-ndk3.log",
+  "build_log_sha256": "70270b4640c8ee99336c39bd492fb53abbb93c0e56883cc8d8e483b329bf4635",
   "build_script_sha256": "67faf9f80bea11e5bd68495c5cdd5990a9fd91df583e60341cf502aa1de82cb6",
-  "build_time_utc": "2026-12-02T14:20:35.177411+00:00",
+  "build_time_utc": "2026-12-02T14:42:37.185208+00:00",
   "build_verification": {
     "cargo_target_dir": "/tmp/tyranornext-ethornell-d9a742f.89zbQ0/cargo-target-final",
     "embedded_source_revision_verified": "d9a742f4d0ef83f5c4d3e65cbde0663154ac2750",
@@ -23,8 +23,8 @@
   "crate_artifact": "libethornell_mobile.so",
   "crate_package": "ethornell-mobile",
   "dirty": true,
-  "library_bytes": 26908312,
-  "library_sha256": "41eacf5ef11cd50e78a0dd1f39b67c974a066d8bb6284c4ab63042a03ffc8f49",
+  "library_bytes": 26908280,
+  "library_sha256": "d63d42256f87ac8429be535c6af482369f2752a6dfa19d3e87f8a4f47be706bb",
   "local_patches": [
     {
       "base_revision": "d9a742f4d0ef83f5c4d3e65cbde0663154ac2750",
@@ -62,27 +62,36 @@
       "target_source_file": "crates/ethornell-vm/src/lib.rs"
     },
     {
+      "applies_after": [
+        "0001-user-data-double-bgi-resource.patch",
+        "0002-game-local-savedata.patch",
+        "0003-public-storage-ofd-writer-lock.patch",
+        "0006-graph-text-integer-arguments.patch"
+      ],
       "base_revision": "d9a742f4d0ef83f5c4d3e65cbde0663154ac2750",
       "path": "tools/ethornell/patches/0007-host-failure-diagnostics-and-user-data-aliases.patch",
       "reason": "Publish bounded numeric host failure diagnostics (origin, capability, atomic-write stage, errno) and alias BGIError.txt plus bgi-resource/savedata entries onto the descriptor-verified bgi-user root; no trace text or user paths cross the ABI.",
-      "sha256": "2d3dca04c87b7ce3e58ac083c69853fd29cf8527ce5e7d078b99b2021fbf7015",
+      "sha256": "12f990ee6a936f201aa4ecaff859055994400b1d8b3e2e244452a73c3b402a21",
       "target_source_files": {
         "crates/ethornell-app/src/file_policy.rs": "47fe82bb0f68c7682aa59ad88f939883484218ea507f61ac50c2350297e12058",
         "crates/ethornell-app/src/host_runtime.rs": "0e53bff487caf37659fb105172cad6dcb14693e0cf30dfaffbcbe169f878f9b4",
-        "crates/ethornell-app/src/lib.rs": "6b015ef5523359050785cd0010c228408b1f59efa95334101700d7642572f24d",
+        "crates/ethornell-app/src/lib.rs": "1d8039b8d7e2106fd0c0ae56c4ea2a24c4f44c7e120b4e6fb57079d6328455e0",
         "crates/ethornell-mobile/src/lib.rs": "d71badb48e5eeb8145bc8a57592c1690799e3d412714487f4db0775c00a89ef0"
       }
     },
     {
+      "applies_after": [
+        "0007-host-failure-diagnostics-and-user-data-aliases.patch"
+      ],
       "base_revision": "d9a742f4d0ef83f5c4d3e65cbde0663154ac2750",
       "path": "tools/ethornell/patches/0008-draw-time-font-id-fallback.patch",
-      "reason": "At draw time only, fall back unknown font face ids to the host stock faces so BGI.gdb/save files from a wider Windows font enumeration no longer abort the game; interning, registration and B0:CF keep strict semantics, with unit tests and updated draw error expectations.",
-      "sha256": "c805eb383ed68929d26d98ac0d95caae058c635623c42cb9cd264ac6cdc7055c",
+      "reason": "Tolerate unknown non-negative font ids on script text draw paths so BGI.gdb/save state from a wider Windows font enumeration no longer aborts the game; negative ids, measurement and registration stay strict, B0:CF keeps file-resource reset without dropping interned ids, and draw/B0:CF tests cover the behavior.",
+      "sha256": "2588c3043a7d2aa2c5eeee74ed7a9ef6ef8fab121144e0b83e18830a42f92071",
       "target_source_files": {
-        "crates/ethornell-app/src/lib.rs": "6b015ef5523359050785cd0010c228408b1f59efa95334101700d7642572f24d",
+        "crates/ethornell-app/src/lib.rs": "03493d0389491a85ad835a5778144432b3ebb21bb3d8322062b72ae046522e44",
         "crates/ethornell-app/src/native_graph_sys91.rs": "1cb3129afafff45568f82044697d06cead1cfab3d57b738ee16eea98a3dc5f55",
         "crates/ethornell-app/src/native_graph_sys92.rs": "1668419b66cffc15395c4aa18f7ba97bc814595186feaa28bfe35a130406c8de",
-        "crates/ethornell-app/src/native_user.rs": "0b48d2ec30a69c72ea875525b93cb553666212cc26e52da0b6170ba4fe6a63f8",
+        "crates/ethornell-app/src/native_user.rs": "8f2074b3b73a660ef692802ba7856d83bb096f190106fa8e3ab4d71f408f7cdc",
         "crates/ethornell-app/src/text.rs": "e1b3a6b9a51b8c09d8cf5e3100e6f2e581a4e91b650e21535a22a87e4d23e4ac"
       }
     }
@@ -140,7 +149,7 @@
     "crates/ethornell-app/src/host_installer.rs": "19d83dbef9810ef4ca22193945cb3f9d79751d9fe32482bd7eb9c7d4155053fe",
     "crates/ethornell-app/src/host_runtime.rs": "0e53bff487caf37659fb105172cad6dcb14693e0cf30dfaffbcbe169f878f9b4",
     "crates/ethornell-app/src/input_state.rs": "8fc5eaff9c9c951affad52d2547df241dc6e73e05ab30d8bf9e863e6a5f281ae",
-    "crates/ethornell-app/src/lib.rs": "6b015ef5523359050785cd0010c228408b1f59efa95334101700d7642572f24d",
+    "crates/ethornell-app/src/lib.rs": "03493d0389491a85ad835a5778144432b3ebb21bb3d8322062b72ae046522e44",
     "crates/ethornell-app/src/mp4_movie.rs": "5b35045c176ef4760d1da4cfb3467cab425d144543202a5ed1d389a31278badd",
     "crates/ethornell-app/src/mp4_movie/codecs.rs": "df72be3b2f8b97a129d5e6980e7f10b4361cd8d8ec7263f3f8fbb9702d953b8d",
     "crates/ethornell-app/src/mp4_movie/vita_hw.rs": "03420b667faa4e7694872bcac894c11ccd5df67cdfd8acfd3a6c5c9b44a6648e",
@@ -170,7 +179,7 @@
     "crates/ethornell-app/src/native_sprite_mask.rs": "06b89c8553cf1e97c60fe5e1ace4cbc692444e0aa661b23157bf67d48e096f50",
     "crates/ethornell-app/src/native_sprite_perspective.rs": "5cb8afb73b21cf52954caf7d1f8ff7900ac28b9479cc66b3164dbeca2eb21ee1",
     "crates/ethornell-app/src/native_system.rs": "c1b21cde01a03733f927839a74f822355ae51aeb03ceb12145080eb110ad815e",
-    "crates/ethornell-app/src/native_user.rs": "0b48d2ec30a69c72ea875525b93cb553666212cc26e52da0b6170ba4fe6a63f8",
+    "crates/ethornell-app/src/native_user.rs": "8f2074b3b73a660ef692802ba7856d83bb096f190106fa8e3ab4d71f408f7cdc",
     "crates/ethornell-app/src/object_inspector.rs": "bf00256631513f014fe2c017106552b4f4fe98a24d70c863282e1219aa4bb885",
     "crates/ethornell-app/src/perspective_blit.rs": "c155dc935a953420236dd1d0f024eb505b7056a6cfd3d46d70f2c3863519cdc6",
     "crates/ethornell-app/src/platform.rs": "3786ed5c91206f53be877a3d0f499e79130b666fdca3f1a11e0e11b64fe57c31",
@@ -505,7 +514,8 @@
   },
   "source_inventory_file_count": 411,
   "source_inventory_policy": "cargo-workspace-build-inputs-v1",
-  "source_inventory_sha256": "cf133bef8520ccc703bc7c09ad25e3f6cc8a15e995ee774347a6f02c80e83c5c",
+  "source_inventory_sha256": "13db2039712048a54163ebe2d13c2653510690d609ed5e0de6b46a40eefc8fbb",
+  "source_inventory_state": "patched-worktree",
   "source_repository": "https://github.com/Weiss-UltimateSavior/ethornell-rs.git",
   "source_revision": "d9a742f4d0ef83f5c4d3e65cbde0663154ac2750",
   "strip_command": "/Users/weiss/Library/Android/sdk/ndk/28.0.13004108/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-strip --strip-unneeded -o /tmp/tyranornext-ethornell-d9a742f.89zbQ0/final-dist/libethornell.so /tmp/tyranornext-ethornell-d9a742f.89zbQ0/final-jniLibs/arm64-v8a/libethornell_mobile.so",
