@@ -349,7 +349,7 @@ private fun RuntimeModuleSettingsView(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (screenState != RuntimeSettingsScreenState.Content) item(key = "runtime_settings_state") {
+            if (screenState != RuntimeSettingsScreenState.Content) item(key = "runtime_settings:state") {
                 Column(Modifier.then(listItemMotion())) {
                     BlurCrossfade(targetState = screenState, label = "runtimeSettingsState") { state ->
                         when (state) {
@@ -381,7 +381,7 @@ private fun RuntimeModuleSettingsView(
                     }
                 }
             }
-            item(key = "runtime_settings_save_error") {
+            item(key = "runtime_settings:save_error") {
                 Column(Modifier.then(listItemMotion())) {
                     ExpandVisibility(visible = saveError) {
                         StatusCard(stringResource(if (saveDescriptorChanged) R.string.runtime_settings_descriptor_changed else R.string.runtime_settings_save_failed))
