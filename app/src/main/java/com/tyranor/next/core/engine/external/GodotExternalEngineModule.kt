@@ -5,6 +5,7 @@ import android.content.Intent
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.scan.GodotPack
+import com.tyranor.next.core.settings.GodotSettings
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -39,9 +40,17 @@ internal sealed class GodotExternalEngineModule(
     override fun buildLaunchIntent(context: Context, request: ExternalEngineLaunchRequest): Intent =
         Intent(action).setPackage(packageName).apply {
             putExtra(ExternalEngineContract.GAME, buildGameJson(request))
-            // Both modules require a settings JSON string. Missing gamepad options use their defaults.
-            putExtra(ExternalEngineContract.SETTINGS, "{}")
+            putExtra(ExternalEngineContract.SETTINGS, buildSettingsJson(request.resolvedSettings?.godot))
         }
+
+    internal fun buildSettingsJson(settings: GodotSettings? = null): String {
+        val values = settings ?: GodotSettings.Defaults
+        val others = JSONObject()
+            .put("diagonalMovement", JSONObject().put("boolean", values.diagonalMovement == true))
+            .put("hideGamepad", JSONObject().put("boolean", values.hideGamepad == true))
+            .put("hapticFeedback", JSONObject().put("boolean", values.hapticFeedback == true))
+        return JSONObject().put("others", others).toString()
+    }
 
     internal fun buildGameJson(request: ExternalEngineLaunchRequest): String {
         val folder = File(request.gameDirectoryPath)

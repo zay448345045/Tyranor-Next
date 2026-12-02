@@ -271,6 +271,16 @@ object PerGameSettingsStore {
         return runCatching { GameOverridePartitions.assemble(row) }.getOrDefault(JSONObject())
     }
 
+    fun toGodotOverride(blob: JSONObject?): GodotSettings =
+        GodotSettings.fromJson(blob?.optJSONObject(GameOverridePartitions.KEY_GODOT_SETTINGS))
+
+    fun setGodotOverride(context: Context, gameId: String, settings: GodotSettings) {
+        val values = settings.toJson()
+        update(context, gameId) {
+            put(GameOverridePartitions.KEY_GODOT_SETTINGS, values.takeIf { it.length() > 0 })
+        }
+    }
+
     fun toShiinaRioOverride(blob: JSONObject?): ShiinaRioSettings =
         ShiinaRioSettings.fromJson(blob?.optJSONObject(GameOverridePartitions.KEY_SHIINARIO_SETTINGS))
 

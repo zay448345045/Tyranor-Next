@@ -831,6 +831,12 @@
     <string name="external_easyrpg_module_name">EasyRPG</string>
     <string name="external_shiinario_module_name">ShiinaRio</string>
     <string name="engine_settings_shiinario_title">ShiinaRio engine settings</string>
+    <string name="engine_settings_godot3_title">Godot 3 engine settings</string>
+    <string name="engine_settings_godot4_title">Godot 4 engine settings</string>
+    <string name="engine_settings_godot_gamepad">Virtual gamepad</string>
+    <string name="engine_settings_godot_diagonal_movement">Diagonal virtual stick input</string>
+    <string name="engine_settings_godot_hide_gamepad">Hide on-screen gamepad</string>
+    <string name="engine_settings_godot_haptic_feedback">Touch control vibration</string>
     <string name="engine_settings_shiinario_player">Player preferences</string>
     <string name="engine_settings_shiinario_scaling">Scaling filter</string>
     <string name="engine_settings_shiinario_scaling_sharp">Sharp</string>
