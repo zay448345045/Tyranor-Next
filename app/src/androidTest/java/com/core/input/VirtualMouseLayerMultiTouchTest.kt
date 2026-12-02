@@ -631,6 +631,9 @@ class VirtualMouseLayerMultiTouchTest {
             Thread.sleep(50)
             instrumentation.waitForIdleSync()
             assertEquals("10 次 MOVE 应合并为一次刷新", baseline + 1, sink.moves.size)
+            // 最终坐标应反映最后一次 MOVE（向右累计），可识别移动丢失。
+            assertTrue("刷新后的坐标应反映最后一次移动", sink.moves.last()[0] > layer.width * 0.5f)
+            assertTrue("坐标不应超出累计位移范围", sink.moves.last()[0] < layer.width * 0.5f + 200f)
         }
     }
 }
