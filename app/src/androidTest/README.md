@@ -281,7 +281,7 @@ BGI 游戏目录存档回归使用 `EthornellSaveDeviceTest`（旧私有数据�
 
 ## 虚拟鼠标层合成手势
 
-`com.core.input.VirtualMouseLayerMultiTouchTest` 用合成 `MotionEvent` 覆盖单指拖动/点按、长按右键、双指滚动/快速点按、三指后恢复、`ACTION_CANCEL` 清理、真实鼠标放行与关闭取消。长按与 16ms 节流用例通过 `ActivityScenario` + `ComponentActivity` 提供真实窗口（未 attach 的 View 上 `postDelayed` 只入队不调度）。不依赖游戏样本与触摸硬件，使用默认 debug 包：
+`com.core.input.VirtualMouseLayerMultiTouchTest` 用合成 `MotionEvent` 覆盖单指拖动/点按、长按右键、双指滚动/快速点按、三指后恢复、`ACTION_CANCEL` 清理（move/wheel）、16ms 节流、慢速累计滚动、reset、syncCursor、真实鼠标放行与关闭取消。长按、取消与节流用例通过 `ActivityScenario` + `ComponentActivity` 提供真实窗口（未 attach 的 View 上 `postDelayed` 只入队不调度）。不依赖游戏样本与触摸硬件，使用默认 debug 包：
 
 ```bash
 adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk
