@@ -285,4 +285,112 @@ class VirtualMouseLayerMultiTouchTest {
         assertFalse("真实鼠标事件必须放行给宿主", handled)
         assertTrue("放行的鼠标事件不应产生虚拟光标动作", sink.clicks.isEmpty() && sink.wheels.isEmpty())
     }
+
+    @Test
+    fun threeFingerGestureReleasesPointerStateForNextTouch() {
+        val sink = RecordingSink()
+        val layer = newLayer(sink)
+        val down = SystemClock.uptimeMillis()
+        dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+        dispatch(
+            layer,
+            event(down, down + 16, MotionEvent.ACTION_POINTER_DOWN, pointer(0, 900f, 1200f), pointer(1, 800f, 1200f), actionIndex = 1),
+        )
+        dispatch(
+            layer,
+            event(
+                down, down + 32, MotionEvent.ACTION_POINTER_DOWN,
+                pointer(0, 900f, 1200f), pointer(1, 800f, 1200f), pointer(2, 700f, 1200f),
+                actionIndex = 2,
+            ),
+        )
+        // 依次抬起 A、B，最后抬起未跟踪的 C：状态必须复位，否则 pid1 永久残留。
+        dispatch(
+            layer,
+            event(
+                down, down + 48, MotionEvent.ACTION_POINTER_UP,
+                pointer(0, 900f, 1200f), pointer(1, 800f, 1200f), pointer(2, 700f, 1200f),
+                actionIndex = 0,
+            ),
+        )
+        dispatch(
+            layer,
+            event(
+                down, down + 64, MotionEvent.ACTION_POINTER_UP,
+                pointer(1, 800f, 1200f), pointer(2, 700f, 1200f),
+                actionIndex = 0,
+            ),
+        )
+        dispatch(layer, event(down, down + 80, MotionEvent.ACTION_UP, pointer(2, 700f, 1200f)))
+
+        // 新触摸应恢复正常：能再次产生左键，而不是被残留 pid1 整体放行。
+        val t = SystemClock.uptimeMillis()
+        dispatch(layer, event(t, t, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+        dispatch(layer, event(t, t + 40, MotionEvent.ACTION_UP, pointer(0, 900f, 1200f)))
+        assertEquals("三指结束后新触摸应恢复左键", 1, sink.clicks.size)
+    }
+
+    @Test
+    fun twoFingerSubSlopJitterEmitsRightClickWithoutWheel() {
+        val sink = RecordingSink()
+        val layer = newLayer(sink)
+        val down = SystemClock.uptimeMillis()
+        dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+        dispatch(
+            layer,
+            event(down, down + 16, MotionEvent.ACTION_POINTER_DOWN, pointer(0, 900f, 1200f), pointer(1, 800f, 1200f), actionIndex = 1),
+        )
+        // 质心只抖动 1px：不应被当成滚轮，抬起时按双指快速点按处理。
+        dispatch(
+            layer,
+            event(down, down + 32, MotionEvent.ACTION_MOVE, pointer(0, 900f, 1201f), pointer(1, 800f, 1201f)),
+        )
+        dispatch(
+            layer,
+            event(down, down + 64, MotionEvent.ACTION_POINTER_UP, pointer(0, 900f, 1201f), pointer(1, 800f, 1201f), actionIndex = 1),
+        )
+        dispatch(layer, event(down, down + 80, MotionEvent.ACTION_UP, pointer(0, 900f, 1201f)))
+
+        assertTrue("子 slop 抖动不应产生滚轮", sink.wheels.isEmpty())
+        assertEquals("双指快速点按应发右键", 1, sink.rightClicks.size)
+    }
+
+    @Test
+    fun cancelClearsPendingMoveAndWheel() {
+        attachedLayer { layer, sink ->
+            instrumentation.waitForIdleSync()
+            val down = SystemClock.uptimeMillis()
+            dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+            dispatch(layer, event(down, down + 16, MotionEvent.ACTION_MOVE, pointer(0, 1000f, 1200f)))
+            dispatch(layer, event(down, down + 32, MotionEvent.ACTION_MOVE, pointer(0, 1100f, 1200f)))
+            dispatch(layer, event(down, down + 48, MotionEvent.ACTION_CANCEL, pointer(0, 1100f, 1200f)))
+            val movesAfterCancel = sink.moves.size
+            val wheelsAfterCancel = sink.wheels.size
+            Thread.sleep(50)
+            instrumentation.waitForIdleSync()
+            assertEquals("CANCEL 后不应补发 move", movesAfterCancel, sink.moves.size)
+            assertEquals("CANCEL 后不应补发 wheel", wheelsAfterCancel, sink.wheels.size)
+        }
+    }
+
+    @Test
+    fun firstLayoutAfterActivateSyncsCursorToCenter() {
+        attachedLayer { _, sink ->
+            instrumentation.waitForIdleSync()
+            assertTrue("首次布局后应同步光标位置", sink.moves.isNotEmpty())
+            val last = sink.moves.last()
+            assertTrue("不应停留在 (0,0)", last[0] > 0f && last[1] > 0f)
+        }
+    }
+
+    @Test
+    fun tappingHandleTogglesCursorMode() {
+        val sink = RecordingSink()
+        val layer = newLayer(sink)
+        // 默认手柄位置 0.055w / 0.48h（1080x2400 布局下约 59,1152）。
+        val down = SystemClock.uptimeMillis()
+        dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 59f, 1152f)))
+        dispatch(layer, event(down, down + 40, MotionEvent.ACTION_UP, pointer(0, 59f, 1152f)))
+        assertFalse("单击手柄应关闭光标模式", layer.isActive)
+    }
 }
