@@ -141,7 +141,10 @@ class VirtualMouseLayer(
             pendingY = cursorY()
             flushNow()
         } else {
-            pendingX = Float.NaN
+            // 关闭时先取消进行中的手势与长按任务，再按出口契约释放按压：
+            // 否则按下后 350ms 内关闭，长按回调不检查 active，仍会补发一次右键。
+            cancelGesture()
+            sink.cancel()
         }
         invalidate()
     }

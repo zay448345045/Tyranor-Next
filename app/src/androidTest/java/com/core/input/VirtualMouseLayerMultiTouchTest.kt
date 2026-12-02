@@ -193,6 +193,21 @@ class VirtualMouseLayerMultiTouchTest {
     }
 
     @Test
+    fun disablingMidGestureCancelsPendingPressAndSuppressesClick() {
+        val sink = RecordingSink()
+        val layer = newLayer(sink)
+        val down = SystemClock.uptimeMillis()
+        dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+
+        // 按下后立刻关闭光标：应取消手势与长按任务，并按出口契约释放按压。
+        instrumentation.runOnMainSync { layer.setActive(false) }
+        assertTrue("关闭光标应通知出口释放按压", sink.cancels >= 1)
+
+        dispatch(layer, event(down, down + 40, MotionEvent.ACTION_UP, pointer(0, 900f, 1200f)))
+        assertTrue("关闭后不应再派发左键", sink.clicks.isEmpty())
+    }
+
+    @Test
     fun realMouseEventsArePassedThroughToTheHost() {
         val sink = RecordingSink()
         val layer = newLayer(sink)
