@@ -5,6 +5,7 @@ import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.settings.AppSettingsStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -335,6 +336,67 @@ class MainLibraryStateReducerTest {
         assertEquals("boot.xp3", afterLaunchFile.games.single().launchFile)
         assertEquals("最终标题", afterLaunchFile.games.single().title)
         assertEquals("207379", afterLaunchFile.games.single().nextmoeId)
+    }
+
+    @Test
+    fun coverUpdateReusesListsThatDoNotContainTheGame() {
+        val state = MainLibraryUiState(
+            games = listOf(first, second),
+            recentGames = listOf(second.copy(openTime = 321L)),
+            quickLaunch = emptyList(),
+            loaded = true,
+        )
+        val covered = first.copy(coverUri = "file:///new.jpg", coverSource = AppSettingsStore.COVER_SOURCE_CUSTOM)
+
+        val result = MainLibraryStateReducer.applyCoverUpdate(state, null, covered)
+
+        assertNotSame(state.games, result.games)
+        assertEquals("file:///new.jpg", result.games.single { it.uri == first.uri }.coverUri)
+        // 最近打开与快捷启动不包含这张封面所属的游戏：直接复用原列表实例，不复制也不重组。
+        assertSame(state.recentGames, result.recentGames)
+        assertSame(state.quickLaunch, result.quickLaunch)
+    }
+
+    @Test
+    fun noOpCoverAndScrapedUpdatesReturnTheSameState() {
+        val state = MainLibraryUiState(
+            games = listOf(first, second),
+            recentGames = listOf(first.copy(openTime = 123L)),
+            quickLaunch = listOf(first),
+            loaded = true,
+        )
+
+        // 字段都相同（例如同名封面被重复写入）：不应产生新状态、也不应触发页面重组。
+        assertSame(state, MainLibraryStateReducer.applyCoverUpdate(state, null, first.copy()))
+        assertSame(state, MainLibraryStateReducer.applyScrapedGame(state, first.copy()))
+        assertSame(state, MainLibraryStateReducer.renameGame(state, first.uri, first.title))
+        assertSame(state, MainLibraryStateReducer.updateLaunchFile(state, first.uri, first.launchFile))
+    }
+
+    @Test
+    fun scrapedCoverOnlyReplacesTheMatchingEntry() {
+        val secondRecent = second.copy(openTime = 456L)
+        val state = MainLibraryUiState(
+            games = listOf(first, second),
+            recentGames = listOf(secondRecent),
+            quickLaunch = listOf(first),
+            loaded = true,
+        )
+        val scraped = second.copy(
+            coverUri = "file:///scraped.jpg",
+            coverSource = AppSettingsStore.COVER_SOURCE_VNDB,
+            vndbId = "v123",
+        )
+
+        val result = MainLibraryStateReducer.applyScrapedGame(state, scraped)
+
+        assertSame(state.quickLaunch, result.quickLaunch)
+        assertNotSame(state.games, result.games)
+        assertNotSame(state.recentGames, result.recentGames)
+        assertEquals("file:///scraped.jpg", result.games.last().coverUri)
+        // 最近打开的副本保留自己的 openTime，并同步封面。
+        assertEquals("file:///scraped.jpg", result.recentGames.single().coverUri)
+        assertEquals(456L, result.recentGames.single().openTime)
     }
 
     private fun game(id: String, title: String) = ScanGame(

@@ -1,6 +1,7 @@
 package com.tyranor.next.core.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.core.engine.EnginePrefs
 import com.core.engine.LaunchContract
 import com.tyranor.next.core.engine.EngineType
@@ -600,7 +601,7 @@ object EngineSettingsStore {
     /** winlator-cn `Box64Preset.CUSTOM` 形态（用户自定义预设，仅回读校验用）。 */
     private val WINLATOR_BOX64_CUSTOM_PATTERN = Regex("^CUSTOM-\\d+$")
 
-    /** 被删实现遗留的 Winlator prefs 键（一次性清理；不含当前实现使用的键）。 */
+    /** 被删实现遗留的 Winlator prefs 键，含三项与当前实现同名的键。 */
     private val WINLATOR_LEGACY_KEYS = listOf(
         "winlator_locale",
         "winlator_dx_accel",
@@ -627,6 +628,7 @@ object EngineSettingsStore {
     )
     private const val KEY_WINLATOR_LEGACY_CLEANED = "winlator_legacy_clean_version"
     private const val WINLATOR_LEGACY_CLEAN_VERSION = 3
+    private val winlatorPrefsLock = Any()
 
     // RPG Maker RGSS 外置模块取值域（对齐 JoiPlay utilities/f.java；verticalAlign 对齐插件默认）
     const val RPG_WINDOW_SIZE_DEFAULT = "640x480"
@@ -1076,10 +1078,9 @@ object EngineSettingsStore {
         var save: Boolean = false,
     )
 
-    fun loadWinlator(c: Context): Winlator {
-        val p = prefs(c)
+    fun loadWinlator(c: Context): Winlator = withWinlatorPrefs(c) { p ->
         val d = Winlator()
-        return Winlator(
+        Winlator(
             containerId = p.getInt(KEY_WINLATOR_CONTAINER_ID, d.containerId).coerceAtLeast(0),
             containerName = p.getString(KEY_WINLATOR_CONTAINER_NAME, d.containerName).orEmpty().trim(),
             graphicsDriver = normalizeWinlatorGraphicsDriver(p.getString(KEY_WINLATOR_GRAPHICS_DRIVER, d.graphicsDriver)),
@@ -1092,13 +1093,17 @@ object EngineSettingsStore {
         )
     }
 
-    /**
-     * 一次性清理被删实现遗留的 Winlator prefs 键（应用启动时调用，版本号保证每轮只跑一次）。
-     * 含与当前实现同名的图形驱动/分辨率/Box64 预设（被删实现写入的值清回默认「跟随容器配置」）
-     * 与已下线的「追加启动参数」键；其余当前实现的键不在清理范围内。
-     */
-    fun cleanupLegacyWinlatorKeys(c: Context) {
-        val p = prefs(c)
+    fun cleanupLegacyWinlatorKeys(c: Context) = withWinlatorPrefs(c) { }
+
+    /** 标记与旧键在同一次编辑中更新；首次读取、保存和显式清理使用同一把锁。 */
+    private inline fun <T> withWinlatorPrefs(c: Context, access: (SharedPreferences) -> T): T =
+        synchronized(winlatorPrefsLock) {
+            val p = prefs(c)
+            cleanupLegacyWinlatorKeys(p)
+            access(p)
+        }
+
+    private fun cleanupLegacyWinlatorKeys(p: SharedPreferences) {
         if (p.getInt(KEY_WINLATOR_LEGACY_CLEANED, 0) >= WINLATOR_LEGACY_CLEAN_VERSION) return
         val editor = p.edit()
         WINLATOR_LEGACY_KEYS.forEach(editor::remove)
@@ -1109,8 +1114,8 @@ object EngineSettingsStore {
         editor.apply()
     }
 
-    fun saveWinlator(c: Context, w: Winlator) {
-        prefs(c).edit().apply {
+    fun saveWinlator(c: Context, w: Winlator): Unit = withWinlatorPrefs(c) { p ->
+        p.edit().apply {
             putInt(KEY_WINLATOR_CONTAINER_ID, w.containerId.coerceAtLeast(0))
             putString(KEY_WINLATOR_CONTAINER_NAME, w.containerName.trim())
             putString(KEY_WINLATOR_GRAPHICS_DRIVER, normalizeWinlatorGraphicsDriver(w.graphicsDriver))

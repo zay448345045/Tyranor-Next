@@ -147,6 +147,102 @@ class GameFilteringTest {
         assertEquals(listOf("B 游戏", "A 游戏"), filtered.map { it.title })
     }
 
+    @Test
+    fun sortKeepsInputOrderForEqualKeysInEveryMode() {
+        // 预计算键后仍须保持稳定排序：键相同的游戏按输入顺序排列，两种输入顺序都成立。
+        val first = game("Same", EngineType.KIRIKIRI, openTime = 500)
+        val second = game("same", EngineType.KIRIKIRI, openTime = 500)
+        val modes = listOf(
+            GameFilterOptions.GAME_SORT_ALPHA,
+            GameFilterOptions.GAME_SORT_BRACKET_TAG,
+            GameFilterOptions.GAME_SORT_ENGINE,
+            GameFilterOptions.GAME_SORT_RECENT,
+        )
+
+        modes.forEach { mode ->
+            assertEquals(mode, listOf(first, second), sortGames(listOf(first, second), mode))
+            assertEquals(mode, listOf(second, first), sortGames(listOf(second, first), mode))
+        }
+    }
+
+    @Test
+    fun sortMatchesPerComparisonReferenceForTrickyTitles() {
+        val games = listOf(
+            game("【汉化】Fate", EngineType.KIRIKIRI, openTime = 300),
+            game("[KRKR] fate", EngineType.KIRIKIRI, openTime = 300),
+            game("【】A", EngineType.ONS, openTime = 0),
+            game("【   】B", EngineType.ONS, openTime = 0),
+            game("C", EngineType.UNKNOWN, openTime = 500),
+            game("  alpha  ", EngineType.KIRIKIRI, openTime = 500),
+            game("ALPHA", EngineType.TYRANO, openTime = 100),
+            game("İstanbul", EngineType.ONS, openTime = 100),
+            game("I", EngineType.UNKNOWN, openTime = 0),
+            game("i", EngineType.UNKNOWN, openTime = 0),
+        )
+
+        listOf(
+            GameFilterOptions.GAME_SORT_ALPHA,
+            GameFilterOptions.GAME_SORT_BRACKET_TAG,
+            GameFilterOptions.GAME_SORT_ENGINE,
+            GameFilterOptions.GAME_SORT_RECENT,
+        ).forEach { mode ->
+            assertEquals(mode, referenceSort(games, mode), sortGames(games, mode))
+        }
+    }
+
+    @Test
+    fun bracketSortTreatsEmptyAndWhitespaceOnlyTagsAsUntagged() {
+        val tagged = game("【alpha】D", EngineType.KIRIKIRI, openTime = 0)
+        val emptyTag = game("【】A", EngineType.KIRIKIRI, openTime = 0)
+        val whitespaceTag = game("【   】B", EngineType.KIRIKIRI, openTime = 0)
+        val untagged = game("C", EngineType.KIRIKIRI, openTime = 0)
+
+        val sorted = sortGames(
+            listOf(emptyTag, whitespaceTag, untagged, tagged),
+            GameFilterOptions.GAME_SORT_BRACKET_TAG,
+        )
+
+        assertEquals(tagged, sorted.first())
+        assertEquals(setOf(emptyTag, whitespaceTag, untagged), sorted.drop(1).toSet())
+    }
+
+    @Test
+    fun titleSearchMatchesRawOrNormalizedTitleKey() {
+        val title = "Fate/Stay Night"
+        val titleKey = GameSortKeys.titleKey(title)
+        val spacedTitle = "  Fate/Stay Night  "
+        val spacedKey = GameSortKeys.titleKey(spacedTitle)
+
+        assertTrue(matchesTitleSearch(title, "Stay", GameSortKeys.titleKey("Stay")) {
+            error("A raw match does not need normalization")
+        })
+        // 原文大小写不命中时，仍按与 Room sort_title 相同的规范化键命中。
+        assertTrue(matchesTitleSearch(title, "FATE/STAY", GameSortKeys.titleKey("FATE/STAY")) { titleKey })
+        assertTrue(matchesTitleSearch(spacedTitle, "FATE", GameSortKeys.titleKey("FATE")) { spacedKey })
+        // 非 ASCII 大小写与通配符按字面匹配。
+        assertTrue(matchesTitleSearch("Über", "ÜBER", GameSortKeys.titleKey("ÜBER")) { GameSortKeys.titleKey("Über") })
+        assertTrue(matchesTitleSearch("100% Orange", "%", "%") { GameSortKeys.titleKey("100% Orange") })
+        assertFalse(matchesTitleSearch(title, "Tsukihime", GameSortKeys.titleKey("Tsukihime")) { titleKey })
+    }
+
+    /** 改造前的逐次比较实现，仅作为排序顺序的回归基准。 */
+    private fun referenceSort(games: List<ScanGame>, sortMode: String): List<ScanGame> = when (sortMode) {
+        GameFilterOptions.GAME_SORT_BRACKET_TAG -> games.sortedWith(
+            compareBy<ScanGame> { GameSortKeys.bracketTag(it.title).isBlank() }
+                .thenBy { GameSortKeys.tagKey(it.title) }
+                .thenBy { GameSortKeys.titleKey(it.title) },
+        )
+        GameFilterOptions.GAME_SORT_ENGINE -> games.sortedWith(
+            compareBy<ScanGame> { it.engine.ordinal }
+                .thenBy { GameSortKeys.titleKey(it.title) },
+        )
+        GameFilterOptions.GAME_SORT_RECENT -> games.sortedWith(
+            compareByDescending<ScanGame> { it.openTime }
+                .thenBy { GameSortKeys.titleKey(it.title) },
+        )
+        else -> games.sortedBy { GameSortKeys.titleKey(it.title) }
+    }
+
     private fun game(title: String, engine: EngineType, openTime: Long) = ScanGame(
         title = title,
         uri = "content://games/$title",

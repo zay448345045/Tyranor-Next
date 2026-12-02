@@ -33,6 +33,15 @@ class GameTitleTagsTest {
     }
 
     @Test
+    fun collapsesWhitespaceInTagsAndUntaggedTitles() {
+        assertEquals("Game", GameTitleTags.stripAll("【   】Game"))
+        assertEquals("Game A B", GameTitleTags.stripAll("  Game \t A\nB  "))
+        // 未配对的括号不是标签，仅按空白口径整理。
+        assertEquals("Game【tag", GameTitleTags.stripAll("Game【tag "))
+        assertEquals("Game [tag", GameTitleTags.stripAll(" Game [tag"))
+    }
+
+    @Test
     fun firstTagMatchesSortingKeySource() {
         assertEquals("汉化", GameTitleTags.firstTag("【汉化】Game A [krkr]"))
         assertEquals("krkr", GameTitleTags.firstTag("Game A [krkr]"))

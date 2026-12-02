@@ -29,6 +29,18 @@ class GameSortKeysTest {
     }
 
     @Test
+    fun tagKeyFromContentMatchesTitleBasedTagKey() {
+        // 排序时已提取标签内容，直接用内容取键必须与从标题重新解析一致。
+        listOf("【RL】x", "【 trimmed 】x", "【】x", "【   】x", "[İ]x", "no tag").forEach { title ->
+            assertEquals(
+                title,
+                GameSortKeys.tagKey(title),
+                GameSortKeys.tagKeyFromContent(GameTitleTags.firstTag(title)),
+            )
+        }
+    }
+
+    @Test
     fun orderingWithBlankTagLastMatchesLegacyComparator() {
         data class Row(val title: String)
 

@@ -537,6 +537,22 @@ internal fun mergeChangedGameFields(base: ScanGame, before: ScanGame, updated: S
     launchFile = if (updated.launchFile != before.launchFile) updated.launchFile else base.launchFile,
 )
 
+/**
+ * 只在包含 [uri] 的列表里替换命中项：列表不含该游戏、或替换结果与当前对象相等时直接返回原实例，
+ * 让封面 / 绑定等单条更新不再为最近打开、快捷启动等未命中的列表各复制一份。
+ */
+private inline fun List<ScanGame>.replaceGameByUri(
+    uri: String,
+    transform: (ScanGame) -> ScanGame,
+): List<ScanGame> {
+    val index = indexOfFirst { it.uri == uri }
+    if (index < 0) return this
+    val current = this[index]
+    val updated = transform(current)
+    if (updated == current) return this
+    return toMutableList().also { it[index] = updated }
+}
+
 /** 纯状态变换单独收口，便于在本地单测覆盖页面间同步规则。 */
 internal object MainLibraryStateReducer {
     fun acceptStorageSnapshot(
@@ -577,14 +593,17 @@ internal object MainLibraryStateReducer {
     }
 
     fun replaceGame(state: MainLibraryUiState, updated: ScanGame): MainLibraryUiState {
-        fun replaceIn(games: List<ScanGame>) = games.map { game ->
-            if (game.uri == updated.uri) updated.copy(openTime = game.openTime) else game
+        fun replaceIn(games: List<ScanGame>): List<ScanGame> = games.replaceGameByUri(updated.uri) { game ->
+            updated.copy(openTime = game.openTime)
         }
         val games = replaceIn(state.games)
+        val recentGames = replaceIn(state.recentGames)
+        // 快捷启动列表保持既有语义：直接换成新对象，不继承最近打开时间。
+        val quickLaunch = state.quickLaunch.replaceGameByUri(updated.uri) { updated }
         return state.copy(
             games = games,
-            recentGames = replaceIn(state.recentGames),
-            quickLaunch = state.quickLaunch.map { if (it.uri == updated.uri) updated else it },
+            recentGames = recentGames,
+            quickLaunch = quickLaunch,
             searchHitUris = state.searchHitUris?.takeIf { sameSearchTitles(state.games, games) },
         )
     }
@@ -612,21 +631,32 @@ internal object MainLibraryStateReducer {
                 metadataTitle = updated.metadataTitle?.takeIf { it.isNotBlank() } ?: current.metadataTitle,
             )
         }
+        val games = state.games.replaceGameByUri(updated.uri, ::mergeCover)
+        val recentGames = state.recentGames.replaceGameByUri(updated.uri, ::mergeCover)
+        val quickLaunch = state.quickLaunch.replaceGameByUri(updated.uri, ::mergeCover)
+        if (games === state.games && recentGames === state.recentGames && quickLaunch === state.quickLaunch) {
+            return state
+        }
         return state.copy(
-            games = state.games.map(::mergeCover),
-            recentGames = state.recentGames.map(::mergeCover),
-            quickLaunch = state.quickLaunch.map(::mergeCover),
+            games = games,
+            recentGames = recentGames,
+            quickLaunch = quickLaunch,
         )
     }
 
     /** 仅局部更新游戏标题，保留并发封面、绑定与最近打开时间。 */
     fun renameGame(state: MainLibraryUiState, uri: String, title: String): MainLibraryUiState {
         fun applyRename(game: ScanGame) = if (game.uri == uri) game.copy(title = title) else game
-        val games = state.games.map(::applyRename)
+        val games = state.games.replaceGameByUri(uri, ::applyRename)
+        val recentGames = state.recentGames.replaceGameByUri(uri, ::applyRename)
+        val quickLaunch = state.quickLaunch.replaceGameByUri(uri, ::applyRename)
+        if (games === state.games && recentGames === state.recentGames && quickLaunch === state.quickLaunch) {
+            return state
+        }
         return state.copy(
             games = games,
-            recentGames = state.recentGames.map(::applyRename),
-            quickLaunch = state.quickLaunch.map(::applyRename),
+            recentGames = recentGames,
+            quickLaunch = quickLaunch,
             searchHitUris = state.searchHitUris?.takeIf { sameSearchTitles(state.games, games) },
         )
     }
@@ -634,10 +664,16 @@ internal object MainLibraryStateReducer {
     /** 仅局部更新启动文件，保留并发封面、绑定与最近打开时间。 */
     fun updateLaunchFile(state: MainLibraryUiState, uri: String, launchFile: String?): MainLibraryUiState {
         fun applyLaunchFile(game: ScanGame) = if (game.uri == uri) game.copy(launchFile = launchFile) else game
+        val games = state.games.replaceGameByUri(uri, ::applyLaunchFile)
+        val recentGames = state.recentGames.replaceGameByUri(uri, ::applyLaunchFile)
+        val quickLaunch = state.quickLaunch.replaceGameByUri(uri, ::applyLaunchFile)
+        if (games === state.games && recentGames === state.recentGames && quickLaunch === state.quickLaunch) {
+            return state
+        }
         return state.copy(
-            games = state.games.map(::applyLaunchFile),
-            recentGames = state.recentGames.map(::applyLaunchFile),
-            quickLaunch = state.quickLaunch.map(::applyLaunchFile),
+            games = games,
+            recentGames = recentGames,
+            quickLaunch = quickLaunch,
         )
     }
 
@@ -658,10 +694,16 @@ internal object MainLibraryStateReducer {
                 else -> current
             }
         }
+        val games = state.games.replaceGameByUri(updated.uri, ::mergeBinding)
+        val recentGames = state.recentGames.replaceGameByUri(updated.uri, ::mergeBinding)
+        val quickLaunch = state.quickLaunch.replaceGameByUri(updated.uri, ::mergeBinding)
+        if (games === state.games && recentGames === state.recentGames && quickLaunch === state.quickLaunch) {
+            return state
+        }
         return state.copy(
-            games = state.games.map(::mergeBinding),
-            recentGames = state.recentGames.map(::mergeBinding),
-            quickLaunch = state.quickLaunch.map(::mergeBinding),
+            games = games,
+            recentGames = recentGames,
+            quickLaunch = quickLaunch,
         )
     }
 
@@ -685,10 +727,16 @@ internal object MainLibraryStateReducer {
                 metadataTitle = current.metadataTitle?.takeIf { it.isNotBlank() } ?: updated.metadataTitle,
             )
         }
+        val games = state.games.replaceGameByUri(updated.uri, ::mergeScraped)
+        val recentGames = state.recentGames.replaceGameByUri(updated.uri, ::mergeScraped)
+        val quickLaunch = state.quickLaunch.replaceGameByUri(updated.uri, ::mergeScraped)
+        if (games === state.games && recentGames === state.recentGames && quickLaunch === state.quickLaunch) {
+            return state
+        }
         return state.copy(
-            games = state.games.map(::mergeScraped),
-            recentGames = state.recentGames.map(::mergeScraped),
-            quickLaunch = state.quickLaunch.map(::mergeScraped),
+            games = games,
+            recentGames = recentGames,
+            quickLaunch = quickLaunch,
         )
     }
 

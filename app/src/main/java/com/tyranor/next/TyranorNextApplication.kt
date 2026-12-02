@@ -3,6 +3,7 @@ package com.tyranor.next
 import android.app.Application
 import android.content.res.Configuration as AndroidConfiguration
 import android.os.Build
+import android.os.Looper
 import android.util.Log
 import android.webkit.WebView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -18,7 +19,6 @@ import com.tyranor.next.core.game.save.sync.SaveSyncRuntime
 import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
 import com.tyranor.next.core.game.playtime.GamePlaytimeRuntime
 import com.tyranor.next.core.privacy.AppLockController
-import com.tyranor.next.core.settings.EngineSettingsStore
 import com.tyranor.next.core.settings.AppIconSwitcher
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.core.game.shortcut.orphanBackgroundCropsAtStartup
@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 class TyranorNextApplication : Application(), DefaultLifecycleObserver, Configuration.Provider {
     private var libraryInitialized = false
     private var mainOrUnknownProcess = false
+    private var updateChannelPrewarmScheduled = false
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -60,6 +61,20 @@ class TyranorNextApplication : Application(), DefaultLifecycleObserver, Configur
             runCatching { WebView.setDataDirectorySuffix("home") }
         }
         initializeStartup()
+        if (mainOrUnknownProcess) scheduleUpdateChannelPrewarm()
+    }
+
+    /** 主队列空闲后预建通知渠道；后台更新发送前也会幂等确保渠道已创建。 */
+    private fun scheduleUpdateChannelPrewarm() {
+        if (updateChannelPrewarmScheduled) return
+        updateChannelPrewarmScheduled = true
+        Looper.myQueue().addIdleHandler {
+            background.launch {
+                runCatching { UpdateNotificationManager.createChannel(this@TyranorNextApplication) }
+                    .onFailure { Log.w("TyranorNextApplication", "Could not create update channel", it) }
+            }
+            false // 只派发一次
+        }
     }
 
     /** 主线程调用；引导标记落盘失败不阻断应用启动，快照仍用于本次启动判定。 */
@@ -82,9 +97,6 @@ class TyranorNextApplication : Application(), DefaultLifecycleObserver, Configur
         // 共享 prefs 文件更名（yukihub_prefs → tyranor_prefs）：所有进程（含引擎子进程）
         // 启动最早时机一次性迁移，必须先于任何 EngineSettingsStore/引擎偏好读取。
         PrefsRenameMigration.migrate(this)
-        // 被删的旧 Winlator 设置实现遗留键清理（一次性，标记位保证只跑一次）。
-        EngineSettingsStore.cleanupLegacyWinlatorKeys(this)
-        UpdateNotificationManager.createChannel(this)
         GitHubUpdateChecker.restoreState(this)
         // 游戏库 Room 迁移检查、首页缓存预热与隐私/应用锁按 mainProcess（unknownIsMainProcess = true）
         // 在启动阶段安装：已确认的引擎子进程返回 false 不安装；API 26/27 无法枚举 PID 时仍按主进程恢复锁。

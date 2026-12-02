@@ -9,6 +9,7 @@ package com.tyranor.next.core.game.model
 object GameTitleTags {
 
     private val TAG_RE = Regex("""【([^】]*)】|\[([^\]]*)]""")
+    private val WHITESPACE_RE = Regex("""\s+""")
 
     /** 首个【】/[] 标签内容（去首尾空白）；无标签返回空串。 */
     fun firstTag(title: String): String {
@@ -21,9 +22,14 @@ object GameTitleTags {
      * 去掉后为空时回退去空白后的原标题，仍为空则原样返回。
      */
     fun stripAll(title: String): String {
-        val stripped = title.replace(TAG_RE, " ")
-            .replace("""\s+""".toRegex(), " ")
-            .trim()
+        // 没有标签开头字符时 TAG_RE 必然不命中，省掉一次标签正则匹配；
+        // 空白折叠仍走同一实现，保证展示结果不变。
+        val withoutTags = if (title.indexOf('【') >= 0 || title.indexOf('[') >= 0) {
+            title.replace(TAG_RE, " ")
+        } else {
+            title
+        }
+        val stripped = withoutTags.replace(WHITESPACE_RE, " ").trim()
         return stripped.ifEmpty { title.trim() }
     }
 }
