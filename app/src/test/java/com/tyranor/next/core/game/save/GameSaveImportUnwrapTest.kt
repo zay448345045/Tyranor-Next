@@ -115,4 +115,45 @@ class GameSaveImportUnwrapTest {
         val root = GameSaveManager.unwrapOuterDirs(extracted, EngineType.RPG_MV)
         assertEquals(original.parentFile?.absolutePath, root.absolutePath)
     }
+
+    @Test
+    fun unwrapsSingleTopLevelDirectoryForEasyRpg() {
+        val extracted = temporaryFolder.newFolder("extracted")
+        val wrapper = extracted.resolve("saves").apply { mkdirs() }
+        wrapper.resolve("Save01.lsd").writeText("save-1")
+        wrapper.resolve("Save02.lsd").writeText("save-2")
+
+        val root = GameSaveManager.unwrapOuterDirs(extracted, EngineType.EASYRPG)
+        assertEquals(wrapper.absolutePath, root.absolutePath)
+    }
+
+    @Test
+    fun unwrapsNestedWrapperDirsForEasyRpg() {
+        val extracted = temporaryFolder.newFolder("extracted")
+        val inner = extracted.resolve("Ruina/saves").apply { mkdirs() }
+        inner.resolve("Save01.lsd").writeText("save-1")
+
+        val root = GameSaveManager.unwrapOuterDirs(extracted, EngineType.EASYRPG)
+        assertEquals(inner.absolutePath, root.absolutePath)
+    }
+
+    @Test
+    fun unwrapsOriginalNamedWrapperForEasyRpg() {
+        val extracted = temporaryFolder.newFolder("extracted")
+        val original = extracted.resolve("original").apply { mkdirs() }
+        original.resolve("Save01.lsd").writeText("save-1")
+
+        val root = GameSaveManager.unwrapOuterDirs(extracted, EngineType.EASYRPG)
+        assertEquals(original.absolutePath, root.absolutePath)
+    }
+
+    @Test
+    fun keepsRootWhenFlatEasyRpgSavesPresent() {
+        val extracted = temporaryFolder.newFolder("extracted")
+        extracted.resolve("Save01.lsd").writeText("save-1")
+        extracted.resolve("Save02.lsd").writeText("save-2")
+
+        val root = GameSaveManager.unwrapOuterDirs(extracted, EngineType.EASYRPG)
+        assertEquals(extracted.absolutePath, root.absolutePath)
+    }
 }

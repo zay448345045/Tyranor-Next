@@ -3,12 +3,15 @@
 #include <android/log.h>
 #include <dlfcn.h>
 
+#include <bitset>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
 #include <new>
 #include <string>
 #include <unordered_map>
+
+#include "siglus_jni_strings.h"
 
 #define LOG_TAG "siglus_bridge"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -38,6 +41,7 @@ using resize_fn_t = void (*)(void* handle, uint32_t w_px, uint32_t h_px);
 using set_surface_fn_t = int32_t (*)(void* handle, void* native_window_ptr, uint32_t w_px, uint32_t h_px);
 using touch_fn_t = void (*)(void* handle, int32_t phase, double x_px, double y_px);
 using key_event_fn_t = void (*)(void* handle, int32_t key_code, const char* text_utf8, int32_t is_repeat);
+using key_up_fn_t = void (*)(void* handle, int32_t key_code);
 using ime_area_fn_t = int32_t (*)(void* handle, int32_t* out_xywh);
 using text_fn_t = void (*)(void* handle, const char* text_utf8);
 using ime_preedit_fn_t = void (*)(void* handle, const char* text_utf8, int32_t cursor_start, int32_t cursor_end);
@@ -55,6 +59,7 @@ struct SiglusApi {
     set_surface_fn_t set_surface = nullptr;
     touch_fn_t touch = nullptr;
     key_event_fn_t key_event = nullptr;
+    key_up_fn_t key_up = nullptr;
     ime_area_fn_t ime_area = nullptr;
     text_fn_t text_input = nullptr;
     ime_preedit_fn_t ime_preedit = nullptr;
@@ -112,6 +117,33 @@ static jobject g_app_context = nullptr;
 static jclass g_native_class = nullptr;         // com/core/siglus/NativeSiglus
 static jmethodID g_on_messagebox_method = nullptr;
 
+struct PendingMessagebox {
+    void* handle = nullptr;
+    uint64_t request_id = 0;
+    int64_t fallback_value = 0;
+    bool use_fallback = false;
+    std::bitset<256> key_releases;
+};
+
+// Rust calls back synchronously on the engine owner. Replies and deferred key
+// releases run on that same owner, after the call into Rust has returned.
+static thread_local PendingMessagebox g_pending_messagebox;
+
+static void submit_messagebox(void* handle, uint64_t request_id, int64_t value) {
+    if (g_api.submit_messagebox_result == nullptr ||
+        g_pending_messagebox.handle != handle || g_pending_messagebox.request_id != request_id) {
+        return;
+    }
+    auto releases = g_pending_messagebox.key_releases;
+    g_pending_messagebox = {};
+    g_api.submit_messagebox_result(handle, request_id, value);
+    if (g_api.key_up != nullptr) {
+        for (size_t key = 0; key < releases.size(); ++key) {
+            if (releases.test(key)) g_api.key_up(handle, static_cast<int32_t>(key));
+        }
+    }
+}
+
 static void* load_symbol(const char* sym) {
     void* p = dlsym(g_lib_handle, sym);
     if (!p) {
@@ -140,6 +172,7 @@ static void load_api_once() {
         g_api.set_surface = reinterpret_cast<set_surface_fn_t>(load_symbol("siglus_android_set_surface"));
         g_api.touch = reinterpret_cast<touch_fn_t>(load_symbol("siglus_android_touch"));
         g_api.key_event = reinterpret_cast<key_event_fn_t>(load_symbol("siglus_android_key_event"));
+        g_api.key_up = reinterpret_cast<key_up_fn_t>(load_symbol("siglus_android_key_up"));
         g_api.ime_area = reinterpret_cast<ime_area_fn_t>(load_symbol("siglus_android_ime_area"));
         g_api.text_input = reinterpret_cast<text_fn_t>(load_symbol("siglus_android_text_input"));
         g_api.ime_preedit = reinterpret_cast<ime_preedit_fn_t>(load_symbol("siglus_android_ime_preedit"));
@@ -184,18 +217,25 @@ static void messagebox_trampoline(void* user_data,
                                   int32_t kind,
                                   const char* title_utf8,
                                   const char* message_utf8) {
+    g_pending_messagebox.handle = user_data;
+    g_pending_messagebox.request_id = request_id;
+    g_pending_messagebox.fallback_value = kind == 1 || kind == 2 ? 1 : (kind == 3 ? 2 : 0);
+    g_pending_messagebox.use_fallback = true;
     bool attached = false;
     JNIEnv* env = get_env(&attached);
     if (env != nullptr && g_native_class != nullptr && g_on_messagebox_method != nullptr) {
-        jstring title = env->NewStringUTF(title_utf8 != nullptr ? title_utf8 : "");
-        jstring message = env->NewStringUTF(message_utf8 != nullptr ? message_utf8 : "");
-        env->CallStaticVoidMethod(g_native_class,
-                                  g_on_messagebox_method,
-                                  reinterpret_cast<jlong>(user_data),
-                                  static_cast<jlong>(request_id),
-                                  static_cast<jint>(kind),
-                                  title,
-                                  message);
+        jstring title = siglus_jni::from_utf8(env, title_utf8 != nullptr ? title_utf8 : "");
+        jstring message = siglus_jni::from_utf8(env, message_utf8 != nullptr ? message_utf8 : "");
+        if (title != nullptr && message != nullptr && !env->ExceptionCheck()) {
+            jboolean dispatched = env->CallStaticBooleanMethod(g_native_class,
+                                                               g_on_messagebox_method,
+                                                               reinterpret_cast<jlong>(user_data),
+                                                               static_cast<jlong>(request_id),
+                                                               static_cast<jint>(kind),
+                                                               title,
+                                                               message);
+            g_pending_messagebox.use_fallback = env->ExceptionCheck() || dispatched != JNI_TRUE;
+        }
         if (env->ExceptionCheck()) {
             env->ExceptionDescribe();
             env->ExceptionClear();
@@ -206,43 +246,17 @@ static void messagebox_trampoline(void* user_data,
         if (message != nullptr) {
             env->DeleteLocalRef(message);
         }
-        if (attached) {
-            g_java_vm->DetachCurrentThread();
-        }
-        return;
     }
     if (attached && g_java_vm != nullptr) {
         g_java_vm->DetachCurrentThread();
     }
-    // Java 桥不可用时直接回默认按钮，绝不让引擎等待一个永远不会出现的对话框。
-    if (g_api.submit_messagebox_result != nullptr && user_data != nullptr) {
-        int64_t fallback = kind == 1 || kind == 2 ? 1 : (kind == 3 ? 2 : 0);
-        g_api.submit_messagebox_result(user_data, request_id, fallback);
-    }
 }
-
-class ScopedUtfChars {
-public:
-    ScopedUtfChars(JNIEnv* env, jstring value)
-            : env_(env), value_(value),
-              chars_(value == nullptr ? nullptr : env->GetStringUTFChars(value, nullptr)) {}
-    ~ScopedUtfChars() {
-        if (chars_ != nullptr) env_->ReleaseStringUTFChars(value_, chars_);
-    }
-    ScopedUtfChars(const ScopedUtfChars&) = delete;
-    ScopedUtfChars& operator=(const ScopedUtfChars&) = delete;
-    const char* get() const { return chars_; }
-private:
-    JNIEnv* env_;
-    jstring value_;
-    const char* chars_;
-};
 
 /** Absolute path of libsiglus.so (extracted runtime pack); must precede any other native call. */
 extern "C" JNIEXPORT void JNICALL
 Java_com_core_siglus_NativeSiglus_nativeSetEngineLibraryPath(JNIEnv* env, jclass, jstring path) {
-    ScopedUtfChars chars(env, path);
-    set_engine_library_path(chars.get() == nullptr ? std::string() : std::string(chars.get()));
+    auto value = siglus_jni::to_utf8(env, path);
+    if (!env->ExceptionCheck()) set_engine_library_path(value);
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
@@ -254,10 +268,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     jclass local = env->FindClass("com/core/siglus/NativeSiglus");
     if (local != nullptr) {
         g_native_class = reinterpret_cast<jclass>(env->NewGlobalRef(local));
-        g_on_messagebox_method = env->GetStaticMethodID(
-                g_native_class,
-                "dispatchMessagebox",
-                "(JJILjava/lang/String;Ljava/lang/String;)V");
+        if (g_native_class != nullptr) {
+            g_on_messagebox_method = env->GetStaticMethodID(
+                    g_native_class, "dispatchMessagebox", "(JJILjava/lang/String;Ljava/lang/String;)Z");
+        }
         if (g_on_messagebox_method == nullptr) {
             env->ExceptionClear();
             LOGW("dispatchMessagebox not found on NativeSiglus");
@@ -293,16 +307,16 @@ Java_com_core_siglus_NativeSiglus_nativeInitContext(JNIEnv* env, jclass, jobject
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_core_siglus_NativeSiglus_nativeSetLanguage(JNIEnv* env, jclass, jstring language) {
-    ScopedUtfChars value(env, language);
+    auto value = siglus_jni::to_utf8(env, language);
     if (env->ExceptionCheck()) return;
-    if (value.get() == nullptr || value.get()[0] == '\0') {
+    if (value.empty()) {
         // Keep upstream default (JP).
         return;
     }
     // The Rust runtime reads SIGLUS_LANGUAGE when the VM boots (siglus_android_create),
     // so this must be called before create(). Value is a pass-through of GET_LANGUAGE.
-    setenv("SIGLUS_LANGUAGE", value.get(), 1);
-    LOGI("SIGLUS_LANGUAGE=%s", value.get());
+    setenv("SIGLUS_LANGUAGE", value.c_str(), 1);
+    LOGI("SIGLUS_LANGUAGE=%s", value.c_str());
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -313,9 +327,9 @@ Java_com_core_siglus_NativeSiglus_create(JNIEnv* env, jclass, jobject surface, j
         LOGE("create: engine symbols unavailable");
         return 0;
     }
-    ScopedUtfChars dir(env, game_dir);
+    auto dir = siglus_jni::to_utf8(env, game_dir);
     if (env->ExceptionCheck()) return 0;
-    if (dir.get() == nullptr || dir.get()[0] == '\0') {
+    if (dir.empty()) {
         LOGE("create: empty game dir");
         return 0;
     }
@@ -326,7 +340,7 @@ Java_com_core_siglus_NativeSiglus_create(JNIEnv* env, jclass, jobject surface, j
     }
     void* handle = g_api.create(window, static_cast<uint32_t>(width_px > 0 ? width_px : 1),
                                 static_cast<uint32_t>(height_px > 0 ? height_px : 1),
-                                native_scale, dir.get());
+                                native_scale, dir.c_str());
     if (handle == nullptr) {
         LOGE("create: engine returned null handle");
         ANativeWindow_release(window);
@@ -358,11 +372,8 @@ Java_com_core_siglus_NativeSiglus_setNativeMessageboxCallback(JNIEnv*, jclass, j
 extern "C" JNIEXPORT void JNICALL
 Java_com_core_siglus_NativeSiglus_submitMessageboxResult(JNIEnv*, jclass, jlong handle,
                                                          jlong request_id, jlong value) {
-    if (g_api.submit_messagebox_result == nullptr || !live_handle(reinterpret_cast<void*>(handle))) {
-        return;
-    }
-    g_api.submit_messagebox_result(reinterpret_cast<void*>(handle),
-                                   static_cast<uint64_t>(request_id), static_cast<int64_t>(value));
+    submit_messagebox(reinterpret_cast<void*>(handle), static_cast<uint64_t>(request_id),
+                      static_cast<int64_t>(value));
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -370,8 +381,12 @@ Java_com_core_siglus_NativeSiglus_step(JNIEnv*, jclass, jlong handle, jint dt_ms
     if (g_api.step == nullptr || handle == 0) {
         return 0;
     }
-    return g_api.step(reinterpret_cast<void*>(handle),
-                      static_cast<uint32_t>(dt_ms > 0 ? dt_ms : 0));
+    void* engine = reinterpret_cast<void*>(handle);
+    jint status = g_api.step(engine, static_cast<uint32_t>(dt_ms > 0 ? dt_ms : 0));
+    if (g_pending_messagebox.handle == engine && g_pending_messagebox.use_fallback) {
+        submit_messagebox(engine, g_pending_messagebox.request_id, g_pending_messagebox.fallback_value);
+    }
+    return status;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -417,17 +432,33 @@ Java_com_core_siglus_NativeSiglus_touch(JNIEnv*, jclass, jlong handle, jint phas
     g_api.touch(reinterpret_cast<void*>(handle), phase, x_px, y_px);
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_core_siglus_NativeSiglus_keyEvent(JNIEnv* env, jclass, jlong handle, jint key_code,
                                            jstring text, jboolean is_repeat) {
-    if (g_api.key_event == nullptr || handle == 0) {
+    void* engine = reinterpret_cast<void*>(handle);
+    if (g_api.key_event == nullptr || handle == 0 || g_pending_messagebox.handle == engine) {
+        return JNI_FALSE;
+    }
+    auto value = siglus_jni::to_utf8(env, text);
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    g_api.key_event(engine, key_code,
+                    value.empty() ? nullptr : value.c_str(), is_repeat ? 1 : 0);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_core_siglus_NativeSiglus_keyUp(JNIEnv*, jclass, jlong handle, jint key_code) {
+    if (g_api.key_up == nullptr || handle == 0) {
         return;
     }
-    ScopedUtfChars text_value(env, text);
-    if (env->ExceptionCheck()) return;
-    const char* chars = text_value.get();
-    g_api.key_event(reinterpret_cast<void*>(handle), key_code,
-                    chars == nullptr || chars[0] == '\0' ? nullptr : chars, is_repeat ? 1 : 0);
+    void* engine = reinterpret_cast<void*>(handle);
+    if (g_pending_messagebox.handle == engine) {
+        if (key_code >= 0 && static_cast<size_t>(key_code) < g_pending_messagebox.key_releases.size()) {
+            g_pending_messagebox.key_releases.set(static_cast<size_t>(key_code));
+        }
+        return;
+    }
+    g_api.key_up(engine, key_code);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -435,10 +466,10 @@ Java_com_core_siglus_NativeSiglus_textInput(JNIEnv* env, jclass, jlong handle, j
     if (g_api.text_input == nullptr || handle == 0) {
         return;
     }
-    ScopedUtfChars value(env, text);
+    auto value = siglus_jni::to_utf8(env, text);
     if (env->ExceptionCheck()) return;
-    if (value.get() != nullptr && value.get()[0] != '\0') {
-        g_api.text_input(reinterpret_cast<void*>(handle), value.get());
+    if (!value.empty()) {
+        g_api.text_input(reinterpret_cast<void*>(handle), value.c_str());
     }
 }
 
@@ -448,13 +479,13 @@ Java_com_core_siglus_NativeSiglus_imePreedit(JNIEnv* env, jclass, jlong handle, 
     if (g_api.ime_preedit == nullptr || handle == 0) {
         return;
     }
-    ScopedUtfChars value(env, text);
+    auto value = siglus_jni::to_utf8(env, text);
     if (env->ExceptionCheck()) return;
     if (text == nullptr) {
         g_api.ime_preedit(reinterpret_cast<void*>(handle), nullptr, -1, -1);
         return;
     }
-    g_api.ime_preedit(reinterpret_cast<void*>(handle), value.get() != nullptr ? value.get() : "",
+    g_api.ime_preedit(reinterpret_cast<void*>(handle), value.c_str(),
                       cursor_start, cursor_end);
 }
 
@@ -481,16 +512,16 @@ Java_com_core_siglus_NativeSiglus_gameNameFromDir(JNIEnv* env, jclass, jstring g
     if (g_api.game_name_from_dir == nullptr || g_api.string_free == nullptr) {
         return nullptr;
     }
-    ScopedUtfChars dir(env, game_dir);
+    auto dir = siglus_jni::to_utf8(env, game_dir);
     if (env->ExceptionCheck()) return nullptr;
-    if (dir.get() == nullptr || dir.get()[0] == '\0') {
+    if (dir.empty()) {
         return nullptr;
     }
-    char* raw = g_api.game_name_from_dir(dir.get());
+    char* raw = g_api.game_name_from_dir(dir.c_str());
     if (raw == nullptr) {
         return nullptr;
     }
-    jstring result = env->NewStringUTF(raw);
+    jstring result = siglus_jni::from_utf8(env, raw);
     g_api.string_free(raw);
     return result;
 }
@@ -501,6 +532,7 @@ Java_com_core_siglus_NativeSiglus_destroy(JNIEnv*, jclass, jlong handle) {
         return;
     }
     void* owned_handle = reinterpret_cast<void*>(handle);
+    if (g_pending_messagebox.handle == owned_handle) g_pending_messagebox = {};
     ANativeWindow* window = replace_owned_window(owned_handle, nullptr);
     if (window == nullptr) return; // Ignore duplicate/late destroy calls.
     g_api.destroy(owned_handle);

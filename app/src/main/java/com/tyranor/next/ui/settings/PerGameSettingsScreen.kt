@@ -72,6 +72,7 @@ import com.tyranor.next.core.input.InputRemapRepository
 import com.tyranor.next.core.settings.EngineSettingsStore
 import com.tyranor.next.core.settings.EffectiveEngineSettings
 import com.tyranor.next.core.settings.PerGameSettingsStore
+import com.tyranor.next.core.settings.GodotSettings
 import com.tyranor.next.core.settings.ShiinaRioSettings
 import com.tyranor.next.core.game.scan.ImpactoGameCatalog
 import com.tyranor.next.core.settings.EasyRpgOverride
@@ -307,6 +308,16 @@ private fun PerGameSettingsView(
         )
     }
     val easyRpg = easyRpgOverride ?: EasyRpgOverride()
+    val isGodot = game.engine == EngineType.GODOT3 || game.engine == EngineType.GODOT4
+    var godot by remember(gid, game.engine) {
+        mutableStateOf(
+            if (isGodot) {
+                PerGameSettingsStore.toGodotOverride(PerGameSettingsStore.load(ctx, gid))
+            } else {
+                GodotSettings()
+            },
+        )
+    }
     var shiinaRio by remember(gid, game.engine) {
         mutableStateOf(
             if (game.engine == EngineType.SHIINARIO) {
@@ -863,6 +874,10 @@ private fun PerGameSettingsView(
     val effRenderer = krRender[PerGameSettingsStore.F_RENDERER]!!.value ?: globalRenderer
 
     fun save() {
+        if (isGodot) {
+            PerGameSettingsStore.setGodotOverride(ctx, gid, godot)
+            return
+        }
         if (game.engine == EngineType.RENPY) {
             PerGameSettingsStore.setRenPyOverrides(ctx, gid, renpyVersion, renpy)
             PerGameSettingsStore.setRenPy86Overrides(ctx, gid, renpy86)
@@ -2451,6 +2466,12 @@ private fun PerGameSettingsView(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             )
+                        }
+                    }
+                    EngineType.GODOT3, EngineType.GODOT4 -> item {
+                        val global = remember(gid, game.engine) { EngineSettingsStore.loadGodot(ctx, game.engine) }
+                        SectionCard(stringResource(R.string.engine_settings_godot_gamepad)) {
+                            GodotSettingsRows(godot, global) { godot = it }
                         }
                     }
                     EngineType.ANDROID_APP -> item {

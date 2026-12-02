@@ -318,6 +318,7 @@ class GraphicsSettingsCodecTest {
             EngineType.VN, EngineType.WEB_OTHER, EngineType.XSYS35, EngineType.XSYS4,
             EngineType.SYSTEMNNN, EngineType.FVP, EngineType.ETHORNELL, EngineType.RENPY,
             EngineType.RUFFLE, EngineType.RUNTIME_MODULE, EngineType.YURIS, EngineType.CATSYSTEM2,
+            EngineType.GODOT3, EngineType.GODOT4,
             EngineType.IMPACTO, EngineType.EASYRPG, EngineType.SHIINARIO, EngineType.PC, EngineType.ANDROID_APP, EngineType.PSP,
             EngineType.NINTENDO_SWITCH, EngineType.CMVS, EngineType.UNKNOWN,
         )

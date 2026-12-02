@@ -1,11 +1,11 @@
 {
   "upstream": "https://github.com/xmoezzz/siglus_rs",
   "libraryFile": "engine/src/main/jniLibs/arm64-v8a/libsiglus.so",
-  "librarySha256": "3817e78c78211e83ca010aab96b388f12114d245f9adeefc4dd681a802825e2e",
+  "librarySha256": "99c582605fcc01e6a31f69417e0f45c2ba28f841108d55782062b04ada3f37d9",
   "libraryStatus": "rebuilt-from-siglus_rs",
   "builtFrom": {
     "repository": "https://github.com/Weiss-UltimateSavior/siglus_rs",
-    "revision": "19066ea7f36b92fdecaea240a223c9bef14efd2c",
+    "revision": "88f9cee3c65061c90e42f3d39bbc4e804644903f",
     "package": "game_launcher",
     "target": "aarch64-linux-android",
     "profile": "release",

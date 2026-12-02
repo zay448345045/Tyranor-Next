@@ -163,6 +163,8 @@ object EngineLauncher {
         EngineType.CMVS,
         EngineType.RENPY,
         EngineType.RUFFLE,
+        EngineType.GODOT3,
+        EngineType.GODOT4,
         EngineType.IMPACTO,
         EngineType.EASYRPG,
         EngineType.SHIINARIO,
@@ -1404,6 +1406,8 @@ object EngineLauncher {
             EngineType.RPGMAKER,
             EngineType.RENPY,
             EngineType.RUFFLE,
+            EngineType.GODOT3,
+            EngineType.GODOT4,
             EngineType.IMPACTO,
             EngineType.EASYRPG,
             EngineType.SHIINARIO,
@@ -2968,7 +2972,7 @@ internal fun effectiveRpgMakerModEnabled(
 
 /**
  * 字体 extras 装配（纯函数，JVM 可断言接线）：值来自 ResolvedEngineSettings；scope extra
- * 仅在游戏作用域出现（缺省=引擎 fontWriteTarget 落全局文件，无回落）。FORCE_DEFAULT_FONT 保持 Boolean
+ * 仅在游戏作用域出现（缺省=引擎 scopeWriteTarget 落全局文件，无回落）。FORCE_DEFAULT_FONT 保持 Boolean
  * 类型（引擎侧按 getBooleanExtra 读取，字符串化会导致恒读默认 false）。全局参照 extras
  * 恒下发：GlobalPreference.xml 全仓仅 launcher 一个写入者，引擎在 game scope 写入后据其
  * 回收与参照不一致的全局陈旧带标记注入项（旧版泄漏自愈判据，见 LaunchContract.FONT_GLOBAL_*）。

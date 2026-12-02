@@ -17,11 +17,48 @@ App save operations migrate legacy data without replacing existing target files;
 removing a library entry retains game-local saves.
 
 Upstream runtime implements hosted virtual roots and user-data read aliases, including
-Sys81 generic Header loading. Local patches 0001–0003 retain the game-local
-save policy and shared-storage writer lock. The upstream Graph91:00
+Sys81 generic Header loading. Local patches 0001–0003 and 0006–0008 retain the
+game-local save policy, shared-storage writer lock, integer graph-text arguments,
+numeric host failure diagnostics and draw-time font-id fallback. The upstream Graph91:00
 implementation sets the forced presentation flag for the Amachoco ABI.
 Commercial-game slot save/readback and format compatibility require separate
 acceptance.
+
+The current bundled arm64-v8a `libethornell.so` is 26,908,312 bytes with SHA-256
+`41eacf5ef11cd50e78a0dd1f39b67c974a066d8bb6284c4ab63042a03ffc8f49`.
+Its embedded source revision and provenance identify local `ethornell-rs` revision
+`d9a742f4d0ef83f5c4d3e65cbde0663154ac2750`, with local patches 0001, 0002,
+0003, 0006, 0007 and 0008 retained (`dirty=true`, `release_ready=false`). The main-session
+`verify_provenance.py --local-static` run exited 0; that is static ELF, provenance
+and APK-byte evidence only, not strict clean-source, reproducible-build, device or
+commercial-game acceptance.
+
+On 2026-12-02, an earlier build of the same day was exercised on Pixel_Tablet AVD,
+Android 15/API 36, `emulator-5554`, using isolated package
+`com.tyranor.next.ethornelltest`.
+`EthornellPrivateActivityTest#closeFixtureNormallyAndReenterAfterAcknowledgedExit`
+passed one test in 7.139 s, including two real Closed/destroy-ACK/process-exit/new-PID
+rounds without test kills on the successful path. An earlier attempt was obstructed
+by the emulator's system/System UI ANR dialog retaining window focus and therefore
+`PAUSE_FOCUS`; choosing Wait cleared that environmental dialog before the pass. This
+is not evidence that a product close bug was fixed. SJIS and GBK
+`EthornellDeviceTest` runs each reported `OK (10 tests)`, meaning five core cases
+passed and five were assumption-skipped: the skipped cases were the optional real
+sample without `game_path` and four shared-storage/Sys80/OFD cases restricted to
+`com.tyranor.next.startuptest` with `startup_test=true`. Skips are not passes.
+`EthornellPauseDeviceTest` passed 3/3 in 3.655 s, covering only direct-JNI pause
+reasons, clock/CANCEL, Surface and pixels. Real MotionEvent/Handler integration,
+real menu/focus interleaving, touch feel and commercial-game compatibility were not
+accepted in this round.
+
+The current library was then exercised on 2026-12-02 on a Lenovo TB375FC
+(`HA2DY81R`, Android 16/API 36) with the same isolated package. A real commercial
+sample that previously aborted in Graph92:9C on a restored Windows font id now opens
+the load screen, and a 120 s private-Activity run reported `OK (1 test)` with the host
+alive to `phase=end` and an unchanged game `BGIError.txt`. A human tap on the game's
+own load-confirmation modal completed the load without a crash. The clean rebuilt
+library repeated the load-screen smoke run with the same result. Injected adb taps
+are not delivered to that game-drawn modal, so the automated pass stops at the modal.
 
 `LaunchContract.ETHORNELL_DISPATCH_TOKEN` is a required one-shot random launch token.
 `EthornellDispatchRegistry` persists ISSUED/CLAIMED/TERMINAL/REVOKED under the same JVM
@@ -40,7 +77,8 @@ are not silently deleted. This metadata lock is not the native writer flock.
 
 All native calls and library loading run on `Ethornell-engine`. Choreographer submits
 one replaceable monotonic timestamp. The VM gate is 16 ms, with no catch-up passes.
-Input edges are FIFO; only adjacent moves coalesce. Android/canonical keycodes are
+Input edges are FIFO; only adjacent moves coalesce. Ordinary gameplay input received
+while paused is dropped and is not replayed on resume. Android/canonical keycodes are
 explicitly mapped to Windows descriptors. Back opens a host menu with reachable
 right-click, backlog, and a separate exit confirmation; exit then requests the
 runtime's game-close semantics rather than killing it.
@@ -49,6 +87,21 @@ and cleanup completed without a runtime), the host clears its registry, finishes
 the task and terminates its pre-verified own process. This prevents an Android-cached
 empty `:ethornell` process from leaving the launcher's conservative guard permanently BUSY.
 This terminal policy is never triggered directly by request_close/WM_CLOSE.
+
+The menu's game-menu/right-click and backlog/wheel actions are explicit one-shot
+pulses. Each waits until the Activity is resumed, the window has focus, and a valid
+Surface is attached; host destruction drops a pending pulse. Before injection, only
+`PAUSE_FOCUS` is cleared in `EthornellSession` FIFO order, while the ACTIVITY, AUDIO
+and DIALOG bits remain unchanged. The pointer moves to the current attached Surface
+center, never a stale pointer or letterbox coordinate.
+
+Touch retains single-finger left-click and the separate physical-mouse route. A
+two-finger tap emits right-click, and vertical two-finger movement emits wheel events
+through `com.core.games.MultiTouchWheelTracker`, shared with the Framebuffer host;
+its existing 48 px step, direction and gesture-state rules are reused. The second
+finger cancels a pending primary left press or releases an already pressed one. Any
+emitted wheel step suppresses the final right-click. CANCEL, out-of-bounds handling
+and lifecycle cleanup must not leave a button stuck.
 
 Activity, focus, audio and dialog suspension are independent mask bits. Runtime
 Surface/request suspension remains independent. The audio focus request opts in

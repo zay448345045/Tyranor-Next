@@ -32,13 +32,17 @@ final class EthornellFailureDetail {
     }
     private static boolean safeVm(String suffix) {
         java.util.regex.Matcher fields = java.util.regex.Pattern.compile(
-                " stop=([0-9]{1,2}) pc=([0-9]{1,20}) offset=([0-9]{1,20}) group=([0-9]{1,10}) id=([0-9]{1,10})(?: cause=[0-8](?: origin=[0-5])?)?").matcher(suffix);
+                " stop=([0-9]{1,2}) pc=([0-9]{1,20}) offset=([0-9]{1,20}) group=([0-9]{1,10}) id=([0-9]{1,10})(?: cause=[0-8](?: origin=[0-5](?: capability=([0-9]{1,2})(?: stage=([0-9]{1,3}) errno=([0-9]{1,5}))?)?)?)?").matcher(suffix);
         if (!fields.matches()) return false;
         try {
             if (Integer.parseInt(fields.group(1)) > 15) return false;
             Long.parseUnsignedLong(fields.group(2)); Long.parseUnsignedLong(fields.group(3));
             long group = Long.parseLong(fields.group(4)), id = Long.parseLong(fields.group(5));
-            return (group <= 255 || group == 4294967295L) && (id <= 65535 || id == 4294967295L);
+            String capability = fields.group(6), stage = fields.group(7), errno = fields.group(8);
+            return (group <= 255 || group == 4294967295L) && (id <= 65535 || id == 4294967295L)
+                    && (capability == null || Integer.parseInt(capability) <= 20)
+                    && (stage == null || Integer.parseInt(stage) <= 400)
+                    && (errno == null || Integer.parseInt(errno) <= 65535);
         } catch (NumberFormatException invalid) { return false; }
     }
     private static boolean safeGpu(String detail) {

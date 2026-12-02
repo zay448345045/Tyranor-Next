@@ -20,6 +20,12 @@ import org.junit.Test
 class EngineSettingsKindGraphicsTest {
 
     @Test
+    fun godotVersionsHaveSeparateGlobalSettingsDestinations() {
+        assertEquals(EngineSettingsKind.GODOT3, engineSettingsKindOf(EngineType.GODOT3))
+        assertEquals(EngineSettingsKind.GODOT4, engineSettingsKindOf(EngineType.GODOT4))
+    }
+
+    @Test
     fun uiProjectionMatchesCoreMappingForEveryEngine() {
         for (engine in EngineType.entries) {
             val kind = engineSettingsKindOf(engine)
@@ -91,6 +97,7 @@ class EngineSettingsKindGraphicsTest {
             EngineSettingsKind.ETHORNELL, EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN,
             EngineSettingsKind.XSYS35, EngineSettingsKind.XSYS4, EngineSettingsKind.PPSSPP,
             EngineSettingsKind.YURIS, EngineSettingsKind.WINLATOR,
+            EngineSettingsKind.GODOT3, EngineSettingsKind.GODOT4,
         )
         for (kind in EngineSettingsKind.entries) {
             val family = kind.graphicsFamily()

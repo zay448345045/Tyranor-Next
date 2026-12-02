@@ -822,6 +822,7 @@
     <string name="external_rpgm_module_name">RPGM-1.22.00</string>
     <string name="external_ruffle_module_name">Ruffle-1.02.00</string>
     <string name="external_ruffle_resolve_swf_failed">Unable to locate the SWF launch file, so the Ruffle module cannot start</string>
+    <string name="external_godot_pack_unavailable">Make sure the game folder contains exactly one Godot pack with a lowercase .pck extension and that its Godot version matches the scan. Rescan the game after changing the folder.</string>
     <string name="external_engine_settings_file_unavailable">Unable to read or update the engine’s configuration.json. Check storage permissions and available space.</string>
     <string name="external_ruffle_shared_configuration_conflict">The shared configuration.json conflicts with the current Ruffle settings. Move this SWF and its resources to a separate folder and rescan, or adjust the settings in the shared file.</string>
     <string name="launch_artemis_settings_unavailable">Unable to apply Artemis settings to system.ini. Check whether the game folder is writable and contains system.ini.</string>
@@ -830,6 +831,12 @@
     <string name="external_easyrpg_module_name">EasyRPG</string>
     <string name="external_shiinario_module_name">ShiinaRio</string>
     <string name="engine_settings_shiinario_title">ShiinaRio engine settings</string>
+    <string name="engine_settings_godot3_title">Godot 3 engine settings</string>
+    <string name="engine_settings_godot4_title">Godot 4 engine settings</string>
+    <string name="engine_settings_godot_gamepad">Virtual gamepad</string>
+    <string name="engine_settings_godot_diagonal_movement">Diagonal virtual stick input</string>
+    <string name="engine_settings_godot_hide_gamepad">Hide on-screen gamepad</string>
+    <string name="engine_settings_godot_haptic_feedback">Touch control vibration</string>
     <string name="engine_settings_shiinario_player">Player preferences</string>
     <string name="engine_settings_shiinario_scaling">Scaling filter</string>
     <string name="engine_settings_shiinario_scaling_sharp">Sharp</string>

@@ -28,6 +28,8 @@ enum class EngineSettingsKind(@param:StringRes val titleRes: Int) {
     XSYS4(R.string.engine_settings_xsys4_title),
     PPSSPP(R.string.engine_settings_ppsspp_title),
     WINLATOR(R.string.engine_settings_winlator_title),
+    GODOT3(R.string.engine_settings_godot3_title),
+    GODOT4(R.string.engine_settings_godot4_title),
 }
 
 /**
@@ -42,6 +44,8 @@ internal fun engineSettingsKindOf(engine: EngineType): EngineSettingsKind? = whe
     EngineType.TYRANO, EngineType.VN, EngineType.WEB_OTHER -> EngineSettingsKind.TYRANO
     EngineType.RENPY -> EngineSettingsKind.RENPY
     EngineType.RUFFLE -> EngineSettingsKind.RUFFLE
+    EngineType.GODOT3 -> EngineSettingsKind.GODOT3
+    EngineType.GODOT4 -> EngineSettingsKind.GODOT4
     EngineType.IMPACTO -> EngineSettingsKind.IMPACTO
     EngineType.EASYRPG -> EngineSettingsKind.EASYRPG
     EngineType.SHIINARIO -> EngineSettingsKind.SHIINARIO
@@ -86,6 +90,8 @@ internal fun EngineSettingsKind.graphicsFamily(): GraphicsFamily? = when (this) 
     EngineSettingsKind.TYRANO,
     EngineSettingsKind.RENPY,
     EngineSettingsKind.RUFFLE,
+    EngineSettingsKind.GODOT3,
+    EngineSettingsKind.GODOT4,
     EngineSettingsKind.IMPACTO,
     EngineSettingsKind.EASYRPG,
     EngineSettingsKind.SHIINARIO,

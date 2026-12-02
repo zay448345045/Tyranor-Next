@@ -117,6 +117,7 @@
 | Ethornell / BGI | BGI 特征与资源组合 | 内置实验宿主，见第 10 节 |
 | Tyrano / VN / WebOther | `tyrano/`、`globalData.vndata`、HTML 等 | 内置 Web 壳 |
 | RPG Maker MV / MZ | `rpg_core.js` / `rmmz_core.js`、`www/` 等 | 内置 Web 运行环境，支持适用的 Asar 包；v1/v2 会话注入 NW.js 兼容层（外链脚本），受第 11 节条目约束 |
+| EasyRPG | 根目录的 `RPG_RT.ldb` + `RPG_RT.lmt`，或 `Easy_RT.edb` + `Easy_RT.emt`（文件名不区分大小写） | 外置宿主 APK（`SIRENA-Core/Tyranor-Next-EasyRPG`，包名 `com.tyranor.next.easyrpg`） |
 | RPG Maker RGSS | XP/VX/VX Ace 资源或 mkxp-z 模块选择 | 外置 RPGM APK 模块 |
 | Ren'Py | `.rpa`、`.rpy/.rpyc` 等组合 | 外置 Ren'Py APK：JoiPlay 插件 8.5.0 / 8.5.3 / 7.7.1，或 Ren'Py 8.6 运行时；自动或指定版本 |
 | Ruffle / Flash | 顶层 `.swf`；根 `index.html/index.htm` + 唯一 SWF 的叶子目录 | 外置 Ruffle APK；一 SWF 一条记录 |
@@ -151,6 +152,8 @@ Ren’Py 单游戏引擎设置一次保存版本及全部开关。从单游戏�
 
 YU-RIS 改由外置宿主 APK（`SIRENA-Core/Tyranor-Next-YU-RIS`）承载，不再默认经过 Winlator：主 App 以显式组件传递 `GAME_DIR` / `TITLE` / `SETTINGS`，宿主复用 yuris-kernel 的 `libyu_host_android.so`。引擎页的 YU-RIS 设置页维护渲染后端、帧率上限、GPU 接口、视频解码、存档压缩、文本编码（日文 CP932 / GBK / Big5 / CP949 / CP1252 / UTF-8 / 隧道）、字体文件、缺字回补、帧率与版本浮层、虚拟光标等全局值；翻译按单游戏管理：单游戏设置可导出 `translate.json` 模板、导入翻译文件并开启翻译，不再作为全局项。导入按失败原因提示（超过 16 MB / 格式无效 / 读取失败），任何失败都清理已写入的半截文件；翻译文件目录（应用私有 `yuris/`）不参与云备份与设备迁移（可随时重新导入）。单游戏设置可逐项覆盖全局（除字体文件与翻译：字体只有全局值，翻译只有单游戏值）；字体会在启动前复制到 `<游戏目录>/fonts/tyranor/`，翻译复制为 `<游戏目录>/tyranor/translate.json`（宿主是独立 APK，读不到主 App 私有目录）；未安装或版本低于 `YurisHostContract.VERSION_CODE` 时按外置模块统一流程提示下载/更新。Winlator 目标仍保留给 CatSystem2 / 手动添加的 PC。
 
+EasyRPG 由独立外置宿主 APK（`SIRENA-Core/Tyranor-Next-EasyRPG`，包名 `com.tyranor.next.easyrpg`，别名 `internal.easyrpg`，兼容 `external.easyrpg`）承载。扫描按游戏根目录直接子文件的 `RPG_RT.ldb` + `RPG_RT.lmt` 或 `Easy_RT.edb` + `Easy_RT.emt`（不区分大小写）识别；启动以 `com.tyranor.next.easyrpg.action.RUN` 携带游戏目录绝对路径（`GAME_DIR`）、标题（`TITLE`）与 13 项生效设置 JSON（`encoding`、`scaling`、`gameResolution`、`stretch`、`vsync`、`fpsLimit`、`showFps`、`disableAudio`、`musicVolume`、`soundVolume`、`noRtp`、`patchMode`、`testPlay`，支持单游戏逐项覆盖全局），需先通过安装/最低版本检查（`EasyRpgHostContract.VERSION_CODE = 1`）并授予共享存储访问权限；引擎页与游戏操作抽屉通过 `ExternalEngineUpdateChecker`（标签前缀 `easyrpg-host-`）检查正式发布更新并打开对应 Releases 下载页，统一存档目录固定为 `<游戏目录>/saves`。
+
 Ruffle（SWF / Flash）由外置 Ruffle APK 模块承载，当前扫描与启动边界如下：
 
 - 扫描目录的直接子项中，每个顶层 `.swf` 默认是一条记录：uri 为文件 URI，`launchTarget` 为文件名，别名 `internal.flash`。
@@ -183,6 +186,14 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
   - 宿主侧（宿主仓库 PR #1 的记录，补丁系列的 dev 构建，一台荣耀 PPG-AN00 / Android 17）：Windows／Steam 版数据用 `mo6tw-pc-zhs` 进到标题画面、新游戏第一章对白（背景、名牌、简体中文正文、语音）和存读档。繁体与日文变体、非对话菜单（坐标为近似）、附加内容、输入与性能、其他游戏均未验证；Windows 构建与非 ASCII 存档路径未验证。
   - 主 App 的识别（荣耀 PPG-AN00 / Android 17，真实 Steam 数据，详见 `docs/impacto-upstream-only.md` 的 2026-11-18 记录）：添加含 `memo06-pc/` 的目录后识别为「Memories Off 6 ~T-Wave~ (PC)」，简体界面得到 `mo6tw-pc-zhs`；切换界面语言后的全量重扫沿用已入库的 profile，移除后重扫按当时的界面语言重新选（日文界面得到 `mo6tw-pc`，简体界面得到 `mo6tw-pc-zhs`，两个方向都观察过）；宿主 0.1.2 上启动得到「模块版本过旧」提示，且测试包当时没有「所有文件访问」授权却没有被先送去授权页，说明版本检查先于授权门禁。**没有**在真机上完成「主 App 启动 → 宿主 0.2.0 进入游戏」整条链路。
   - 识别规则、变体选择与沿用（`EngineScanner.selectLaunchTarget`）、界面语言到文本语言的映射、版本门槛的判定由 JVM 单测覆盖；「版本检查先于授权门禁」的先后只有上面的真机记录，没有单测；扫描入口把界面语言与库记录交给 `selectLaunchTarget` 的那一小段需要 Context，同样只有真机记录。这不是游戏兼容性验收；上游 profile 对应的游戏没有真实数据进到画面。
+
+### Godot 3 / 4 外置 APK 引擎模块
+
+- 扫描支持共享存储中含独立 Godot 游戏包的目录。根目录须恰有一个小写 `.pck` 后缀条目且为文件，读取完整的版本头，校验 `GDPC` 魔数并按 32 位小端大版本识别 Godot 3 或 4。其它已识别引擎与逐文件入库的 ROM 优先。大写后缀、杂项同名目录、多包目录、源码工程和仅把 PCK 内嵌到可执行文件中的布局不属于此启动路径。
+- 启动前复核文件名和大版本与扫描记录一致。固定以 `cyou.joiplay.runtime.godot3.run` 或 `cyou.joiplay.runtime.godot4.run` 发送到对应包 `cyou.joiplay.runtime.godot3` 或 `cyou.joiplay.runtime.godot4`。最低 APK 版本分别为 1.00.60（10060）和 1.01.00（10100），引擎页下载入口分别打开 [Godot 3 APK](https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/Godot3-Plugin-1.00.60.apk) 与 [Godot 4 APK](https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/Godot4-Plugin-1.01.00.apk)。JoiPlay 主 APK 无需安装。
+- Intent 下发 `game` JSON（标题、ID、目录绝对路径、包名对应的类型及文件名），同时经 `settings.others` 下发三个布尔开关，每个值包装为 `{"boolean": ...}`。宿主自行扫描目录、申请自身的共享存储访问权限，并管理窗口、输入与存档。主 App 提供扫描与启动，以及引擎页「主机」分类的安装状态和获取入口。
+- 全局设置按 Godot 3 和 Godot 4 各自保存。两版都提供虚拟摇杆斜向输入（`diagonalMovement`）、隐藏屏幕手柄（`hideGamepad`）和触屏按键振动反馈（`hapticFeedback`），默认均关闭。单游戏设置可逐项覆盖或恢复跟随全局，保存后重新启动游戏时生效。
+- 2026-12-01 在 Android 15 ARM64 模拟器上，以两份上述版本的原始 JoiPlay APK 和分别由 Godot 3.6.0、4.6.3 导出的原创 PCK 验证扫描、游戏库启动、场景渲染和触屏输入。兼容性验收范围为这两个样本。
 
 ### ShiinaRio 外置 APK 引擎模块
 
@@ -255,6 +266,8 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 
 具体范围与验证记录见 [共用画质滤镜链](docs/graphics-filters.md)；它不代表所有游戏与第三方插件都已认证。
 
+- Siglus 的实体键盘、IME 非文本按键和 Android 返回键映射的 Escape 都向游戏发送按下和松开事件。失去窗口焦点、暂停或滤镜宿主的输入队列溢出时，宿主释放已转发的按键。Siglus 与 RealLive / AVG32 / UK2 宿主以标准 UTF-8 与共用运行库交换路径、文本和元数据。
+
 ### 隐私与安全
 
 入口为工具页的「隐私管理设置」（`core/privacy/`、`ui/settings/PrivacySettingsActivity.kt`）。三项能力默认全部关闭；应用锁内的「设备凭据快捷解锁」子开关默认开启，仅在应用锁启用后可见。
@@ -309,8 +322,8 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 - **SAF 镜像完整性判定**：每次启动按「本次观察到的源条目数 + 上轮索引 + 查询失败/跳过/深度限制/无效根列表信号」决策（纯函数 `decideMirrorSources`）：有源条目且无任何不完整信号 → 全量重建索引；有源条目但存在查询失败、跳过、深度限制或无效根列表（子树部分失败）→ 携带上轮索引中本次缺失的行合并重写，失败子树不被静默清空；本次 0 条源条目但存在上轮索引或本地覆写 → 保留旧索引原样继续启动（不改写、不做占位清理）；仅当既无源条目、也无旧索引和本地覆写时抛类型化 `EMPTY_MIRROR` 阻断启动。
 - **镜像写入 copy-up**：非只读打开（含截断/追加/仅写）对已索引占位先复制完整源内容到本地（上限 64 MiB、临时文件 + 原子发布 + fsync，失败回滚占位并不留所有权标记），再提供可写本地描述符；保护范围限于尚未交付可写描述符的 copy-up 准备/发布事务：失败不发布半成品或新所有权。可写描述符已交付后，合法截断及随后写入按本地语义执行，崩溃或空间不足可能留下空/部分覆写与标记，不自动用源内容覆盖这些本地结果。追加日志类文件同样先复制（其源通常为引擎自建文件，代价小）。
 - **SAF 镜像备份取舍**：`<数据根>/games/` 同时包含可重建占位树、真实存档/本地覆写文件及对应控制标记，控制标记随同一镜像根参加备份与清理。恢复仅含 exclude 的默认备份范围，保留 root、files、sharedpref、database、external 等域的默认候选；不添加只覆盖 games 的单独 include，以免把应用设置、游戏库 prefs 镜像及其他引擎存档排除。鉴权与 Room 数据库排除项不变，索引仍位于 noBackupFilesDir。系统备份仍受容量、设备与传输策略限制，不保证保存或恢复这些存档（`bmgr` 实测待办），用户仍应主动导出 ZIP。
-- ZIP 导入检查路径安全，最多 **20,000 个条目（含目录）**、展开内容 **1 GiB**；MV/MZ 可剥除最多 **3 层**单目录包装。适用的会话/操作门禁阻止运行中冲突。
-- **外置游戏的文件存档管理**：YU-RIS 管理游戏根 `save/`；Ren’Py 在 Android 11（API 30）及以上管理游戏根 `saves/`，第三方 APK 运行时模块按有效 saves 声明管理独立游戏内子目录；覆盖手动导入、导出、删除、版本管理与 WebDAV 同步。Ren’Py 在 Android 10 及以下不开放入口、不解析目录或纳入整库同步，也不访问模块专属存档。外置游戏的手动操作与启动/同步共用目录门禁，运行标记未确认退出时拒绝操作。PSP、Switch、CatSystem2、PC、安卓游戏、RPG Maker RGSS、Ruffle、无有效 saves 的第三方模块、VN 与 WebOther 当前不提供该统一文件存档接口。
+- ZIP 导入检查路径安全，最多 **20,000 个条目（含目录）**、展开内容 **1 GiB**；MV/MZ 与 EasyRPG 可剥除最多 **3 层**单目录包装（其中 `original/`、`deleted/` 的语义目录停止下钻保护仅限 MV/MZ，EasyRPG 不按这两个目录名拦截外层包装；其余非 RPG 引擎保留原目录结构）。适用的会话/操作门禁阻止运行中冲突。
+- **外置游戏的文件存档管理**：YU-RIS 管理游戏根 `save/`；EasyRPG 管理游戏根 `saves/`；Ren’Py 在 Android 11（API 30）及以上管理游戏根 `saves/`，第三方 APK 运行时模块按有效 saves 声明管理独立游戏内子目录；覆盖手动导入、导出、删除、版本管理与 WebDAV 同步。Ren’Py 在 Android 10 及以下不开放入口、不解析目录或纳入整库同步，也不访问模块专属存档。外置游戏的手动操作与启动/同步共用目录门禁，运行标记未确认退出时拒绝操作。PSP、Switch、CatSystem2、PC、安卓游戏、RPG Maker RGSS、Ruffle、MAGES.（impacto）、ShiinaRio、无有效 saves 的第三方模块、VN 与 WebOther 当前不提供该统一文件存档接口。
 - MV/MZ 标准格式与 Tyranor 格式仅作文件名映射，不重新编码内容；MV 支持哈希名及历史键名，MZ 使用 `fileN.bin` 等 ASCII 键名。MZ 的互通**例外**：引擎侧仍存明文 JSON，导出「标准格式」时由转换层编码成 zlib 容器 deflate 流（`RpgSaveFormat.encodeMzPayload`），导入时反向解码（`decodeMzPayload`，坏载荷拒绝并保留源文件）。**转码只发生在这两处**——「导出标准格式 ZIP」与「启动时发现标准存档 → 询问转化」；双向同步（`RpgSaveSync`）与 ZIP 导入按字节复制、不转码，因此 PC 版 `.rmmzsave` 经这两条路径进入 `savedata/` 后需先走一次「询问转化」才能被引擎读取。编解码双向幂等，MV 两版内容本就逐字节一致、只改名。
 - RPG Maker MV 在 Web 存档模式（`StorageManager.isLocalMode()` 为 `false`）下，`Tyranor-2.3.4`、`TynMV-0.1` 与 `TynMV-0.2` 均已按游戏隔离存档目录，故 `DataManager.isThisGameFile` 忽略 `global.title` 与 `$dataSystem.gameTitle` 的字面对比，仅校验 `slot.globalId === this._globalId`（含 `load` 事件防插件覆写的幂等重挂）；`isLocalMode()` 仍保持 `false`，当处于本地模式时委托原实现，RPG Maker MZ 不受影响。
 - 启动时发现适用标准存档可询问转化，已有目标不覆盖，原件留在 `original/`。
@@ -350,7 +363,7 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 - 超过五版且需要淘汰历史时，先校验候选 ZIP 的内容及名称哈希；损坏项改名为同目录 `.zip.corrupt`（重名追加编号），退出可选历史与配额，保留故障字节供排查，再按有效版本淘汰。普通列表及未超限维护不全量重读 ZIP，选用或传输时仍按需校验；校验取消或真实 IO 错误向上传播，不冒充损坏。隔离材料由移除该游戏时的本地历史清理一起回收。
 - **同步任务链**：App 侧使用四条相互独立的唯一 WorkManager 链——打开立即、退出立即、打开 fallback、退出 fallback，不把 fallback 合并为共享链。立即链使用 `APPEND_OR_REPLACE` 与 1 秒初始延迟，fallback 链使用 `APPEND_OR_REPLACE` 与 30 秒初始延迟，不取消正在执行的传输；打开/退出链各用稳定键保存累计排除集和最新 owner UUID，过时排队请求直接成功结束且不做 IO，旧 owner 不能清理后继状态。fallback 的终止错误先记录到同步报告，再以 WorkManager success 结束图节点，避免失败传播取消已排队的后继请求；前台按打开模式排打开链，宿主正常退出或监测到不再运行排退出链，busy 或可重试失败补排对应 fallback，混合报告中的其它游戏永久失败不提前终止可重试项。每轮先补写持久化会话，打开链再按模式执行最新版本拉取。关闭功能在同一 `webdav_sync_secure` prefs 提交中写入 `enabled=false` 并推进持久 `disable_generation`；session 记录启动时的 generation，旧 ticket 在 sweep 取得锁前即可因 generation 不匹配被拒绝，进程重启后仍无效。启动前忙碌判定也按当前 generation 忽略旧 ticket 与旧启动宽限；旧快照尊重较新的启动宽限，失败启动只清理自身 generation/token 的宽限；实际或无法确认的独立宿主进程仍参与忙碌探测，不随旧 session 一起被忽略。`whileEnabled` 每次同时复核持久 generation 与 enabled，正在进行的启动不能跨关闭边界继续写入有效 ticket。
 - 手动激活版本产生的待同步记录不代表游戏已经启动；即使该游戏从未产生宿主记录，也能在空闲时完成上传。真实启动会话在宿主证据缺失时仍保持保守阻止，不能仅凭手动切换的记账状态认定有游戏运行。
-- **YU-RIS 与 Android 11+ Ren’Py 经外置运行环境运行，没有可靠的退出回调**：已 dispatch 的持久运行标记跨前台事件及主进程重建保留。返回 Tyranor 不构成退出证据；用户须先在外置运行环境中退出游戏，再到存档管理页明确确认已退出，才清除该 URI 的外置标记并允许会话收尾。未确认时上传、切换与删除仍按 busy 拒绝，拉取只增加版本历史、不修改活动存档。损坏或非普通标记也经明确确认入口定向清理，不通过普通前台事件或删除前清守卫来放行；WebDAV 关闭时仍提供确认。
+- **YU-RIS、EasyRPG 与 Android 11+ Ren’Py 经外置运行环境运行，没有可靠的退出回调**：已 dispatch 的持久运行标记跨前台事件及主进程重建保留。返回 Tyranor 不构成退出证据；用户须先在外置运行环境中退出游戏，再到存档管理页明确确认已退出，才清除该 URI 的外置标记并允许会话收尾。未确认时上传、切换与删除仍按 busy 拒绝，拉取只增加版本历史、不修改活动存档。损坏或非普通标记也经明确确认入口定向清理，不通过普通前台事件或删除前清守卫来放行；WebDAV 关闭时仍提供确认。
 - 前后台事件等待目录锁后必须与原 session token 比较，且前台返回条件以锁内当前记录重新判定；旧事件不能把新启动的 YU-RIS 标记为已返回或离开应用。
 - **待处理激活与提交证据**：`SaveActivationJournal` 对每个游戏最多保留一个记录和一个私有 staging ZIP；`prepare` 先校验私有 ZIP，再移入 durable archive。同一实际目录另有持久化 `SaveDirectoryActivationStore`：导入前在目录锁内写入 owner URI/token、仅在首次 begin 保存 `previousRevision`、清空旧 owner 状态并推进 `revision`。重试只能 `resume` 自己的当前 token epoch，或兼容没有 revision 的 legacy 空 epoch；目录已推进到另一 alias 时失败关闭，不能回写旧 revision。所有别名在 journal 恢复、元数据收尾和按 `activeKey` 扫描的 session/baseline 清理全部成功前 fail closed；journal 删除前先持久化 `completionCommitted`，清理失败时继续保留 owner/token，若崩溃发生在 journal 已删除之后，也可按该结果释放 owner。committed completion 保留新 revision，使旧别名已固定的传输继续失效；已证明的提交前 abort 以 `complete(..., committed = false)` 恢复 `previousRevision`，保留更早 completed S→N 链的目录 epoch。目录提交成功后，所选存档先重新登记到本地版本历史，再按导入后规范化的活动存档捕获恢复元数据，避免归一化改变字节或路径时丢失 S。未标记提交时，`canFinalize` 只在当前哈希等于所选 S 且不同于导入前哈希时成立；相同字节在导入前已经处于活动状态不能证明目录提交，必须继续等待提交证据。提交标记证明活动目录已切换，`completedActivation` token 防止重复登记 promotion；未提交的失败尝试在用户明确重试时重新执行选择，即使字节已相同也不提前跳过。
 - **版本激活与普通 ZIP 导入边界**：只有从存档同步版本选择器激活版本时，才写入不参与系统备份的一次性「手动选择」标记，供下一轮 MV/MZ 存档互通以 Tyranor 侧为准。存档管理页的普通 ZIP 文件导入保持原有导入行为，不写该标记，也不承诺受保护的定向导入。切换或恢复中断后的重试只完成已提交导入的资源/元数据收尾和持久化 token 校验，不会自动再次导入活动存档。
@@ -395,7 +408,13 @@ App 存档管理与 native 共用 `<游戏根>/savedata` user-root。宿主和 n
 
 上游运行库提供较新 BGI 脚本、文字排版与 MP4 播放支持。Amachoco ABI 的 Graph91:00 由上游处理，取一个整数参数设置强制呈现标志。系统请求降低音量时，宿主按音频焦点暂停会话。上游内核支持虚拟根及用户存档读取映射，受限模式的用户存档缺失时不回退到原始资源文件，命名归档使用其原有读取路径。游戏槽位格式和读档行为仍需按具体作品验证。
 
+Ethornell 宿主菜单的「游戏菜单」（右键）与「回看」（向上滚轮）是显式单次动作：若关闭菜单时宿主尚未 resumed、窗口没有焦点或当前 Surface 无效／未挂接，动作等待三个条件同时满足后执行一次，宿主销毁时取消待执行动作。注入前按 `EthornellSession` FIFO 仅清除 `PAUSE_FOCUS`，保留 `ACTIVITY` / `AUDIO` / `DIALOG` 暂停位；坐标使用当前有效 Surface 的中心，不复用旧触点或黑边位置。普通游戏输入在暂停时仍丢弃，恢复后不重放。
+
+触控保留单指左键与物理鼠标独立路径，新增双指轻点右键和双指竖直滑动滚轮；后者与 Framebuffer 共用 `MultiTouchWheelTracker` 的 48px 步进、方向和状态判据。第二指按下会取消待发或撤销已按下的首指左键，实际滚动后抬手不再补发右键。CANCEL、越界及宿主生命周期清理不得留下卡键。上述行为的 JVM 回归或合成设备事件测试只验证宿主状态与事件编排，不证明商业游戏兼容性。
+
 游戏目录 `savedata/` user-root、文件白名单与回退行为仍按 native FilePolicy 约束。通过别名查找的用户槽位若在 `savedata` 中缺失，不会回退读取资源中的同名槽位；普通资源及命名归档继续走原路径。验收范围包括槽位保存、界面识别、立即读回与退出后重开读回；宿主文件打开钩子不是此修复的一部分。
+
+存档或 `BGI.gdb` 中的字体编号可能来自 Windows 字体枚举而超出宿主内置字体表。绘制路径对未登记的字体编号回退到内置 `ＭＳ ゴシック`／`ＭＳ 明朝`，不中止游戏；字体 intern、命名注册与 `B0:CF` 清理保持严格语义，脚本级无效字体仍返回原错误。加载存档后继续绘制依赖此回退，宿主不修改存档内的字体编号。
 
 ## 11. 回归验收清单
 
@@ -415,18 +434,20 @@ App 存档管理与 native 共用 `<游戏根>/savedata` user-root。宿主和 n
 | 引擎页 | 顶部分类栏显隐、引擎安装状态；引擎条目为「左侧图标横幅 + 右侧渐变融入卡片 + 原状态图标」样式，高度 60dp、仅显示引擎名称；横屏/大屏一行两个（横幅收窄）；应用设置「显示引擎卡片图标」关闭后条目只保留名称与状态图标；条目弹窗底部提供「全局引擎设置」长按钮，直接进入对应引擎族的全局设置页（设置页不再保留引擎设置入口），存储概览整行；列表首项存储概览（随列表滚动）显示剩余空间/游戏占用/游戏数/引擎数，环形进度严格按「游戏目录 / 内部总容量」计算 |
 | 顶栏/导航 | 顶栏与正文上下分离、不叠加顶栏渐进模糊；主四 Tab 反复切换后内容与选中项一致；列表滚动不穿顶栏；游戏搜索框、分页/分类条位置正确；手机/平板、深浅色；复古玻璃风格 |
 | 启动/设置 | 缺权限/文件/模块、生效覆盖、取消后不启动、成功发起与首帧区分 |
-| KR 渲染/内存偏好 | 渲染器/FPS 限制等 8 项以内核真名（renderer/memusage 等）写入引擎 XML 并被内核执行；全局与单游戏覆盖、跟随全局三态存储与显示、游戏目录陈旧项所有权清理；全局偏好文件不可用时逐键跳过写入并告警（game 作用域键不再被整段阻断）；game 作用域在游戏目录 XML 不可用（content:// 等）时回落全局为 engine-prefs 通道既有已知边界（与字体通道的不回落刻意不同，待后续收敛） |
+| KR 渲染/内存偏好 | 渲染器/FPS 限制等 10 项以内核真名（renderer/memusage 等）写入引擎 XML 并被内核执行；全局与单游戏覆盖、跟随全局三态存储与显示、游戏目录陈旧项所有权清理；全局偏好文件不可用时逐键跳过写入并告警（game 作用域键不再被整段阻断）；游戏目录 XML 不可用（content:// 等）时 game 作用域键按 scopeWriteTarget 单源规则跳过并告警、不回落全局（与字体通道同规则；全局作用域键不受游戏文件影响） |
 | KR 字体偏好 | 单游戏默认字体/强制默认字体覆盖以 scope=game 落盘游戏目录 Kirikiroid2Preference.xml（空串=内置字体仅该游戏生效，单游戏字体弹窗提供跟随全局/内置字体/选择文件三态，空串可由 UI 直接产生）；覆盖按 default_font / force_default_font 各自独立生效：有覆盖的键每次启动以 launcher 为写入真源重新注入（内核自带设置界面为该键改的值下次启动被覆盖），跟随全局的键写全局 GlobalPreference.xml 并清理游戏目录陈旧注入项、保留内核界面写入的未标记项；作用域所需偏好文件不可用时跳过写入并告警、互不阻断（game 作用域只需游戏目录 XML、global 作用域只需全局 XML，不回落）；偏好 XML 损坏/非普通文件时由解析完整性门禁跳过写回，日志以 skipped 区分于 unchanged。升级自愈：单游戏作用域写入后按 App 全局参照值收敛全局带标记注入项（值≠参照改写为参照值/空参照移除，其他游戏即时跟随 App 全局值；值一致=保留；无标记旧项需手动清理；参照缺失=旧版宿主时跳过） |
 | Winlator 运行模式 | 跟随全局/跟随容器/自定义三分支、`null / "" / 值` 迁移推断、只覆盖容器名时的 ID 清除、模式键分区往返 |
 | Winlator 图形加速 | GL/GDI 第一配置槽映射、旧 WineD3D 保留容器渲染器、Box64 合并、全局/单游戏继承与空值、备份往返、save 开关及 GDI 游戏实机验证 |
 | Ruffle / SWF | 一 SWF 一条与包装目录边界（根 index、唯一 SWF、无子目录、既有引擎信号优先）、文件 URI→父目录、`game`/`settings` 契约与类型包装、模块未安装/入口缺失、全局与单游戏覆盖、`configuration.json` 只同步不创建、无存档入口与横屏限制；设备/插件验证待执行 |
 | MAGES.（impacto） | 上游布局按精确大小写的根目录条目识别、`darling` 与全小写 `mo6tw` 不识别；Windows／Steam 版 `game.exe` + `data/` 识别，大小写不符、缺 `game.exe` / `script.cpk` / `mes00.cpk`、档案平铺在根目录、与上游布局同时出现均不识别；语言变体按界面语言（含「跟随系统」的繁体）选择、重扫只在候选仍存在时沿用、候选缺失时回落；有宿主规则时按宿主规则识别（含 `USRDIR/` 子目录）、规则缺失或不合格式时回落内置目录表；未支持布局入库为「暂不支持」并以 `tryProfile` 启动，有歧义的布局仍不列出；`mo6tw-pc*` 的宿主版本提示出现在「所有文件访问」授权之前，其余 profile 不受影响；宿主缺失 / 过期引导；`SETTINGS` 下发；不能以识别通过代替宿主里的游戏运行验收 |
+| Godot 3 / 4 | 两个固定包名与版本门槛、PCK 大版本识别、大小写和多包布局、启动前文件名与大版本复核、权限入口、独立全局值与逐项覆盖、三个 JoiPlay 布尔字段的 JSON 传参、各用实际 PCK 样本验证运行 |
 | ShiinaRio | 宿主缺失仍可扫描；目录文件名忽略大小写；排除普通 WAR、不符或截断的文件头、嵌套封包；核对已安装宿主目录表、无目标记录补查、安装和更新提示、显式组件与设置 JSON、私有存档边界 |
+| EasyRPG | 根目录 `RPG_RT.ldb` + `RPG_RT.lmt` 或 `Easy_RT.edb` + `Easy_RT.emt` 识别（忽略大小写）；`SIRENA-Core/Tyranor-Next-EasyRPG` 安装态与发布页更新提示、`EasyRpgHostContract` 最低版本校验与「所有文件访问」权限门禁；13 项全局设置及单游戏逐项覆盖经 `SETTINGS` JSON 下发；`<游戏目录>/saves/` 存档管理与外置退出确认 |
 | 第三方运行时模块 | 原发现/扫描/绑定行为保持；scan/settings/saves 独立容错、四类单游戏配置隔离与传参、游戏内存档目录事务、WebDAV关闭时退出保护、旧会话确认、模块命名空间与目录变化保护；无全局设置与按键映射入口 |
 | 宿主/JNI | 暂停恢复、Surface 重挂/旧世代、正常退出 ACK 后重入、owner 线程与资源释放 |
 | RPG Maker MV/MZ 网页宿主（v1/v2，v0 走 Tyrano 宿主、不受本行约束） | 兼容层以 `/__tyranor__/nwjs_polyfill*.js` 外链注入、顺序 base→v1→v2 且先于 `</head>` 之后的脚本；base 缺失时放弃整组并记错误日志（不拼半套）；keep-alive 下 ≥6 条并发连接不在队列里等到空闲超时；缓存按**目录优先**判定——`data/`、`save/` 一律 `no-cache`（含其中的图片，插件会改写截图/头像），其余仅纯素材扩展名（图片/音频/字体/视频）`max-age=3600` + `ETag`/304，脚本与 HTML/CSS/JSON/无扩展名一律 `no-cache`；磁盘可改写路径不发 ETag（避免同 mtime 同长度改写被 304 钉死），内存内容与 ≤256 KiB 的 ASAR 条目用内容哈希 ETag（无 mtime 粒度问题），更大的 ASAR 条目走流式、不带 ETag；0 字节文件发 `Content-Length: 0`；HEAD 与 Range(206) 之后同一连接仍可用；宽松素材名匹配与 fs 桥共用同一索引与同一上限（单目录 >4096 条目时只保留精确/大小写不敏感，索引项 30s 年龄上限兜外部写入），桥写入会同时失效两侧缓存；`AppData/Local Storage` 的 `setItem`/`removeItem`/`clear` 在返回前通过 `commitStorageMutation` 同步持久接收，接收失败抛 `QuotaExceededError` 且不改 JS 镜像；`.dat` 保留 200ms 合并物化（每批 ≤32 键，非最终 flush 预算 800ms），物化与匹配条目的确认在同一目录锁内完成，缺失或内容不匹配的旧定时器空操作；恢复队列 `.tyranor-pending.json` 与崩溃遗留 `.tyranor-pending.claim` 按会话版本合并，真实修改更新版本，旧 stage 重试保留首次指纹，旧进程期号按最旧处理；新接收条目持有权威意图，legacy 条目仍按存在/大小/mtime/CRC32 识别外部修改；`clear` 在原生目录锁内登记磁盘、队列及 claim 中的全部适用键（含哈希名）的删除意图；目录锁贯穿接收、重放、物化与确认，两个 bridge 不会争用同一 claim；页面兼容层在游戏脚本前重放并读取 JSON 报告：单条无法物化只把该键列入失败名单（删除意图的键读回 null、写入意图的键报 `InvalidStateError` 可重试），队列本身不可读或写不回去才算整体失败；不可解析的队列改名 `.corrupt.<时间戳>` 留证后按空队列继续，避免一次损坏让 Storage 永久不可用；队列限制 4096 项、单值 5Mi 字符（UTF-8 最坏 15MiB，仍在 16MiB 写入上限内）、总值 12Mi 字符及序列化 36MiB，任一超限整份拒绝；`pagehide`/`beforeunload`/NW 重载/宿主最终钩子只报告交接状态，不再负责入队或大批 I/O，因此无事件导航和 Activity 重建不依赖旧文档定时器；2500ms 看门狗与 3000ms 进程退出延迟只管资源收尾，不再是数据提交预算；接收后立即尝试物化，正常路径队列保持为空（每次修改 = 一次 journal 写 + 一次 `.dat` 写），设备耗时与游戏兼容性尚待验收；写入/删除/目录清除账本期号单调，旧会话的待写/待删操作让位于新会话；`textureGC` 回收策略按会话归属：MV v1 用 PIXI 默认值，MV v2 由游戏自带 core 决定（注入脚本把 `Graphics._createRenderer` 交还原实现）；MZ 的 hook 不含该补丁。Tyrano 壳的传输层本轮未同步（仍 `Connection: close` + 一律 `no-cache`）；版本缺失时的 v0 兜底会话仍走本宿主与同一传输层（只是不注入兼容层、`fuzzyNames=false`），与 Tyrano 宿主的 v0 无关 |
 | MV（v1/v2）存档身份 | 插件把 `info.title` 改写成章节名后 `DataManager.isThisGameFile` 仍认定本作、`loadGame` 可读：Web 存档模式只比 `globalId` 的值，并保留原实现的字段类型前置（`globalId`/`title` 非字符串的槽位仍判否），本地模式回落原实现；`globalId` 不匹配仍判他作；未写入槽位、非对象槽位、`null` 槽位返回 false；Web 模式下 `$dataSystem` 未就绪不抛错；hook 重复注入不新增包装层。仅覆盖 MV v1/v2：v0（`__rpg__.js`）与 MZ（`__rmmz__.js`）沿用原判定，本次未修复；独立存档目录只按游戏目录 basename 标识，两个同名游戏目录共用目录时两作会互认对方槽位（既有目录设计限制，`title` 过去只是把冲突遮住） |
-| 存档 | ZIP 路径/数量/体积限制、目标冲突、MV/MZ 名称与目录、互通删除/清单损坏、Ethornell 游戏目录存档、旧私有迁移/冲突/中断恢复、导入导出/门禁拒绝及移除条目保留存档 |
+| 存档 | ZIP 路径/数量/体积限制、目标冲突、MV/MZ 名称与目录、MV/MZ 与 EasyRPG 最多 3 层外层单目录剥离（`original/`/`deleted/` 语义保护仅限 MV/MZ）、互通删除/清单损坏、Ethornell 游戏目录存档、旧私有迁移/冲突/中断恢复、导入导出/门禁拒绝及移除条目保留存档 |
 | 存档同步 | WebDAV 总开关默认关、关闭时不联网/隐藏版本同步身份但保留恢复入口/保留独立配置、关闭在同一 prefs 提交中持久化 `enabled=false` 与 `disable_generation`、session 记录 enabledGeneration 且旧 ticket 立即失效并跨重启保持失效、新 launch 不继承关闭前 pending baseline、启动前忙碌判定忽略旧 ticket/grace 但保留独立宿主探测、关闭同步捕获旧 token 且异步清理不误删 replacement、`whileEnabled` 复核持久 generation、每个顶层及嵌套 DAV exchange 按持久 generation 与当前 revision 重新准入且响应等待不持本地锁、整库手动三方向与单游戏固定双向、只拉取每个游戏最新云端版本且不批量恢复远端历史、打开/退出即时与 fallback 四条任务链相互独立、每游戏至多一份待处理记录与 staging ZIP、导入前持久目录 owner/token/revision、owner 保留到 journal 清理成功、journal 删除前持久 completionCommitted、journal 已删后的残留 owner 可按已知结果释放、旧 token 只续接自身或 legacy 空 epoch、同一及父子相交目录的入口等到清理成功后才放行、清理扫描持久 activeKey 包含不可解析 alias、committed 完成保留 revision 使旧传输失效、已证明 precommit abort 恢复 previousRevision 并保留旧链 epoch、promotionActiveKey + promotionDirectoryRevision 绑定目录与目录 epoch、另一 URI 成功选择后暂停旧 alias promotion、跨目录或旧 revision 以 SAVE_LOCATION_CHANGED 暂停、导入前同字节不算提交证据、不同 uncommitted token 不清除更早 completed S→N、完成 token 防重复 promotion、恢复重试只补元数据不自动导入、completed promotion 的目录/revision 缺失、为空或不匹配均暴露“处理未完成切换”、恢复捕获 active N 与已验证历史 S 且不导入、清除未知 ancestry 后普通 N 同步且不误替换远端 S、当前同版本显式重选作为可选重建路径、10/20/无上限保留与旧值迁移不删历史、新旧云端目录合并读取且按时间+哈希比较、内容哈希幂等去重、标识冲突拒答、运行中禁止上传/切换而拉取放行、5 版上限只计 ZIP 版本且维护/新增前保护 pending selected、beforeHash 与可恢复 promotion source、无独立保存版本入口、旧版本 S 恢复后保存 N 仍按 S→N 单一更新链处理、普通 ZIP 导入保持原行为、早期 Debug 选择标记与保留量迁移、结果 Toast 受同步提示开关控制、YU-RIS 需先退出外部游戏且 PC 不参与 |
 | 存档同步增量 | WebDAV 关闭时不解析同步目录、不进同步目录锁，关闭或回退启动仍与在途激活/恢复的目录变更共享 mutation 门禁、类型化启动准入区分不受管理引擎与目录解析失败而正常同步仍严格校验目录、`config_revision` 与加密 payload 同次提交且在本地事务与真实 HTTP enqueue 前复核、配置保存/重置不推进 `disable_generation`、`LOCAL_STATE_CHANGED` 不冒充 `GAME_RUNNING`、删除保留类型化 `SaveSyncError` 并按码映射、下载空间预检与 `STORAGE_FULL`/`LOCAL_IO` 分类、上传 pin 复制失败清理临时文件、每游戏每轮经 `SaveSyncService` 发起的所有远程 DELETE 合计不超过 20 次以及超限 `cleanupPending` 保留 checkpoint/session 并由 fallback 继续 |
 | 图形/外观 | 支持/不支持内核、无效/空链回退、关闭滤镜原路径、GPU 数据缺失、手机/平板和深浅色 |

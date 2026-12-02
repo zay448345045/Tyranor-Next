@@ -76,6 +76,7 @@ import com.tyranor.next.core.settings.AppearanceStyle
 import com.tyranor.next.core.settings.GraphicsCapabilities
 import com.tyranor.next.core.settings.GraphicsFamily
 import com.tyranor.next.core.settings.GraphicsSettings
+import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.settings.EngineSettingsStore
 import com.tyranor.next.core.game.storage.GameLibraryFacade
 import com.tyranor.next.core.game.storage.AllFilesAccess
@@ -887,6 +888,11 @@ fun SettingsScreen(
  */
 @Composable
 internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
+    if (kind == EngineSettingsKind.GODOT3 || kind == EngineSettingsKind.GODOT4) {
+        val engine = if (kind == EngineSettingsKind.GODOT3) EngineType.GODOT3 else EngineType.GODOT4
+        GodotSettingsScreen(engine, kind.titleRes)
+        return
+    }
     if (kind == EngineSettingsKind.ETHORNELL) {
         EthornellSettingsScreen()
         return
@@ -1145,7 +1151,8 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
             EngineSettingsKind.PPSSPP -> EngineSettingsStore.setPpssppVersion(ctx, ppssppVersion)
             EngineSettingsKind.ETHORNELL, EngineSettingsKind.RUFFLE, EngineSettingsKind.IMPACTO,
             EngineSettingsKind.EASYRPG, EngineSettingsKind.SHIINARIO, EngineSettingsKind.YURIS,
-            EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN -> Unit
+            EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN,
+            EngineSettingsKind.GODOT3, EngineSettingsKind.GODOT4 -> Unit
         }
     }
 
