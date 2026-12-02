@@ -101,13 +101,27 @@ class EthornellVirtualMouseSinkTest {
             sink.wheel(-160f, 0f, 0f) // 向下两档
         }
         val wheels = inputs.filter { it.kind == EthornellSession.Input.WHEEL }
-        assertEquals(2, wheels.size)
+        assertEquals("1 档 + 2 档应逐档发送", 3, wheels.size)
         assertEquals(1f, wheels[0].value, 0.01f)
-        assertEquals(-2f, wheels[1].value, 0.01f)
+        assertEquals(-1f, wheels[1].value, 0.01f)
+        assertEquals(-1f, wheels[2].value, 0.01f)
     }
 
     @Test
-    fun cancelDoesNotReleaseSharedKeys() {
+    fun cancelResetsWheelRemainder() {
+        val inputs = runWithSink(density = 2f) { sink ->
+            sink.wheel(79f, 0f, 0f) // 不足一档
+            sink.cancel()
+            sink.wheel(1f, 0f, 0f) // cancel 后不应与旧余数凑成整档
+        }
+        assertTrue(
+            "cancel 应清空滚轮余数，避免跨手势补档",
+            inputs.none { it.kind == EthornellSession.Input.WHEEL },
+        )
+    }
+
+    @Test
+    fun cancelSendsNoInput() {
         val inputs = runWithSink { it.cancel() }
         assertTrue(
             "cancel 不应发送全局 releaseAll（会误释放键盘/手柄按键）",
