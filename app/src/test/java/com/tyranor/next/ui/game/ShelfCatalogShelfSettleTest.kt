@@ -1,5 +1,12 @@
 package com.tyranor.next.ui.game
 
+import androidx.compose.runtime.MonotonicFrameClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,14 +33,14 @@ class ShelfCatalogShelfSettleTest {
     @Test
     fun entryHandoffKeepsTheShelfMovingUntilTheFormationLands() {
         val stage = ShelfCatalogStage()
-        stage.handoff.begin()
+        val entryGeneration = stage.handoff.begin()
         stage.lentUris = setOf("a", "b")
         stage.recedeProgress = 0.4f
         assertFalse("飞入编队还在飞，书架不能复用停稳缓存", stage.lentSettled)
         assertTrue(shelfCatalogShelfBusy(stage.lentSettled, stage.recedeProgress))
         // 编队落位、交接淡出走完：舞台也退到位了
         stage.recedeProgress = 1f
-        stage.handoff.end()
+        stage.handoff.end(entryGeneration)
         assertTrue(stage.lentSettled)
         assertFalse("藏书阁停稳后书架恢复停稳缓存（一次 blit 代替六十多本书 + 倒影）", shelfCatalogShelfBusy(stage.lentSettled, stage.recedeProgress))
     }
@@ -42,26 +49,68 @@ class ShelfCatalogShelfSettleTest {
     fun revertingAnExitKeepsTheCountFromDroppingToZeroEarly() {
         val stage = ShelfCatalogStage()
         // 关阁（1）途中被手指打断，打断自己先登记一次（2），随后退场那一段在 finally 里 end（1）
-        stage.handoff.begin()
-        stage.handoff.begin()
-        stage.handoff.end()
+        val exitGeneration = stage.handoff.begin()
+        val interruptGeneration = stage.handoff.begin()
+        stage.handoff.end(exitGeneration)
         assertFalse("退场弹簧还在走，不能提前判定停稳", stage.lentSettled)
-        stage.handoff.end()
+        stage.handoff.end(interruptGeneration)
         assertTrue(stage.lentSettled)
     }
 
     @Test
     fun releaseSettlesAndIgnoresLateEnds() {
         val stage = ShelfCatalogStage()
-        stage.handoff.begin()
+        val oldGeneration = stage.handoff.begin()
         stage.lentUris = setOf("a")
         stage.lentAlpha = 0f
         stage.recedeProgress = 1f
         stage.release() // 覆盖层交还给宿主：书架那一排书已经放回原位
         assertTrue(stage.lentSettled)
         assertTrue(stage.lentUris.isEmpty())
-        stage.handoff.end()
+        stage.handoff.end(oldGeneration)
         assertTrue("迟到的 end 不会把书架重新判成正在动", stage.lentSettled)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun delayedEntryCleanupAfterRecoveryKeepsTheNewExitMoving() = runTest {
+        var entryFrameCancelled = false
+        val scope = CoroutineScope(coroutineContext + object : MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                try {
+                    delay(16)
+                } catch (cancelled: CancellationException) {
+                    entryFrameCancelled = true
+                    throw cancelled
+                }
+                return onFrame(testScheduler.currentTime * 1_000_000L)
+            }
+        })
+        val stage = ShelfCatalogStage()
+        val motion = ShelfCatalogMotion(
+            scope,
+            enhanced = true,
+            stage = stage,
+            initialAnchorUri = null,
+            animatorsEnabled = { true },
+        )
+
+        motion.enter()
+        runCurrent()
+        assertFalse(stage.lentSettled)
+
+        motion.settleEntryForScroll()
+        assertTrue(stage.lentSettled)
+        motion.close(anchorGame = null)
+        assertFalse(stage.lentSettled)
+        assertFalse(entryFrameCancelled)
+
+        runCurrent()
+        assertTrue(entryFrameCancelled)
+        assertFalse("旧入场任务收尾时，新的关阁退场仍在进行", stage.lentSettled)
+
+        advanceUntilIdle()
+        assertTrue(stage.lentSettled)
     }
 
     @Test

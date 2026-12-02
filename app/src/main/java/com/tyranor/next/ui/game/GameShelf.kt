@@ -3177,6 +3177,11 @@ internal fun Modifier.shelfGlassFinish(
     }
 }
 
+internal fun ShelfPlaytimeMemo.statsForAdvCard(gameUri: String): GamePlaytimeStats? {
+    val currentReading = if (request.uri == gameUri) live else null
+    return currentReading ?: get(gameUri)
+}
+
 /**
  * ADV 对话框：左上角名牌写引擎名，正文是游戏名（模糊替换）与序号（滚动数字），下面一句打字机短句，
  * 最下面是档案卡式的三格数据。
@@ -3198,8 +3203,7 @@ private fun ShelfAdvWindow(
     val accent = MaterialTheme.colorScheme.primary
     val context = LocalContext.current.applicationContext
     // 滚动 / 甩动中卡片每 80 ms 换一本，若每换一本就重建一条 Room 观察流，等于每秒十几次重新查询。
-    // 这里的闸门只让「停稳」或「同一本停留够久」的卡片订阅；滚动中先用书架自己的轻量内存缓存，
-    // 停稳瞬间切到当前这一本并立刻刷新（读数只会来自真实观察，且停稳时一定是当前这一本的新鲜读数）。
+    // 停稳或同一本停留够久才切换订阅。当前这一本的首条读数到达前，继续显示它在本次前台期间的缓存。
     val memo = rememberShelfPlaytimeMemo(game.uri)
     val subscription = remember { ShelfAdvSubscription() }
     LaunchedEffect(game.uri, scrolling) {
@@ -3216,11 +3220,7 @@ private fun ShelfAdvWindow(
             }
         }
     }
-    val stats = when {
-        request.uri == game.uri -> memo.live ?: memo.get(game.uri)
-        scrolling -> memo.get(game.uri)
-        else -> null
-    }
+    val stats = memo.statsForAdvCard(game.uri)
     // 滚动中关掉数值的模糊替换：每一次替换都是一层带高斯模糊的离屏缓冲（这张卡 1008×264，每秒换十来次）
     val swapBlur = if (scrolling) 0.dp else ContentBlurRadius
     Box(modifier) {

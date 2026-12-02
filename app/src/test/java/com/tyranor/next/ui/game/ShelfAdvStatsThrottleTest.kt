@@ -20,7 +20,7 @@ import org.junit.Test
  * 实测每秒 12.5 次重建 / 销毁、抢数据库锁与两个核。规矩：
  * - 停稳立即订阅当前这一本（读数不会停在旧的一本上）；
  * - 滚动中同一本要停留满 [SHELF_ADV_STATS_DWELL_MILLIS] 才算「在看它」，快速掠过一本都不订阅；
- * - 滚动中先读轻量内存缓存，读数只来自真实观察结果，且条数有上限。
+ * - 当前书的首条读数到达前先读前台缓存，读数只来自真实观察结果，且条数有上限。
  */
 class ShelfAdvStatsThrottleTest {
 
@@ -70,6 +70,47 @@ class ShelfAdvStatsThrottleTest {
         assertEquals(0L, subscription.onShown("b", scrolling = false))
         assertTrue(subscription.confirm("b"))
         assertEquals("b", subscription.subscribed)
+    }
+
+    @Test
+    fun settlingKeepsTheShownBooksCachedReadingUntilTheNewSubscriptionEmits() {
+        val memo = ShelfPlaytimeMemo("b")
+        val cachedB = stats(20_000L)
+        memo.record(memo.request, cachedB)
+        memo.select("a")
+        memo.record(memo.request, stats(60_000L))
+        val subscription = ShelfAdvSubscription()
+        subscription.confirm("a")
+        assertEquals(SHELF_ADV_STATS_DWELL_MILLIS, subscription.onShown("b", scrolling = true))
+
+        // B 未停留满订阅阈值，停稳首帧仍持有 A 的请求和实时读数。
+        assertEquals("a", memo.request.uri)
+        assertEquals(cachedB, memo.statsForAdvCard("b"))
+        assertEquals(0L, subscription.onShown("b", scrolling = false))
+        assertTrue(subscription.confirm("b"))
+        memo.select("b")
+        assertEquals(cachedB, memo.statsForAdvCard("b"))
+
+        val freshB = stats(25_000L)
+        memo.record(memo.request, freshB)
+        assertEquals(freshB, memo.statsForAdvCard("b"))
+    }
+
+    @Test
+    fun settlingAfterBackgroundingRejectsStaleCacheAndReadingsFromThePreviousBook() {
+        val memo = ShelfPlaytimeMemo("b")
+        val beforeStopB = memo.request
+        val cachedB = stats(20_000L)
+        memo.record(beforeStopB, cachedB)
+        memo.select("a")
+
+        memo.clear()
+        memo.record(memo.request, stats(60_000L))
+        assertNull(memo.statsForAdvCard("b"))
+
+        memo.select("b")
+        memo.record(beforeStopB, cachedB)
+        assertNull(memo.statsForAdvCard("b"))
     }
 
     @Test

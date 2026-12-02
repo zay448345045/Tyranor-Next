@@ -1323,6 +1323,7 @@ internal class ShelfCatalogMotion(
     private val stage: ShelfCatalogStage,
     private val initialAnchorUri: String?,
     initialLayoutMode: ShelfCatalogLayoutMode = ShelfCatalogLayoutMode.SPINES,
+    private val animatorsEnabled: () -> Boolean = ValueAnimator::areAnimatorsEnabled,
 ) {
     val progress = Animatable(if (enhanced) 0f else 1f)
     private val troupeFlight = Animatable(0f)
@@ -1783,7 +1784,7 @@ internal class ShelfCatalogMotion(
     }
 
     private fun beginSwitch(target: ShelfCatalogLayoutMode) {
-        if (!enhanced || !hasEntered || closing || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!enhanced || !hasEntered || closing || !animatorsEnabled()) {
             settleEntryNow()
             changeLayout(target)
             return
@@ -1948,13 +1949,13 @@ internal class ShelfCatalogMotion(
      */
     private fun settleEntryNow() {
         if (closing || hasEntered) return
+        stage.handoff.reset()
         transitionJob?.cancel()
         transitionJob = null
         activeTroupe = emptyList()
         hiddenSlotUris = emptySet()
         stage.lentUris = emptySet()
         stage.lentAlpha = 1f
-        stage.handoff.reset()
         hasEntered = true
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             progress.snapTo(1f)
@@ -2013,7 +2014,7 @@ internal class ShelfCatalogMotion(
         val running = transitionJob
         // 先登记「书架还在动」再取消退场：被取消的那一段在 finally 里 end 一次，计数不会归零，
         // 后面的弹簧接着当前位置走完才算停稳（与翻开的书同一个做法，见 ShelfHandoffMoves）。
-        stage.handoff.begin()
+        val handoffGeneration = stage.handoff.begin()
         transitionJob = scope.launch {
             try {
                 running?.cancelAndJoin()
@@ -2045,14 +2046,14 @@ internal class ShelfCatalogMotion(
                 }
             } finally {
                 withContext(NonCancellable) { deliver() }
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
             }
         }
     }
 
     internal suspend fun enter() {
         stage.exitInterrupt = { interruptExit() }
-        if (!enhanced || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!enhanced || !animatorsEnabled()) {
             hiddenSlotUris = emptySet()
             hasEntered = true
             progress.snapTo(1f)
@@ -2107,7 +2108,7 @@ internal class ShelfCatalogMotion(
         transitionJob?.cancel()
         transitionJob = scope.launch {
             // 编队一起飞书架上的那一排书就在逐帧淡出：从这一刻到交接淡出走完都算「书架正在动」
-            stage.handoff.begin()
+            val handoffGeneration = stage.handoff.begin()
             try {
                 if (troupe.isNotEmpty()) {
                     hiddenSlotUris = troupeUris
@@ -2146,7 +2147,7 @@ internal class ShelfCatalogMotion(
                 }
             } finally {
                 // 编队落位、交接淡出走完：书架那一排书已经不再逐帧变化，停稳缓存与离屏层可以复用
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
             }
         }
     }
@@ -2171,7 +2172,7 @@ internal class ShelfCatalogMotion(
             dismissImmediately()
             return
         }
-        if (!enhanced || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!enhanced || !animatorsEnabled()) {
             onFocusGame(game)
             deliver()
             return
@@ -2188,7 +2189,7 @@ internal class ShelfCatalogMotion(
         transitionJob?.cancel()
         transitionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             // 点选退场：书从书阁飞回书架、书架上的书逐帧浮现，交接计数从这一刻起
-            stage.handoff.begin()
+            val handoffGeneration = stage.handoff.begin()
             try {
                 stage.lentAlpha = 0f
                 stage.lentUris = stage.lentUris + takeoffs.keys + game.uri
@@ -2295,7 +2296,7 @@ internal class ShelfCatalogMotion(
                 }
             } finally {
                 if (!interrupting) withContext(NonCancellable) { deliver() }
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
             }
         }
     }
@@ -2305,7 +2306,7 @@ internal class ShelfCatalogMotion(
         resetSpinePeekImmediately()
         if (morphing) finishMorphNow()
         closing = true
-        if (!enhanced || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!enhanced || !animatorsEnabled()) {
             deliver()
             return
         }
@@ -2379,7 +2380,7 @@ internal class ShelfCatalogMotion(
         transitionJob?.cancel()
         transitionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             // 关阁退场：书从书阁飞回书架、书架上的书逐帧浮现，从这一刻起书架不能再复用停稳缓存
-            stage.handoff.begin()
+            val handoffGeneration = stage.handoff.begin()
             try {
                 if (troupe.isNotEmpty()) {
                     val troupeUris = troupe.map { it.game.uri }.toSet()
@@ -2426,7 +2427,7 @@ internal class ShelfCatalogMotion(
                 }
             } finally {
                 if (!interrupting) withContext(NonCancellable) { deliver() }
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
             }
         }
     }
@@ -2434,7 +2435,6 @@ internal class ShelfCatalogMotion(
     fun dismissImmediately() {
         resetSpinePeekImmediately()
         closing = true
-        transitionJob?.cancel()
         deliver(immediate = true)
     }
 
@@ -2460,6 +2460,7 @@ internal class ShelfCatalogMotion(
         stage.exitInterrupt = null
         stage.release()
         if (immediate) {
+            transitionJob?.cancel()
             dismissAction?.invoke()
         } else {
             stage.dismissWhenShelfReleased { dismissAction?.invoke() }
