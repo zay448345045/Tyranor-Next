@@ -12,10 +12,20 @@
 cargo ndk -t arm64-v8a --platform 26 build --release --locked -p game_launcher --lib
 ```
 
-Gradle 打包时通过 NDK 的 `llvm-nm` 校验暂存 ZIP 内实际库的两组必需动态导出。
-清单所列运行库已在荣耀 MAA-AN10（Android 17）上通过 `dlopen(RTLD_NOW)` 验证，并用空目录调用
-`game_fb_open`，RealLive、AVG32 和 UK2 分别返回各自的缺文件诊断。
-[#196](https://github.com/Weiss-UltimateSavior/Tyranor-Next/issues/196) 的原版游戏仍待实机验收。
+Gradle 打包时通过 NDK 的 `llvm-nm` 校验暂存 ZIP 内两个 JNI 桥解析的 31 个动态符号，
+覆盖启动、窗口、步进、输入、IME、消息框、元数据和帧缓冲。
+上游头文件将 `siglus_android_set_surface` 声明为 `void`，宿主按 Rust 实际实现使用
+`int32_t` 返回值。上游当前把 F1–F11 对应的虚拟键码解释为字母 P–Z。
+
+旧库 `19066ea7` 在荣耀 MAA-AN10（Android 17）上通过了 `dlopen(RTLD_NOW)`，
+并用空目录分别验证了 RealLive、AVG32 和 UK2 的缺文件诊断。
+
+## 88f9cee 验证记录
+
+- `:app:assembleDebug`、`:app:verifySiglusRuntimePackContainer` 和 Siglus / Framebuffer 宿主相关的 82 项 JVM 测试通过。暂存 ZIP、ZIP.XZ 与 Debug APK 中的运行库 SHA-256 一致。ELF 为 AArch64，四个加载段按 16 KiB 对齐，强导入可由 NDK API 26 的系统库桩解析。
+- 联想 TB375FC（Android 16、API 36、4 KiB 页）通过 `dlopen(RTLD_NOW)` 解析全部 31 个宿主符号。隔离安装的 Debug APK（1.75）解包同一运行库。三个 Framebuffer 引擎的空目录诊断均保留了路径中的补充平面字符 `𠮷`。
+- 在同一台设备上用《虹彩都市》测试应用内的 Siglus 宿主。游戏资源来自设备上已有样本，测试目录和存档位于隔离安装的私有目录。SurfaceView 直出和启用 Lanczos 的滤镜路径均到达标题菜单，两次均发送了 Enter 按下和松开事件。
+- `:engine:lintDebug` 因现有 SDL 和 krkrsdl3 代码报错，Siglus 与 Framebuffer 宿主文件无 lint 错误。RealLive、AVG32、UK2 的实际游戏、16 KiB 设备和 Release APK 尚未验证。
 
 ## 尺寸取得与输出
 

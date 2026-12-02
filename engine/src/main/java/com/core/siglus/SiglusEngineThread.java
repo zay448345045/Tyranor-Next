@@ -29,6 +29,7 @@ final class SiglusEngineThread implements SiglusHost {
     private final Handler worker;
     private final SiglusStepDispatch steps = new SiglusStepDispatch();
     private final SiglusLatestControl<SiglusLatestControl.Command> controls = new SiglusLatestControl<>();
+    private final SiglusPressedKeys pressedKeys = new SiglusPressedKeys();
     private volatile Listener listener;
     private volatile boolean closed, queueWarning, messageboxReplyPending;
     private volatile double lastPointerX, lastPointerY;
@@ -172,8 +173,21 @@ final class SiglusEngineThread implements SiglusHost {
         postInput(() -> NativeSiglus.touch(handle, phase, x, y));
     }
     @Override public void keyEvent(int keyCode, String text, boolean repeat) {
-        // Preserve the original mobile key_event semantics; no extra key ABI.
-        postInput(() -> NativeSiglus.keyEvent(handle, keyCode, text, repeat));
+        postInput(() -> {
+            if (pressedKeys.shouldPress(keyCode, repeat)
+                    && NativeSiglus.keyEvent(handle, keyCode, text, repeat)) pressedKeys.pressed(keyCode);
+        });
+    }
+    @Override public void keyUp(int keyCode) {
+        postInput(() -> {
+            if (pressedKeys.release(keyCode)) NativeSiglus.keyUp(handle, keyCode);
+        });
+    }
+    @Override public void releaseKeys() {
+        postInput(this::releasePressedKeys);
+    }
+    private void releasePressedKeys() {
+        pressedKeys.releaseAll(keyCode -> NativeSiglus.keyUp(handle, keyCode));
     }
     @Override public void textInput(String text) { postInput(() -> NativeSiglus.textInput(handle, text)); }
     @Override public void imePreedit(String text, int start, int end) {
@@ -206,6 +220,7 @@ final class SiglusEngineThread implements SiglusHost {
                 if (!closed && handle != 0L) runNative(() -> {
                     NativeSiglus.touch(handle, 3, lastPointerX, lastPointerY);
                     NativeSiglus.imePreedit(handle, null, -1, -1);
+                    releasePressedKeys();
                 });
             } finally { steps.completeInputReset(); }
         })) steps.completeInputReset();

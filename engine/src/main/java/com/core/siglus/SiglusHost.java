@@ -13,6 +13,8 @@ interface SiglusHost {
     boolean step(int dtMs);
     void touch(int phase, double x, double y);
     void keyEvent(int keyCode, String text, boolean repeat);
+    void keyUp(int keyCode);
+    void releaseKeys();
     void textInput(String text);
     void imePreedit(String text, int start, int end);
     void submitMessagebox(long engineHandle, long requestId, long value);
