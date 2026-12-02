@@ -53,6 +53,25 @@ PowerShell 构建时先设 `$env:TYRANOR_APPLICATION_ID = 'com.tyranor.next.etho
 
 `com.tyranor.next.ui.common.AppSearchFieldHandleDeviceTest` 检查默认搜索与显式 Done 兼容输入：触摸后必须真实出现水滴柄，再逐帧检查它持续存在，同时确认焦点、文本、语义节点和窗口身份稳定；另验证点击移动、长按选择与拖动选择柄。它区分水滴柄和正常闪烁的细竖线光标。测试限于 androidTest 读取 Compose Foundation 1.11.2 的内部选择柄语义；升级 Compose 时须重新核对该探针。虚拟时钟步进后的采样不能代替连续物理帧录像，API 26/27 上两种参数都进入兼容实现，须另记实际平台覆盖。
 
+书架倒影与底部进度轨道的设备测试（`com.tyranor.next.ui.game.ShelfReflectionSplitParityDeviceTest` 与 `com.tyranor.next.ui.game.ShelfScrubberSettleDeviceTest`）同样受 `MotionDeviceAcceptance` 门禁保护，沿用本节的隔离包与 `-e motion_device_acceptance true -e motion_target_package <隔离包名>` 运行。
+
+## 游戏库排序性能与夹具设备测试
+
+`com.tyranor.next.core.game.model.GameLibraryPerformanceDeviceTest` 包含 `measureSortCpuTime`（4096 项四种排序模式的线程 CPU 耗时采样）与 `seedUiFixture`（向隔离包写入 320 项含本地生成封面的 UI 压测夹具）。该测试要求固定隔离包名 `com.tyranor.next.perftest` 与显式参数 `-e library_performance_test true`，不得对正式包 `com.tyranor.next` 执行。
+
+```bash
+TYRANOR_APPLICATION_ID=com.tyranor.next.perftest ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+# 先核对两个 APK 的 applicationId 分别为 com.tyranor.next.perftest 与 com.tyranor.next.perftest.test，再分别安装
+adb -s '<serial>' install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s '<serial>' install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s '<serial>' shell am instrument -w -r \
+  -e library_performance_test true \
+  -e class com.tyranor.next.core.game.model.GameLibraryPerformanceDeviceTest \
+  com.tyranor.next.perftest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+PowerShell 构建时先设 `$env:TYRANOR_APPLICATION_ID = 'com.tyranor.next.perftest'`，运行 `./gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon` 后恢复原环境变量。该测试仅用于大游戏库排序性能与 UI 压测夹具准备，不证明任何游戏引擎的兼容性。
+
 ## 内置引擎时长记录
 
 `GamePlaytimeDeviceTest` 使用独立包与原创 HTML 夹具，启动真实的 `:tyrano` 私有宿主，验证前台片段落盘、后台不累计、重复导入幂等，以及同一运行游戏收到新启动 UUID 后仍沿用原会话与排序起点。它不证明原生游戏兼容性，也不覆盖全部引擎的真实游戏验收。
