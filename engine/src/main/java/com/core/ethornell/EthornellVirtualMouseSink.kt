@@ -49,14 +49,21 @@ class EthornellVirtualMouseSink(
             wheelRemainder += notch
             steps--
         }
-        if (steps != 0) sink.wheel(steps.toFloat())
+        if (steps != 0) {
+            // native 普通滚轮路径只按 delta 的符号选择上/下；逐档发送才能让幅度生效。
+            val sign = if (steps > 0) 1f else -1f
+            val count = if (steps > 0) steps else -steps
+            repeat(count) { sink.wheel(sign) }
+        }
     }
 
     /**
-     * 虚拟鼠标的 click/rightClick 都是原子 down+up，不会留下按住状态；这里不调用
-     * [EthornellInputSink.releaseAll]，避免误释放键盘/手柄仍按住的键。
+     * 只清理自身累计状态；虚拟鼠标的 click/rightClick 都是原子 down+up，不会留下按住状态，
+     * 因此不调用 [EthornellInputSink.releaseAll]，避免误释放键盘/手柄仍按住的键。
      */
-    override fun cancel() = Unit
+    override fun cancel() {
+        wheelRemainder = 0f
+    }
 
     private companion object {
         const val WHEEL_NOTCH_DP = 40f

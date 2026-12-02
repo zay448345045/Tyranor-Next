@@ -28,10 +28,12 @@ import android.view.ViewConfiguration
  * 事件经 [VirtualMouseSink] 出口派发（视图像素；move/wheel 按 ~16ms 批量刷新）。
  * 真实鼠标（[InputDevice.SOURCE_MOUSE]）一律放行给宿主，不与虚拟光标争抢。
  */
-class VirtualMouseLayer(
+class VirtualMouseLayer @JvmOverloads constructor(
     context: Context,
     private val sink: VirtualMouseSink,
     prefsName: String = PREFS_NAME,
+    private val defaultHandleNx: Float = 0.055f,
+    private val defaultHandleNy: Float = 0.48f,
 ) : View(context) {
 
     private companion object {
@@ -192,9 +194,9 @@ class VirtualMouseLayer(
         super.onSizeChanged(w, h, ow, oh)
         if (w <= 0 || h <= 0) return
         if (hx < 0f) {
-            hx = prefs.getFloat(KEY_HANDLE_X, 0.055f) * w
-            // 默认 0.48：避开触屏手柄左上开关区（~0-36%）与左下摇杆区（~60%+）
-            hy = prefs.getFloat(KEY_HANDLE_Y, 0.48f) * h
+            hx = prefs.getFloat(KEY_HANDLE_X, defaultHandleNx) * w
+            // 默认位置由宿主指定：Web 宿主沿用 0.055/0.48；Ethornell 避开虚拟按键 FAB。
+            hy = prefs.getFloat(KEY_HANDLE_Y, defaultHandleNy) * h
         }
         // 极窄布局（宽/高小于手柄直径）时保证 coerceIn 的区间有效。
         val maxX = (w - handleR).coerceAtLeast(handleR)

@@ -154,7 +154,8 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
         // 真实鼠标事件由容器继续派发给 surface，不受影响。
         EthornellVirtualMouseSink mouseSink = new EthornellVirtualMouseSink(
                 () -> input, getResources().getDisplayMetrics().density);
-        virtualMouse = new VirtualMouseLayer(this, mouseSink, "ethornell_virtual_mouse");
+        // 默认手柄位置取屏幕中上：避开虚拟按键 FAB（0.055/0.48）与左侧摇杆区。
+        virtualMouse = new VirtualMouseLayer(this, mouseSink, "ethornell_virtual_mouse", 0.5f, 0.48f);
         virtualMouse.setVisibility(View.GONE);
         root.addView(virtualMouse, new FrameLayout.LayoutParams(-1, -1));
         loading = new EngineStartupOverlay(this);
@@ -293,6 +294,9 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
         if (remap != null) remap.onResume();
         session.pause(EthornellSession.PAUSE_ACTIVITY, false);
         requestAudio();
+        // 焦点恢复可能早于 onResume（或音频焦点被拒导致 PAUSE_AUDIO 延迟清除）：
+        // 暂停位全部解除后再补发一次光标位置，避免 native hover 停在旧位置。
+        if (virtualMouse != null && virtualMouse.isActive()) virtualMouse.syncCursor();
         updateStartupProbe();
         scheduleFrame(); immersive();
     }
@@ -328,6 +332,9 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
         updateStartupProbe();
         if (focus) {
             immersive();
+            // 开启虚拟鼠标时若窗口尚未恢复焦点，setActive 发出的位置会被 PAUSE_FOCUS 丢弃；
+            // 焦点恢复后补发一次，避免原生光标停留在旧位置。
+            if (virtualMouse != null && virtualMouse.isActive()) virtualMouse.syncCursor();
             if (pendingFocusAction != null && resumed && !destroyed) {
                 Runnable action = pendingFocusAction; pendingFocusAction = null; action.run();
             }
