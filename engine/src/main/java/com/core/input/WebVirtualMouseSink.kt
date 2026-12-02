@@ -31,6 +31,10 @@ class WebVirtualMouseSink(
             sb.append(String.format(Locale.US, "%.1f", f))
         }
         sb.append(')')
+        // 与旧版一致：非 move 操作保留调试日志，便于排查 Web 系点击/滚轮。
+        if (op != "move") {
+            android.util.Log.d("TyranoMouse", "dispatch ${sb.substring(sb.indexOf('.') + 1)}")
+        }
         dispatch(sb.toString())
     }
 }

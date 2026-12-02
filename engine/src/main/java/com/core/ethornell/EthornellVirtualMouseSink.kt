@@ -6,13 +6,17 @@ import com.core.input.VirtualMouseSink
 /**
  * Ethornell（BGI）宿主出口：把虚拟鼠标事件注入原生运行时。
  *
- * [EthornellInputSink] 本来就支持移动 / 左中右键 / 滚轮，这里主要做坐标与按键直通；
- * 滚轮把视图像素增量换算成约 40dp 一档的滚动量（具体手感待样本实测校准）。
+ * [EthornellInputSink] 本来就支持移动 / 左中右键 / 滚轮，这里主要做坐标与按键直通。
+ * 滚轮按 40dp 一档量化并保留余数：native 只按 delta 的符号选择 MOUSE_WHEEL_UP/DOWN，
+ * 不量化会把双指抖动放大成连续整档滚动。
  */
 class EthornellVirtualMouseSink(
     private val input: () -> EthornellInputSink?,
     private val density: Float,
 ) : VirtualMouseSink {
+    /** 尚未满一档的滚轮余数（视图像素）。 */
+    private var wheelRemainder = 0f
+
     override fun move(x: Float, y: Float) {
         input()?.position(x, y)
     }
@@ -34,12 +38,25 @@ class EthornellVirtualMouseSink(
     override fun wheel(delta: Float, x: Float, y: Float) {
         val sink = input() ?: return
         sink.position(x, y)
-        sink.wheel(delta / (WHEEL_NOTCH_DP * density))
+        val notch = WHEEL_NOTCH_DP * density
+        wheelRemainder += delta
+        var steps = 0
+        while (wheelRemainder >= notch) {
+            wheelRemainder -= notch
+            steps++
+        }
+        while (wheelRemainder <= -notch) {
+            wheelRemainder += notch
+            steps--
+        }
+        if (steps != 0) sink.wheel(steps.toFloat())
     }
 
-    override fun cancel() {
-        input()?.releaseAll()
-    }
+    /**
+     * 虚拟鼠标的 click/rightClick 都是原子 down+up，不会留下按住状态；这里不调用
+     * [EthornellInputSink.releaseAll]，避免误释放键盘/手柄仍按住的键。
+     */
+    override fun cancel() = Unit
 
     private companion object {
         const val WHEEL_NOTCH_DP = 40f

@@ -319,6 +319,9 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
         super.onWindowFocusChanged(focus);
         if (!focus) {
             if (remap != null) remap.onPause();
+            // 焦点丢失（宿主对话框/系统弹窗）会中断进行中的触摸；清理手势，
+            // 避免残留 pid1 让恢复后的第一次触摸被整体放行。
+            if (virtualMouse != null) virtualMouse.reset();
             releaseInput();
         }
         if (session != null) session.pause(EthornellSession.PAUSE_FOCUS, !focus);
@@ -351,6 +354,8 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
             session.attach(holder.getSurface(), width, height, attachedGeneration);
             // Touch-free right-click/backlog controls must also work before the first pointer event.
             input.position(width / 2f, height / 2f);
+            // surface 重建会把原生光标移到中心；虚拟光标仍保留原位置，重新同步一次。
+            if (virtualMouse != null) virtualMouse.syncCursor();
             scheduleFrame();
             updateStartupProbe();
         }
@@ -468,6 +473,8 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
             }
         }
         session.pause(EthornellSession.PAUSE_DIALOG, true); releaseInput();
+        // 输入请求对话框同样会中断触摸，清理虚拟鼠标手势。
+        if (virtualMouse != null) virtualMouse.reset();
         EthornellHostDialog shown = request == null
                 ? EthornellHostDialog.unavailable(this) : EthornellHostDialog.forRequest(this, request);
         if (request == null) android.util.Log.w("EthornellDialog", "kind5 " + reason);
@@ -532,6 +539,8 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
     private void showDialog(String title, String message, String[] labels, Runnable[] actions, Runnable cancel) {
         session.pause(EthornellSession.PAUSE_DIALOG, true);
         releaseInput();
+        // 对话框会抢焦点中断触摸；清理虚拟鼠标进行中的手势，避免残留 pid1。
+        if (virtualMouse != null) virtualMouse.reset();
         Dialog shown = KrDialogStyle.createDialog(this, title, message, null, labels,
                 true, true, (selected, which) -> resolveDialog(selected, actions[which]));
         dialog = shown;
