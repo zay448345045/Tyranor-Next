@@ -393,4 +393,21 @@ class VirtualMouseLayerMultiTouchTest {
         dispatch(layer, event(down, down + 40, MotionEvent.ACTION_UP, pointer(0, 59f, 1152f)))
         assertFalse("单击手柄应关闭光标模式", layer.isActive)
     }
+
+    @Test
+    fun sizeChangeResetsGestureAndAllowsNextTouch() {
+        val sink = RecordingSink()
+        val layer = newLayer(sink)
+        val down = SystemClock.uptimeMillis()
+        dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+        // 模拟旋转：尺寸变化触发 onSizeChanged，应清理进行中的手势。
+        instrumentation.runOnMainSync { layer.layout(0, 0, 720, 1600) }
+        dispatch(layer, event(down, down + 40, MotionEvent.ACTION_UP, pointer(0, 900f, 1200f)))
+        assertTrue("旋转后旧手势不应补发左键", sink.clicks.isEmpty())
+
+        val t = SystemClock.uptimeMillis()
+        dispatch(layer, event(t, t, MotionEvent.ACTION_DOWN, pointer(0, 300f, 800f)))
+        dispatch(layer, event(t, t + 40, MotionEvent.ACTION_UP, pointer(0, 300f, 800f)))
+        assertEquals("旋转后新触摸应恢复正常", 1, sink.clicks.size)
+    }
 }
