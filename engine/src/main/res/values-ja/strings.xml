@@ -4,6 +4,8 @@
     <string name="engine_ethornell_failed">Ethornell の実行に失敗しました。ゲームデータ、フォント、現在の対応範囲を確認してください。</string>
     <string name="engine_ethornell_game_menu">ゲームメニュー（右クリック）</string>
     <string name="engine_ethornell_backlog">バックログ（上スクロール）</string>
+    <string name="engine_ethornell_virtual_mouse_on">仮想マウスを有効にする</string>
+    <string name="engine_ethornell_virtual_mouse_off">仮想マウスを無効にする</string>
     <string name="engine_ethornell_host_request">ゲームの確認</string>
     <string name="engine_ethornell_dialog_unavailable">入力ダイアログを読み込めません</string>
     <string name="engine_ethornell_dialog_unavailable_detail">ゲームから送られた入力内容を利用できないため、この入力はキャンセルしてください。</string>

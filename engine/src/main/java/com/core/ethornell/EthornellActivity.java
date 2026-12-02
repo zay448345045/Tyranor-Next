@@ -41,6 +41,7 @@ import com.core.engine.EngineUiText;
 import com.core.engine.LaunchContract;
 import com.core.engine.R;
 import com.core.input.CanonicalKeys;
+import com.core.input.VirtualMouseLayer;
 import com.core.input.InputRemapController;
 import java.io.File;
 import java.io.IOException;
@@ -64,6 +65,7 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
     private InputRemapController remap;
     private SurfaceView surface;
     private FrameLayout root;
+    private VirtualMouseLayer virtualMouse;
     private EngineStartupOverlay loading;
     private EngineSurfaceReadyProbe startupProbe;
     private Payload payload;
@@ -148,6 +150,13 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
         surface = new SurfaceView(this); surface.setKeepScreenOn(true);
         surface.setFocusableInTouchMode(true);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        // 虚拟鼠标层（issue #147）：默认隐藏，菜单开启后覆盖在 surface 上；
+        // 真实鼠标事件由容器继续派发给 surface，不受影响。
+        EthornellVirtualMouseSink mouseSink = new EthornellVirtualMouseSink(
+                () -> input, getResources().getDisplayMetrics().density);
+        virtualMouse = new VirtualMouseLayer(this, mouseSink, "ethornell_virtual_mouse");
+        virtualMouse.setVisibility(View.GONE);
+        root.addView(virtualMouse, new FrameLayout.LayoutParams(-1, -1));
         loading = new EngineStartupOverlay(this);
         loading.attachTo(root);
         setContentView(root);
@@ -297,6 +306,7 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
         resumed = false; stopFrames();
         if (startupProbe != null) startupProbe.stop();
         if (remap != null) remap.onPause();
+        if (virtualMouse != null) virtualMouse.reset();
         releaseInput();
         if (session != null) {
             session.pause(EthornellSession.PAUSE_ACTIVITY, true);
@@ -491,10 +501,21 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
     }
     private void showMenu() {
         if (session == null || destroyed || dialog != null || inputDialog != null || !uiPending.isEmpty()) return;
+        boolean virtualMouseOn = virtualMouse != null && virtualMouse.isActive();
         showDialog(text(R.string.engine_prompt), "", new String[]{text(R.string.engine_ethornell_game_menu),
-                        text(R.string.engine_ethornell_backlog), text(R.string.engine_exit_game), text(R.string.engine_cancel)},
+                        text(R.string.engine_ethornell_backlog),
+                        text(virtualMouseOn ? R.string.engine_ethornell_virtual_mouse_off
+                                : R.string.engine_ethornell_virtual_mouse_on),
+                        text(R.string.engine_exit_game), text(R.string.engine_cancel)},
                 new Runnable[]{() -> pulse(CanonicalKeys.MOUSE_RIGHT), () -> pulse(CanonicalKeys.SCROLL_UP),
-                        this::showExitConfirmation, () -> {}}, () -> {});
+                        this::toggleVirtualMouse, this::showExitConfirmation, () -> {}}, () -> {});
+    }
+    /** 菜单项：开启/关闭虚拟鼠标层（会话内开关，默认关闭）。 */
+    private void toggleVirtualMouse() {
+        if (virtualMouse == null || input == null) return;
+        boolean on = !virtualMouse.isActive();
+        virtualMouse.setVisibility(on ? View.VISIBLE : View.GONE);
+        virtualMouse.setActive(on);
     }
     private void pulse(int key) {
         // Dialog window focus may return after dismiss. Never discard the menu click as paused input.

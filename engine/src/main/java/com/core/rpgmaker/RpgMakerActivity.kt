@@ -13,6 +13,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.core.input.VirtualMouseLayer
+import com.core.input.WebVirtualMouseSink
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -459,9 +461,12 @@ class RpgMakerActivity : Activity() {
         webView = browser
         root.addView(browser)
         // 虚拟鼠标层（issue #25）：叠在 WebView 之上
-        val layer = VirtualMouseLayer(this) { js ->
-            webView?.let { v -> runCatching { v.evaluateJavascript(js, null) } }
-        }
+        val layer = VirtualMouseLayer(
+            this,
+            WebVirtualMouseSink(resources.displayMetrics.density) { js ->
+                webView?.let { v -> runCatching { v.evaluateJavascript(js, null) } }
+            },
+        )
         virtualMouseLayer = layer
         root.addView(layer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
