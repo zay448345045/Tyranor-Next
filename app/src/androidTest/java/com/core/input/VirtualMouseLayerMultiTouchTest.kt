@@ -3,8 +3,13 @@ package com.core.input
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,8 +20,9 @@ import java.util.Collections
  * 用合成 [MotionEvent] 覆盖虚拟鼠标层（issue #147）的多指手势与点击派发，不依赖触摸硬件。
  *
  * 覆盖范围：单指快速点按 → 左键、单指拖动 → 光标移动、双指上下滑动 → 滚轮、
- * 双指快速点按 → 右键、真实鼠标事件放行。长按右键与 16ms 节流冲刷依赖 View 的延迟任务，
- * 由真机用例覆盖（PDVM00 + Magical_Charming）。
+ * 双指快速点按 → 右键、真实鼠标事件放行。长按右键依赖 View 的延迟任务，需要真实窗口
+ * （[View.postDelayed] 在未 attach 的 View 上只进队列不调度），相关用例通过
+ * [ActivityScenario] 启动 [ComponentActivity] 宿主后挂载图层。
  */
 @RunWith(AndroidJUnit4::class)
 class VirtualMouseLayerMultiTouchTest {
@@ -53,6 +59,11 @@ class VirtualMouseLayerMultiTouchTest {
     private val height = 2400
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    private companion object {
+        /** 长按阈值 350ms，留出主线程调度余量。 */
+        const val LONG_PRESS_WAIT_MS = 500L
+    }
+
     private fun newLayer(sink: RecordingSink): VirtualMouseLayer {
         val context = instrumentation.targetContext
         val holder = arrayOfNulls<VirtualMouseLayer>(1)
@@ -64,6 +75,33 @@ class VirtualMouseLayerMultiTouchTest {
             holder[0] = layer
         }
         return holder[0]!!
+    }
+
+    /**
+     * 在真实窗口里挂载图层：未 attach 的 View 调用 [View.postDelayed] 只入队不调度，
+     * 长按/节流等延迟任务不会执行。这里用 [ComponentActivity] 提供窗口。
+     */
+    private fun attachedLayer(block: (VirtualMouseLayer, RecordingSink) -> Unit) {
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java)
+        try {
+            lateinit var sink: RecordingSink
+            lateinit var layer: VirtualMouseLayer
+            scenario.onActivity { activity ->
+                sink = RecordingSink()
+                layer = VirtualMouseLayer(activity, sink, "vm-layer-test-${System.nanoTime()}")
+                activity.addContentView(
+                    layer,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                layer.setActive(true)
+            }
+            block(layer, sink)
+        } finally {
+            scenario.close()
+        }
     }
 
     private fun dispatch(layer: VirtualMouseLayer, event: MotionEvent) {
@@ -194,17 +232,44 @@ class VirtualMouseLayerMultiTouchTest {
 
     @Test
     fun disablingMidGestureCancelsPendingPressAndSuppressesClick() {
-        val sink = RecordingSink()
-        val layer = newLayer(sink)
-        val down = SystemClock.uptimeMillis()
-        dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+        attachedLayer { layer, sink ->
+            val down = SystemClock.uptimeMillis()
+            val downEvent = event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f))
 
-        // 按下后立刻关闭光标：应取消手势与长按任务，并按出口契约释放按压。
-        instrumentation.runOnMainSync { layer.setActive(false) }
-        assertTrue("关闭光标应通知出口释放按压", sink.cancels >= 1)
+            // DOWN 与关闭放进同一批主线程任务：避免两次 runOnMainSync 之间被长按调度插队，
+            // 在慢速 CI 上产生假失败。
+            instrumentation.runOnMainSync {
+                layer.dispatchTouchEvent(downEvent)
+                layer.setActive(false)
+            }
+            downEvent.recycle()
+            assertTrue("关闭光标应通知出口释放按压", sink.cancels >= 1)
 
-        dispatch(layer, event(down, down + 40, MotionEvent.ACTION_UP, pointer(0, 900f, 1200f)))
-        assertTrue("关闭后不应再派发左键", sink.clicks.isEmpty())
+            // 保持按下超过 350ms 长按阈值，给已排队的延迟任务执行机会：
+            // 若 setActive(false) 未清理长按任务，这里会补发一次右键。
+            Thread.sleep(LONG_PRESS_WAIT_MS)
+            instrumentation.waitForIdleSync()
+            assertTrue("关闭后不应补发右键", sink.rightClicks.isEmpty())
+
+            dispatch(layer, event(down, down + 600, MotionEvent.ACTION_UP, pointer(0, 900f, 1200f)))
+            assertTrue("关闭后不应再派发左键", sink.clicks.isEmpty())
+        }
+    }
+
+    @Test
+    fun longPressWhileActiveEmitsRightClickAfterThreshold() {
+        attachedLayer { layer, sink ->
+            val down = SystemClock.uptimeMillis()
+            dispatch(layer, event(down, down, MotionEvent.ACTION_DOWN, pointer(0, 900f, 1200f)))
+
+            // 对照：开启状态下保持按下超过 350ms，延迟任务应补发一次右键。
+            Thread.sleep(LONG_PRESS_WAIT_MS)
+            instrumentation.waitForIdleSync()
+            assertEquals("长按应补发一次右键", 1, sink.rightClicks.size)
+
+            dispatch(layer, event(down, down + 600, MotionEvent.ACTION_UP, pointer(0, 900f, 1200f)))
+            assertTrue("长按右键后抬起不应再派发左键", sink.clicks.isEmpty())
+        }
     }
 
     @Test
