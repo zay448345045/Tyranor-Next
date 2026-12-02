@@ -16,10 +16,18 @@ class GameCardItemKeyTest {
     )
 
     @Test
-    fun changesWhenCoverChanges() {
+    fun staysStableWhenCoverChanges() {
         val covered = game.copy(coverUri = "file:///covers/new.jpg", coverSource = "vndb")
 
-        assertNotEquals(gameCardItemKey(game), gameCardItemKey(covered))
+        // 封面由卡片内部按 coverUri 响应更新；item 身份保持不变，避免整卡销毁重建。
+        assertEquals(gameCardItemKey(game), gameCardItemKey(covered))
+    }
+
+    @Test
+    fun differsForDifferentGames() {
+        val other = game.copy(uri = "content://games/other")
+
+        assertNotEquals(gameCardItemKey(game), gameCardItemKey(other))
     }
 
     @Test

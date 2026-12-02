@@ -4,8 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.R
@@ -22,6 +25,13 @@ import org.junit.Test
 /** Synthetic UI fixtures only; requires the isolated package and explicit device acceptance opt-in. */
 class MotionGameInteractionsDeviceTest {
     @get:Rule val compose = createComposeRule()
+
+    private fun settingsAction(label: String): () -> Boolean {
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+        return requireNotNull(
+            compose.onNodeWithText(label).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
+        )
+    }
 
     /** Reuses a queued drawer activation during exit and verifies that no new navigation is dispatched. */
     @Test
@@ -44,9 +54,7 @@ class MotionGameInteractionsDeviceTest {
             }
         }
         // Keep the original callback: a queued accessibility activation can outlive its semantics node.
-        val activate = requireNotNull(
-            compose.onNodeWithText(settingsLabel).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
-        )
+        val activate = settingsAction(settingsLabel)
         compose.mainClock.autoAdvance = false
         try {
             pressBack()
@@ -82,9 +90,7 @@ class MotionGameInteractionsDeviceTest {
                 }
             }
         }
-        val activate = requireNotNull(
-            compose.onNodeWithText(settingsLabel).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
-        )
+        val activate = settingsAction(settingsLabel)
         compose.mainClock.autoAdvance = false
         try {
             pressBack()
@@ -117,9 +123,7 @@ class MotionGameInteractionsDeviceTest {
                 )
             }
         }
-        val activate = requireNotNull(
-            compose.onNodeWithText(settingsLabel).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
-        )
+        val activate = settingsAction(settingsLabel)
         compose.runOnIdle {
             activate()
             activate()
