@@ -16,7 +16,7 @@ import java.io.File
  * `_rinne_injected_*` 标记）。global scope 启动的陈旧项清理必须只回收宿主注入的值，
  * 不得清除内核侧写入的单游戏偏好。
  *
- * PR #183 追加：fontWriteTarget 作用域落点矩阵（二轮低③）、写入四态 outcome 可辨（低④）、
+ * PR #183 追加：作用域落点矩阵（时为 `fontWriteTarget`；engine-prefs 收敛后共用 `scopeWriteTarget`，二轮低③）、写入四态 outcome 可辨（低④）、
  * 全局参照收敛回收三态（二轮中①：空参照移除/非空参照收敛改写/无标记不触碰/防御 disown）。
  */
 class KirikiroidLauncherPreferenceXmlTest {
@@ -192,18 +192,18 @@ class KirikiroidLauncherPreferenceXmlTest {
     }
 
     @Test
-    fun `font write target skips when the scope-required file is unavailable`() {
+    fun `scoped write target skips when the scope-required file is unavailable`() {
         // game scope 请求 + 游戏目录不可用：落点为 null=跳过写入，不能降级写全局
-        // （否则重新泄漏或误清全局字体）；global scope 只需要全局文件——两个作用域
-        // 各自需要的文件缺失互不阻断（#183 二轮审查低③）
+        // （否则重新泄漏该游戏的字体或渲染/内存覆盖、或误清全局字体）；global scope
+        // 只需要全局文件——两个作用域各自需要的文件缺失互不阻断（#183 二轮审查低③）
         val global = tmp.newFile("global.xml")
         val game = tmp.newFile("game.xml")
-        assertNull(KirikiroidLauncherBaseActivity.fontWriteTarget(true, null, global))
-        assertNull(KirikiroidLauncherBaseActivity.fontWriteTarget(false, null, null))
-        assertNull(KirikiroidLauncherBaseActivity.fontWriteTarget(true, null, null))
-        assertSame(game, KirikiroidLauncherBaseActivity.fontWriteTarget(true, game, null))
-        assertSame(global, KirikiroidLauncherBaseActivity.fontWriteTarget(false, null, global))
-        assertSame(game, KirikiroidLauncherBaseActivity.fontWriteTarget(true, game, global))
+        assertNull(KirikiroidLauncherBaseActivity.scopeWriteTarget(true, null, global))
+        assertNull(KirikiroidLauncherBaseActivity.scopeWriteTarget(false, null, null))
+        assertNull(KirikiroidLauncherBaseActivity.scopeWriteTarget(true, null, null))
+        assertSame(game, KirikiroidLauncherBaseActivity.scopeWriteTarget(true, game, null))
+        assertSame(global, KirikiroidLauncherBaseActivity.scopeWriteTarget(false, null, global))
+        assertSame(game, KirikiroidLauncherBaseActivity.scopeWriteTarget(true, game, global))
         // game scope 落点写入不得触碰全局文件（组合性质锚定：全局文件仅由 global 落点/回收路径改写）
         val globalBefore = global.readText()
         KirikiroidLauncherBaseActivity.applyPreferenceItemDetailed(game, "default_font", "_rinne_injected_default_font", "/f.ttf")
