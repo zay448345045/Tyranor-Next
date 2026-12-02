@@ -255,18 +255,23 @@ internal fun GameShelf(
     val pendingUri = catalog?.pendingFocusUri
     val focusToken = catalog?.focusRequestToken
     val interactive = isInteractive()
-    val adjustmentGuard = remember(pagerState, games) {
-        val adjustment = Snapshot.withoutReadObservation {
+    val adjustmentGuard = remember(pagerState, listVersion) {
+        Snapshot.withoutReadObservation {
+            // Pager 可能先按新列表重测；保留旧测量键，等轨道滚动退出后再决定归中。
+            val page = pagerState.currentPage
             val uri = pagerState.currentShelfPageKey()
-            val page = shelfPageAdjustment(games, pagerState.currentPage, uri) ?: return@withoutReadObservation null
-            page to if (uri != null && games.getOrNull(page)?.uri == uri) pagerState.currentPageOffsetFraction else 0f
+            val offset = pagerState.currentPageOffsetFraction
+            val interruptedScrub = scrubController.hasUnsettledSession
+            lazy(LazyThreadSafetyMode.NONE) {
+                val pageOffset = if (interruptedScrub) pagerState.currentPageOffsetFraction else offset
+                ShelfPageAdjustmentGuard(shelfListPageAdjustment(games, page, uri, pageOffset, interruptedScrub))
+            }
         }
-        ShelfPageAdjustmentGuard(adjustment)
     }
     LaunchedEffect(pagerState, listVersion, catalog, interactive, pendingUri, focusToken) {
         // 先让旧的 UserInput 变更退出，再用测量到的 URI 校正，避免旧下标覆盖校正。
         scrubController.invalidatePreviousList()
-        val target = adjustmentGuard.consumeIfReady(
+        val target = adjustmentGuard.value.consumeIfReady(
             interactive = latestInteractive(),
             hasPendingFocus = catalog?.pendingFocusUri != null,
         )
@@ -462,9 +467,24 @@ internal fun shelfPageAdjustment(games: List<ScanGame>, page: Int, measuredUri: 
     return if (page in games.indices) null else page.coerceIn(0, games.lastIndex)
 }
 
+internal fun shelfListPageAdjustment(
+    games: List<ScanGame>,
+    page: Int,
+    measuredUri: String?,
+    offset: Float,
+    interruptedScrub: Boolean,
+): Pair<Int, Float>? {
+    val adjustment = shelfPageAdjustment(games, page, measuredUri)
+    if (adjustment == null) {
+        return if (interruptedScrub && offset != 0f && page in games.indices) page to 0f else null
+    }
+    val keepOffset = !interruptedScrub && measuredUri != null && games[adjustment].uri == measuredUri
+    return adjustment to if (keepOffset) offset else 0f
+}
+
 /**
  * 单份 `games` 列表对应的书架页调整一次性守卫：
- * 在 `games` 变化的那次组合中基于当时的测量键算好目标页与偏移，仅允许应用一次；
+ * 使用 `games` 变化时捕获的测量键，等旧轨道拖动退出后再解析目标，仅允许应用一次；
  * 仅因不可交互延后时在恢复交互后补应用一次，若曾被藏书阁聚焦请求延后则在聚焦结束后作废，
  * 不再应用；已应用后即使再次经历 `interactive` 的 `false -> true` 也不会重放，避免覆盖用户之后的翻页。
  */
@@ -591,12 +611,6 @@ private fun ShelfStage(
         // 起滑 / 停稳不再一次性翻转几十张 FBO；离散动作（换批、抽出翻开、藏书阁展开）立刻放掉这一轮。
         val handoffActive = { book?.lentSettled == false || catalog?.lentSettled == false }
         val layerWarmth = rememberShelfLayerWarmth(pagerState, handoffActive)
-        // 分帧放行的终点：视口两侧各多留一条书位余量后，最远会被画出来的那一本离中心多少本。
-        // 起点只放行正中那一本，几帧内把视口里全部书位都收敛到温热缓存（侧翼书绝不停在冷态）。
-        SideEffect {
-            val reach = geometry.offsetReach(viewport * 0.5f + geometry.coverWidth * SHELF_SLOT_CULL_MARGIN)
-            layerWarmth.setAdmissionTarget(reach + 1f)
-        }
         // 倒影离屏图层的复用池：甩动中离开视口的书把图层交回池里、另一侧新滑进来的书直接借走，
         // 省掉每帧几十次原生缓冲的创建 / 释放（连续快甩实测平摊 4.9 ms 抖动）。
         // 温热期开池；冷却到期 / 离开书架时把池里剩下的全部还给系统 —— 池子有上限，不会多占显存。
@@ -685,6 +699,11 @@ private fun ShelfStage(
         }
         val coverWarmSpan = remember(geometry, rowShift, rail, viewport) {
             derivedStateOf { shelfCoverWarmSpanBooks(geometry, viewport, rowShift(), rail) }
+        }
+        // 贴边时整排平移会把更多书位挪进视口，分帧放行也要覆盖这些书位。
+        LaunchedEffect(layerWarmth, geometry, viewport, rowShift, rail) {
+            snapshotFlow { shelfLayerAdmissionTargetBooks(geometry, viewport, rowShift(), rail) }
+                .collect { layerWarmth.setAdmissionTarget(it) }
         }
         // Pager 按拖动间距决定组合哪些页，而屏幕上按更密的书脊间距排、整排平移还可能再挪进半屏：
         // 补足屏幕上看得到却不在 Pager 视口里的那几本，免得边上出现空位
@@ -1121,7 +1140,7 @@ private fun ShelfBox(
                 },
                 // 消散碎屑画在书体图层之外，倒影缓存必须跟着消散进度失效，否则镜子里的碎屑会定格
                 dissolveProgress = { dissolve?.progress?.value ?: 0f },
-                // 拖动期 + 停稳冷却才光栅条带（见 ShelfLayerWarmth）：反复起滑零重建
+                // 拖动期和冷却期强制缓存条带，冷态由 Auto 按整条透明度合成。
                 cached = cachedLayer,
                 // 书位被复用来画另一本书时整条重录（正常换批是新的书位，这条只是兜底）
                 contentIdentity = game.uri,

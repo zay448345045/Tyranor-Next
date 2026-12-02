@@ -278,17 +278,11 @@ class ShelfReflectionSplitParityDeviceTest {
         }
         compose.waitForIdle()
         val nudged = capture()
-        compose.runOnIdle {
-            showCandidate = true
-            referenceNudgePx = 0f
-        }
-        compose.waitForIdle()
-        val nudgedCandidate = capture()
-        val shifted = diff(nudged, nudgedCandidate)
+        val shifted = diff(reference, nudged)
         assertTrue("a 1px pose shift changed nothing (changed=${shifted.changed})", shifted.changed > 0)
 
         compose.runOnIdle {
-            showCandidate = false
+            referenceNudgePx = 0f
             redrawTick++
         }
         compose.waitForIdle()
@@ -309,7 +303,7 @@ class ShelfReflectionSplitParityDeviceTest {
     }
 
     private fun matrixMode(scenario: ShelfReflectionScenario): ShelfReflectionCandidateMode = when {
-        scenario.offset == 0f && scenario.pose.name == "rest" -> ShelfReflectionCandidateMode.Cold
+        scenario.pose.name == "rest" && scenario.offset % 1f == 0f -> ShelfReflectionCandidateMode.Cold
         scenario.offset == 0.5f && scenario.pose.name == "rest" -> ShelfReflectionCandidateMode.Warm
         else -> ShelfReflectionCandidateMode.Scrolling
     }

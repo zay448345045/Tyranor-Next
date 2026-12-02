@@ -1,8 +1,11 @@
 package com.tyranor.next.core.updater
 
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,6 +57,19 @@ class UpdateNotificationDeliveryTest {
         assertTrue(postUpdateNotification({}, { true }, markNotified))
         assertEquals(version, notifiedVersion)
         assertFalse(shouldNotifyUpdate(version, notifiedVersion))
+    }
+
+    @Test
+    fun postingCancellationPropagatesUnchangedWithoutMarkingTheVersion() {
+        val cancellation = CancellationException("posting cancelled")
+        var marked = false
+
+        val thrown = assertThrows(CancellationException::class.java) {
+            postUpdateNotification({}, { throw cancellation }, { marked = true })
+        }
+
+        assertSame(cancellation, thrown)
+        assertFalse(marked)
     }
 
     @Test

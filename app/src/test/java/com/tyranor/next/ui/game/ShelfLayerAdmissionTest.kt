@@ -2,6 +2,7 @@ package com.tyranor.next.ui.game
 
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import kotlin.math.abs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -35,7 +36,8 @@ class ShelfLayerAdmissionTest {
             restGap = 12f * density,
         )
         val limit: Float = viewport * 0.5f + coverWidth * SHELF_SLOT_CULL_MARGIN
-        val admissionTarget: Float = geometry.offsetReach(limit) + 1f
+        val rail = ShelfRail(viewport, geometry.coverHeight)
+        val admissionTarget: Float = shelfLayerAdmissionTargetBooks(geometry, viewport, rowShift = 0f, rail = rail)
     }
 
     private val profiles = listOf(
@@ -168,6 +170,7 @@ class ShelfLayerAdmissionTest {
     fun admissionTargetCoversEverySlotTheShelfWouldPlace() {
         for (profile in profiles) {
             val target = profile.admissionTarget
+            assertEquals(profile.geometry.offsetReach(profile.limit) + 1f, target, 0.001f)
             var offset = 0f
             while (offset <= target + 16f) {
                 if (profile.geometry.centerX(offset) > profile.limit) break
@@ -175,6 +178,41 @@ class ShelfLayerAdmissionTest {
                 offset += 0.25f
             }
             assertTrue("${profile.name}: target $target", target in 2f..40f)
+        }
+    }
+
+    @Test
+    fun pinnedEndsAdmitShiftedVisibleSlotsWithinTheSamePerFrameBudget() {
+        val profile = profiles.first()
+        val geometry = profile.geometry
+        val count = 80
+        for (position in listOf(0, count - 1)) {
+            val shift = geometry.rowShift(position.toFloat(), count, profile.viewport, endPad = 120f)
+            val visibleOffsets = (0 until count).map { (it - position).toFloat() }.filter { offset ->
+                val screenX = profile.rail.screenX(geometry.centerX(offset) + shift)
+                shelfSlotOnScreen(screenX, profile.viewport, geometry.coverWidth)
+            }
+            val farthest = visibleOffsets.maxOf { abs(it) }
+            assertTrue("fixture must place slots past the unshifted limit", farthest > profile.admissionTarget)
+
+            val target = shelfLayerAdmissionTargetBooks(geometry, profile.viewport, shift, profile.rail)
+            assertTrue("endpoint $position: farthest visible slot $farthest exceeds target $target", farthest <= target)
+
+            val warmth = warmth()
+            warmth.setAdmissionTarget(target)
+            warmth.onScrolling(true)
+            var admitted = visibleOffsets.count(warmth::admits)
+            assertEquals(visibleOffsets.count { abs(it) <= SHELF_LAYER_ADMIT_INITIAL_BOOKS }, admitted)
+            while (warmth.needsAdmission) {
+                warmth.admitNextFrame()
+                val next = visibleOffsets.count(warmth::admits)
+                assertTrue(
+                    "endpoint $position admitted ${next - admitted} slots in one frame",
+                    next - admitted <= SHELF_LAYER_ADMIT_STEP_BOOKS,
+                )
+                admitted = next
+            }
+            assertEquals(visibleOffsets.size, admitted)
         }
     }
 

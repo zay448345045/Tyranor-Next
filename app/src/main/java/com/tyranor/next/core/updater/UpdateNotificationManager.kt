@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import com.tyranor.next.R
 import com.tyranor.next.core.i18n.AppLocaleController
 import com.tyranor.next.core.settings.AppSettingsStore
+import kotlinx.coroutines.CancellationException
 
 object UpdateNotificationManager {
     private const val CHANNEL_ID = "app_updates"
@@ -141,4 +142,6 @@ internal fun postUpdateNotification(
     if (!post()) return@runCatching false
     markNotified()
     true
+}.onFailure { failure ->
+    if (failure is CancellationException) throw failure
 }.getOrDefault(false)

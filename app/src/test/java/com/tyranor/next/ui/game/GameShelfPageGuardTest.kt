@@ -235,6 +235,23 @@ class GameShelfPageGuardTest {
     }
 
     @Test
+    fun refreshedListCentersAnInterruptedTrackDragEvenWhenTheMeasuredPageIsUnchanged() {
+        val previous = List(6) { game(it) }
+        val updated = previous.toMutableList().apply { this[5] = game(6) }
+        val measuredUri = previous[4].uri
+
+        assertNull(shelfPageAdjustment(updated, page = 4, measuredUri = measuredUri))
+        val target = shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedScrub = true)
+        val guard = ShelfPageAdjustmentGuard(target)
+        assertEquals(4 to 0f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+        assertNull(guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+
+        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0f, interruptedScrub = true))
+        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedScrub = false))
+        assertNull(shelfListPageAdjustment(emptyList(), 4, measuredUri, 0.25f, interruptedScrub = true))
+    }
+
+    @Test
     fun reorderKeepsTheMeasuredUriWhenTheOldTrackGestureEndsLate() {
         val previous = listOf(game(0), game(1), game(2))
         val reordered = listOf(previous[2], previous[0], previous[1])
@@ -244,14 +261,15 @@ class GameShelfPageGuardTest {
         assertTrue(oldSession.moveTo(2.4f))
 
         val measuredUri = previous[1].uri
-        val page = checkNotNull(shelfPageAdjustment(reordered, page = 1, measuredUri = measuredUri))
-        val guard = ShelfPageAdjustmentGuard(page to 0.2f)
+        val target = shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedScrub = true)
+        val guard = ShelfPageAdjustmentGuard(target)
         assertFalse(oldSession.canWrite(newVersion))
         oldSession.invalidate()
 
-        assertEquals(2 to 0.2f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+        assertEquals(2 to 0f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
         assertFalse(oldSession.finish(1, 0f))
-        assertEquals(measuredUri, reordered[page].uri)
+        assertEquals(measuredUri, reordered[2].uri)
+        assertEquals(2 to 0.2f, shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedScrub = false))
     }
 
     @Test

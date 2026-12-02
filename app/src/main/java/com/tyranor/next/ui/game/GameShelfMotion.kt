@@ -799,11 +799,26 @@ internal fun shelfCoverWarmSpanBooks(
     viewport: Float,
     rowShift: Float,
     rail: ShelfRail,
+): Float = shelfSlotReachBooks(geometry, viewport, rowShift, rail) + SHELF_COVER_WARM_BUFFER_BOOKS
+
+/** 分帧放行覆盖最远可放置的书位，再留一本余量。 */
+internal fun shelfLayerAdmissionTargetBooks(
+    geometry: ShelfGeometry,
+    viewport: Float,
+    rowShift: Float,
+    rail: ShelfRail,
+): Float = shelfSlotReachBooks(geometry, viewport, rowShift, rail) + 1f
+
+private fun shelfSlotReachBooks(
+    geometry: ShelfGeometry,
+    viewport: Float,
+    rowShift: Float,
+    rail: ShelfRail,
 ): Float {
     val screenLimit = viewport * 0.5f + geometry.coverWidth * SHELF_SLOT_CULL_MARGIN
     val start = rail.railX(-screenLimit) - rowShift
     val end = rail.railX(screenLimit) - rowShift
-    return geometry.offsetReach(maxOf(abs(start), abs(end))) + SHELF_COVER_WARM_BUFFER_BOOKS
+    return geometry.offsetReach(maxOf(abs(start), abs(end)))
 }
 
 /** 远处书位的预热缓冲：门槛外再留两本，快速甩动时进入可视范围的书已经开始（或已经完成）解码。 */
@@ -993,12 +1008,11 @@ private class ShelfReflectionCacheParams(
 }
 
 /**
- * 倒影条带的整块绘制：镜像书体 → 竖向遮罩 `DstIn`。录制进离屏层与直绘走的是同一份指令序列，
- * 所以两条路径的像素完全一致；条带原点取整后的平移由调用方负责（录制时是层内平移，直绘时不动）。
+ * 倒影条带的整块绘制：镜像书体 → 竖向遮罩 `DstIn`。条带原点取整后的平移由调用方负责。
  *
  * [maskAlpha] 是整条倒影的透明度。直绘时直接乘进遮罩那一笔（`DstIn` 正是把目标预乘色按源的
- * alpha 整体乘一遍，与先遮罩再整组乘 alpha 数学等价，也与 Wave 2 之前的直绘实现逐像素一致），
- * 所以直绘不需要另开一层 alpha `saveLayer`；录进图层时传 1，整条透明度由 blit 的图层 alpha 完成。
+ * alpha 整体乘一遍）。录进图层时传 1，整条透明度由 blit 的图层 alpha 完成。
+ * 两种乘法在实数运算中等价，光栅化与中间缓冲的舍入可能产生像素差。
  */
 private fun DrawScope.drawReflectionStrip(
     p: ShelfReflectionCacheParams,
@@ -1365,7 +1379,7 @@ private class ShelfReflectionCacheNode(
         // 拖动期让它们直走「镜像那一层 `saveLayer` + 乘进遮罩的整条透明度」——
         // 这正是 Wave 2 引入离屏缓存之前的直绘实现，逐项相同；只有姿态恒定的侧翼书
         //（约 25 本，命中率近 100%）才进 `GraphicsLayer` 缓存。
-        // 停稳 / 冷态仍走原来的录制路径：静态帧与逐像素基线完全等价。
+        // 停稳 / 冷态沿用录制路径，保留静态帧的合成顺序。
         val warm = cached()
         if (warm && state.isScrollInProgress && hero > SHELF_REFLECTION_HERO_TURN) {
             drawStripDirect(p, overflow, alpha)
@@ -1382,9 +1396,9 @@ private class ShelfReflectionCacheNode(
             recordStrip(this, target, p, overflow)
             layerKey = key
         }
-        // 拖动 / 甩动期间整窗每帧重绘，只有这时才把条带光栅进离屏纹理（25 本以上静止姿态的侧翼书
-        // 每帧省掉 saveLayer + drawContent + DstIn）；停稳后冷却到期再放掉，反复起滑不必重建，
-        // 停稳缓存接管整块书架时条带已回到只录显示列表的普通图层。
+        // 温热期强制缓存已遮罩的条带；冷却到期后把策略交回 Auto。
+        // 静止倒影的基础 alpha 也只有 0.34 或 0.42，Auto 仍会为整条 alpha 做离屏合成。
+        // 遮罩在内部 saveLayer 中以 DstIn 混合，再对合成后的条带应用 alpha，保留这一顺序以避免像素差。
         val desired = if (warm) {
             LayerCompositingStrategy.Offscreen
         } else {
@@ -2631,6 +2645,9 @@ internal class ShelfScrubController(
 
     var active by mutableStateOf(false)
         private set
+
+    // 连续刷新时，上一轮可能已经取消拖动但还在等待其滚动变更退出。
+    val hasUnsettledSession: Boolean get() = active || invalidatedListJob != null
 
     fun begin(pagerState: PagerState, listVersion: Any? = null): ShelfScrubState? {
         if (!listIsCurrent(listVersion)) return null

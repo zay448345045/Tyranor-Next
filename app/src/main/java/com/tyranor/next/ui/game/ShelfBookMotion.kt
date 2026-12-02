@@ -155,29 +155,36 @@ internal fun shelfLentGroundAlpha(flightOrRecede: Float): Float {
  * 复用离屏纹理只会每帧把整排书重录一遍，比直接画更贵）；计数回到 0（交接停稳）后书架自己不再变化，
  * 缓存可以一直留到书合上或书架被拨动（见 `GameShelf` 的 `shelfAtRest`）。
  *
- * 纯 Kotlin，便于 JVM 单测；[begin] 与 [end] 必须成对，动画被取消也要在 finally 里 [end]。
+ * [begin] 返回当前代次，动画在 finally 里用同一代次调用 [end]。
  */
 internal class ShelfHandoffMoves {
+    class Generation
+
+    private var generation = Generation()
     private var active = 0
 
     /** 交接是否已经停稳（书架上的盒子不再逐帧变化）。快照状态，只在图层 / 绘制块里读。 */
     val settled = mutableStateOf(true)
 
-    fun begin() {
+    fun begin(): Generation {
         active++
         settled.value = false
+        return generation
     }
 
-    fun end() {
-        if (active > 0) active--
+    /** 无参调用兼容藏书阁中按当前代次配对的交接。 */
+    fun end(generation: Generation = this.generation) {
+        if (generation !== this.generation || active == 0) return
+        active--
         if (active == 0) settled.value = true
     }
 
     /**
      * 强制归零：交还书架（[ShelfBookMotion.release]）时那一盒已经放回原位、书架不再逐帧变化，
-     * 不必等每一段被取消的动画各自收尾；漏掉的 [end] 也只是空操作。
+     * 同时使旧代次失效，迟到的 [end] 不会影响下一次交接。
      */
     fun reset() {
+        generation = Generation()
         active = 0
         settled.value = true
     }
@@ -414,7 +421,7 @@ internal class ShelfBookMotion(
             return
         }
         // 先登记「书架上的盒子要开始逐帧变化」，再把它藏起来：停稳缓存不会在两者之间多开一帧
-        stage.handoff.begin()
+        val handoffGeneration = stage.handoff.begin()
         try {
             stage.lentAlpha = 0f
             stage.lentShadowAlpha = 1f
@@ -432,7 +439,7 @@ internal class ShelfBookMotion(
             }
         } finally {
             // 起飞停稳（或被合上打断）：书架上的盒子不再逐帧变化，停稳缓存可以复用
-            stage.handoff.end()
+            stage.handoff.end(handoffGeneration)
         }
     }
 
@@ -459,11 +466,11 @@ internal class ShelfBookMotion(
         closeMode = CloseMode.Fly
         val generation = ++closeGeneration
         // 先登记「书架正在动」再取消起飞：取消的最后一个 end 不会把计数清零（见 ShelfHandoffMoves）
-        stage.handoff.begin()
+        val handoffGeneration = stage.handoff.begin()
         openJob?.cancel()
         openJob = null
         if (!canAnimate()) {
-            stage.handoff.end()
+            stage.handoff.end(handoffGeneration)
             deliver()
             return
         }
@@ -497,7 +504,7 @@ internal class ShelfBookMotion(
                 release()
                 presence.animateTo(0f, if (hasLanding) BOOK_HANDOFF_EXIT else BOOK_HANDOFF)
             } finally {
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
                 if (generation == closeGeneration && closeMode == CloseMode.Fly) {
                     withContext(NonCancellable) { deliver() }
                 }
@@ -513,14 +520,14 @@ internal class ShelfBookMotion(
         if (!enhanced || !closing || leavingForGame || delivered || closeMode == CloseMode.Interrupted) return false
         closeMode = CloseMode.Reopened
         // 先登记「书架正在动」再取消落回：被取消那一段的 end 不会提前把计数清零
-        stage.handoff.begin()
+        val handoffGeneration = stage.handoff.begin()
         closeJob?.cancel()
         closeJob = null
         closing = false
         window.restoreTouches()
         stage.closingMotion = null
         if (!canAnimate()) {
-            stage.handoff.end()
+            stage.handoff.end(handoffGeneration)
             release()
             origin = null
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -548,7 +555,7 @@ internal class ShelfBookMotion(
                     launch { cover.animateTo(1f, BOOK_COVER_OPEN) }
                 }
             } finally {
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
             }
         }
         MotionHaptics.perform(MotionHaptics.Kind.Tick)
@@ -563,13 +570,13 @@ internal class ShelfBookMotion(
         if (!enhanced || !closing || leavingForGame || delivered || closeMode != CloseMode.Fly) return
         closeMode = CloseMode.Interrupted
         // 同样先登记再取消：落回那一段的 end 不能把这次的计数清零
-        stage.handoff.begin()
+        val handoffGeneration = stage.handoff.begin()
         openJob?.cancel()
         openJob = null
         closeJob?.cancel()
         closeJob = null
         if (!canAnimate()) {
-            stage.handoff.end()
+            stage.handoff.end(handoffGeneration)
             deliver()
             return
         }
@@ -585,7 +592,7 @@ internal class ShelfBookMotion(
                     presence.animateTo(0f, BOOK_INTERRUPT_EXIT)
                 }
             } finally {
-                stage.handoff.end()
+                stage.handoff.end(handoffGeneration)
                 withContext(NonCancellable) { deliver() }
             }
         }
@@ -704,8 +711,6 @@ internal class ShelfBookMotion(
     }
 
     internal fun release() {
-        openJob?.cancel()
-        openJob = null
         if (stage.closingMotion === this) stage.closingMotion = null
         if (stage.lentUri == uri) {
             stage.lentUri = null
@@ -714,6 +719,8 @@ internal class ShelfBookMotion(
         }
         // 那一盒已经放回原位：书架不再逐帧变化，停稳缓存可以恢复
         stage.handoff.reset()
+        openJob?.cancel()
+        openJob = null
     }
 
     private fun deliver() {

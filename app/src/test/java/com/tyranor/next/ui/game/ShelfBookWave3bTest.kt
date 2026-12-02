@@ -117,6 +117,30 @@ class ShelfBookWave3bTest {
     }
 
     @Test
+    fun releasingAReopeningBookKeepsTheNextHandoffActiveAfterCancellationFinishes() = runTest {
+        val stage = ShelfBookStage()
+        val scope = frameScope(backgroundScope, testScheduler)
+        val motion = ShelfBookMotion(scope, true, stage, "first", false) { true }
+        motion.close()
+        advanceTimeBy(208)
+        runCurrent()
+        assertTrue(stage.reopenClosing("first"))
+        runCurrent()
+        val reopening = scope.coroutineContext[Job]!!.children.single()
+
+        motion.release()
+        assertFalse(reopening.isCompleted)
+        assertTrue(stage.lentSettled)
+        val next = stage.handoff.begin()
+        runCurrent()
+
+        assertTrue(reopening.isCompleted)
+        assertFalse(stage.lentSettled)
+        stage.handoff.end(next)
+        assertTrue(stage.lentSettled)
+    }
+
+    @Test
     fun interruptingCloseInACancelledScopeDeliversAndReleasesTheHandoff() = runTest {
         val stage = ShelfBookStage()
         val animationJob = Job(coroutineContext[Job])
