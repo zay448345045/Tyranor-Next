@@ -30,7 +30,7 @@ class YurisLaunchFilesTest {
 
     private fun pcNames(dirName: String, vararg exes: Pair<String, Long>): List<String> =
         YurisLaunchFiles.candidatesOf(
-            exes.map { YurisLaunchFiles.ExeCandidate(it.first, it.second) },
+            exes.map { LaunchFileEntry(it.first, it.second) },
             dirName,
             EngineType.PC,
         ).map { it.name }
@@ -194,7 +194,7 @@ class YurisLaunchFilesTest {
     fun pcCandidatesNeverLoseAnEntry() {
         // 与不后排的引擎相比只有顺序不同，选错过的文件还能在「启动文件」里看到
         val entries = listOf("inst.exe", "sdrt5030_x64.exe", "UnityCrashHandler32.exe", "main.exe", "setup.exe")
-            .map { YurisLaunchFiles.ExeCandidate(it, 1L) }
+            .map { LaunchFileEntry(it, 1L) }
         (1 until (1 shl entries.size)).forEach { bits ->
             val subset = entries.filterIndexed { index, _ -> bits and (1 shl index) != 0 }
             assertEquals(
@@ -207,7 +207,7 @@ class YurisLaunchFilesTest {
     @Test
     fun launchFileOptionsFollowTheEngine() {
         val entries = listOf("inst.exe" to 900L, "main.exe" to 10L, "cs2.bin" to 5L)
-            .map { LaunchFileCandidates.Entry(it.first, it.second) }
+            .map { LaunchFileEntry(it.first, it.second) }
         fun options(engine: EngineType, manual: String? = null) =
             LaunchFileCandidates.windowsOptions(entries, "游戏", engine, manual)
 
@@ -222,7 +222,7 @@ class YurisLaunchFilesTest {
         assertEquals(LaunchFileOptions(cs2, "cs2.bin"), options(EngineType.CATSYSTEM2, "cs2.bin"))
         assertEquals(LaunchFileOptions(cs2, "main.exe"), options(EngineType.CATSYSTEM2, "main.exe"))
         val bins = listOf("Game.bin" to 10L, "other.bin" to 900L, "small.bin" to 1L)
-            .map { LaunchFileCandidates.Entry(it.first, it.second) }
+            .map { LaunchFileEntry(it.first, it.second) }
         // 目录名匹配优先，其余按体积
         assertEquals(
             LaunchFileOptions(listOf("Game.bin", "other.bin", "small.bin"), "small.bin"),
@@ -231,7 +231,7 @@ class YurisLaunchFilesTest {
         assertEquals(
             listOf("z.exe", "a.exe"),
             LaunchFileCandidates.windowsOptions(
-                listOf(LaunchFileCandidates.Entry("a.exe", 10L), LaunchFileCandidates.Entry("z.exe", 900L)),
+                listOf(LaunchFileEntry("a.exe", 10L), LaunchFileEntry("z.exe", 900L)),
                 "游戏",
                 EngineType.PC,
                 null,

@@ -195,10 +195,12 @@
 
 - **类型与跳转**：`EngineType.PC("PC")`；`EmulatorTarget.engine: EngineType` → `engines: List<EngineType>`（保留单引擎便捷构造），Winlator 目标 `engines = [YURIS, PC]`；`forEngine` 用 `supports` 命中，聚合弹窗仍单条 Winlator
 - **exe 解析**：`YurisLaunchFiles` 泛化为「名称+体积」候选（新增 `ExeCandidate` 与 `candidatesOf`，供 SAF 侧使用；`candidates(File)` 保持原行为）
+  - 后续更新：`ExeCandidate` 与「启动文件」的 `LaunchFileCandidates.Entry` 合并为 `LaunchFileEntry`
 - **启动**：`EngineLauncher.launchWindowsViaWinlator`（原 `launchYurisViaWinlator` 更名），PC 复用；`supportedEngines`/`listLaunchFiles`/`currentLaunchFileName` 增加 PC；抽屉「启动文件」对 PC 放开
 - **存档/设置**：`GameSaveManager` 对 PC 返回不支持；`shouldShowSaveManagement(PC)=false`（经注册表自动成立，已加断言）；`PerGameSettingsScreen` 新增 PC 信息卡
 - **重扫保护**：`EngineScanner.mergeScannedWithManual`（internal 纯函数）：重扫时保留未被扫描命中的 `engine==PC` 条目，同 uri 以扫描结果为准；`incrementalScan` 本身为「现有 + 新发现」，不受影响
 - **手动添加**：`MainLibraryViewModel.addManualGame`（查重 + 立即发布 + FIFO 队列落库）；`PcGameAddDialog`（SAF 选目录 + 持久授权 → SAF 列根目录 exe → 单选 → 确认；无标题输入，标题=目录名；重复目录就地提示）；接入本地封面探测（`EngineScanner.applyLocalCover`）
+  - 后续更新：目录读取、候选、库记录构造和本地封面探测移到 `core/game/manual/PcGames`，弹窗只负责界面
 - **入口**：游戏页顶栏新增图标（`R.drawable.ic_game_add_pc`，来自用户提供的 `数据.png`），位于搜索图标左侧
   - 后续更新：顶栏入口改为「添加游戏」分支弹窗（`AddGameDialog`：添加电脑游戏 / 添加安卓游戏），图标更名为 `ic_game_add`，内容描述键 `game_add_pc_content_description` 更名为 `game_add_content_description`；本方案的 PC 弹窗功能不变，入口路径变为「添加游戏 → 添加电脑游戏」
 - **引擎页**：PC 进 GAL 分组 + `engine_desc_pc`；Winlator 系专属弹窗条件泛化为 `EmulatorLaunchStyle.WINLATOR_EXTERNAL`（YURIS/PC 共用）

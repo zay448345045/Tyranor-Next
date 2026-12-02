@@ -2841,18 +2841,18 @@ object EngineLauncher {
         context: Context,
         game: ScanGame,
         path: String?,
-    ): List<LaunchFileCandidates.Entry> {
+    ): List<LaunchFileEntry> {
         if (path != null) {
             val files = runCatching { File(path).listFiles() }.getOrNull()
             if (!files.isNullOrEmpty()) {
-                return files.filter { it.isFile }.map { LaunchFileCandidates.Entry(it.name, it.length()) }
+                return files.filter { it.isFile }.map { LaunchFileEntry(it.name, it.length()) }
             }
         }
         return readSafLaunchFileEntries(context, game.uri)
     }
 
     /** 经 SAF 查询游戏目录子项；查询失败返回空列表（弹窗按空态提示，不阻断其它功能）。 */
-    private fun readSafLaunchFileEntries(context: Context, uriText: String): List<LaunchFileCandidates.Entry> {
+    private fun readSafLaunchFileEntries(context: Context, uriText: String): List<LaunchFileEntry> {
         val uri = runCatching { Uri.parse(uriText) }.getOrNull() ?: return emptyList()
         if (!uri.scheme.equals("content", ignoreCase = true)) return emptyList()
         return runCatching {
@@ -2874,7 +2874,7 @@ object EngineLauncher {
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(0) ?: continue
                         if (cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                        add(LaunchFileCandidates.Entry(name, if (cursor.isNull(2)) 0L else cursor.getLong(2)))
+                        add(LaunchFileEntry(name, if (cursor.isNull(2)) 0L else cursor.getLong(2)))
                     }
                 }
             }

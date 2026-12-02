@@ -16,12 +16,9 @@ import java.util.Locale
  *    手动添加的 PC 游戏把 [PC_INSTALLER_STEM_RE] 命中的排到最后，仍可手动选择；
  * 3. 若排除后为空，退回未过滤集合（仍按目录名匹配 → 体积最大排序）。
  *
- * [candidatesOf] 供 PC 游戏添加弹窗与「启动文件」弹窗使用：只需要「名称 + 体积」两个字段。
+ * [candidatesOf] 供 PC 游戏添加（`PcGames`）与「启动文件」弹窗使用：只需要「名称 + 体积」（[LaunchFileEntry]）。
  */
 object YurisLaunchFiles {
-
-    /** 候选 exe（名称 + 体积）。 */
-    data class ExeCandidate(val name: String, val size: Long)
 
     /** 干扰项关键词：出现在文件名任意位置即排除（不含扩展名）。 */
     private val EXCLUDED_KEYWORDS = listOf(
@@ -35,10 +32,10 @@ object YurisLaunchFiles {
     private val PC_INSTALLER_STEM_RE = """inst|sdrt[0-9]{4}(?:_x64|_win32)?|unitycrashhandler(?:32|64)""".toRegex()
 
     /** 根目录候选（已过滤干扰项并排序），规则见 [candidatesOf]。 */
-    fun candidates(projectDir: File, engine: EngineType): List<ExeCandidate> {
+    fun candidates(projectDir: File, engine: EngineType): List<LaunchFileEntry> {
         val entries = projectDir.listFiles()
             ?.filter { it.isFile && isLaunchableName(it.name, allowsBin(engine)) }
-            ?.map { ExeCandidate(it.name, it.length()) }
+            ?.map { LaunchFileEntry(it.name, it.length()) }
             ?: return emptyList()
         return candidatesOf(entries, projectDir.name, engine)
     }
@@ -49,10 +46,10 @@ object YurisLaunchFiles {
      * - 手动添加的 PC 游戏：安装程序和崩溃处理程序（[PC_INSTALLER_STEM_RE]）排到最后，不论目录名和体积。
      */
     fun candidatesOf(
-        entries: List<ExeCandidate>,
+        entries: List<LaunchFileEntry>,
         dirName: String,
         engine: EngineType,
-    ): List<ExeCandidate> {
+    ): List<LaunchFileEntry> {
         val launchable = entries.filter { isLaunchableName(it.name, allowsBin(engine)) }
         val filtered = launchable.filterNot { isExcluded(it.name) }
         return sortCandidates(filtered.ifEmpty { launchable }, dirName, engine)
@@ -90,13 +87,13 @@ object YurisLaunchFiles {
         PC_INSTALLER_STEM_RE.matches(fileName.substringBeforeLast('.').lowercase(Locale.ROOT))
 
     private fun sortCandidates(
-        exes: List<ExeCandidate>,
+        exes: List<LaunchFileEntry>,
         dirName: String,
         engine: EngineType,
-    ): List<ExeCandidate> {
+    ): List<LaunchFileEntry> {
         val normalizedDir = normalizeName(dirName)
         return exes.sortedWith(
-            compareBy<ExeCandidate> { engine == EngineType.PC && isPcInstaller(it.name) }.thenBy { candidate ->
+            compareBy<LaunchFileEntry> { engine == EngineType.PC && isPcInstaller(it.name) }.thenBy { candidate ->
                 val stem = normalizeName(candidate.name.substringBeforeLast('.'))
                 when {
                     engine == EngineType.CATSYSTEM2 && stem == "cs2" -> 0
