@@ -2,6 +2,7 @@ package com.tyranor.next.ui.game
 
 import android.graphics.Bitmap
 import android.graphics.RectF
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -11,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +31,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -69,6 +74,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -98,7 +104,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -113,7 +122,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.tyranor.next.R
 import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
@@ -163,10 +174,12 @@ import com.tyranor.next.theme.glassEdgeStroke
 import com.tyranor.next.ui.common.boxBlurArgb
 import com.tyranor.next.ui.common.collectSettingAsState
 import com.tyranor.next.ui.common.glassNavBottomInset
+import com.tyranor.next.ui.common.isTabletScreen
 import com.tyranor.next.ui.common.motion.rotationMorphBlock
 import com.tyranor.next.ui.common.motion.sinkBleedX
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.BlurVisibility
+import com.tyranor.next.ui.common.motion.ContentBlurRadius
 import com.tyranor.next.ui.common.motion.CoverReveal
 import com.tyranor.next.ui.common.motion.CoverSurface
 import com.tyranor.next.ui.common.motion.MotionHaptics
@@ -189,14 +202,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalLocale
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -232,6 +244,9 @@ internal fun GameShelf(
     val pagerState = remember { PagerState(currentPage = shelfFocusPage(games, initialUri()), pageCount = { latestGames.size }) }
     val scope = rememberCoroutineScope()
     val knobSeek = rememberShelfKnobSeek()
+    val listVersion = remember(games) { Any() }
+    val latestListVersion by rememberUpdatedState(listVersion)
+    val scrubController = rememberShelfScrubController(pagerState) { latestListVersion }
     val scrubbing = remember(pagerState) { mutableStateOf(false) }
 
     val notifyCurrentGame by rememberUpdatedState(onCurrentGameChanged)
@@ -248,7 +263,9 @@ internal fun GameShelf(
         }
         ShelfPageAdjustmentGuard(adjustment)
     }
-    LaunchedEffect(pagerState, games, catalog, interactive, pendingUri, focusToken) {
+    LaunchedEffect(pagerState, listVersion, catalog, interactive, pendingUri, focusToken) {
+        // 先让旧的 UserInput 变更退出，再用测量到的 URI 校正，避免旧下标覆盖校正。
+        scrubController.invalidatePreviousList()
         val target = adjustmentGuard.consumeIfReady(
             interactive = latestInteractive(),
             hasPendingFocus = catalog?.pendingFocusUri != null,
@@ -294,7 +311,7 @@ internal fun GameShelf(
     }
     LaunchedEffect(pagerState, catalog) {
         snapshotFlow {
-            if (pagerState.isScrollInProgress || scrubbing.value || knobSeek.active ||
+            if (pagerState.isScrollInProgress || scrubController.active || knobSeek.active ||
                 !latestInteractive() || catalog?.pendingFocusUri != null
             ) {
                 null
@@ -313,7 +330,7 @@ internal fun GameShelf(
     val listChangedAt = rememberCoverBatchChange(games)
     // 点按进度轨道跳转时旋钮自己飞过去；跳转途中翻页触觉静音（只在点按那一下震）
     // 手指翻过一本书脊轻点一下（程序化滚动、刻度尺定位不重复震）
-    PagerTickHaptics(pagerState, muted = { knobSeek.active })
+    PagerTickHaptics(pagerState, muted = { knobSeek.active || scrubController.active })
     // 每本封面的主色（背景色晕解出来时顺手算一次）：正中那一盒脚下与身后的光用它
     val coverTints = remember { mutableStateMapOf<String, Color>() }
     LaunchedEffect(games) {
@@ -351,6 +368,9 @@ internal fun GameShelf(
                 .padding(bottom = glassNavBottomInset()),
         ) {
             val chrome = shelfChromeForHeight(maxHeight, LocalDensity.current.fontScale, games.size > 1)
+            LaunchedEffect(chrome.showScrubber, scrubController) {
+                if (!chrome.showScrubber) scrubController.finishAtNearest(pagerState)
+            }
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                 ShelfStage(
                     games = games,
@@ -389,6 +409,8 @@ internal fun GameShelf(
                     ShelfScrubber(
                         pagerState = pagerState,
                         knobSeek = knobSeek,
+                        scrubController = scrubController,
+                        listVersion = listVersion,
                         scrubbingState = scrubbing,
                         games = games,
                         hideTitleTag = hideTitleTag,
@@ -565,11 +587,104 @@ private fun ShelfStage(
         // 书架投影：已放平（不再倾斜），投影为恒等，当前那盒停在正中；接口保留，各处照常调用
         val rail = remember(viewport, geometry) { ShelfRail(viewport, geometry.coverHeight * RAIL_EYE) }
         val anchor = viewport * RAIL_ANCHOR
+        // 书脊 / 倒影离屏层的冷热：拖动期建层、停稳后温热一段再放掉（见 ShelfLayerWarmth）。
+        // 起滑 / 停稳不再一次性翻转几十张 FBO；离散动作（换批、抽出翻开、藏书阁展开）立刻放掉这一轮。
+        val handoffActive = { book?.lentSettled == false || catalog?.lentSettled == false }
+        val layerWarmth = rememberShelfLayerWarmth(pagerState, handoffActive)
+        // 分帧放行的终点：视口两侧各多留一条书位余量后，最远会被画出来的那一本离中心多少本。
+        // 起点只放行正中那一本，几帧内把视口里全部书位都收敛到温热缓存（侧翼书绝不停在冷态）。
+        SideEffect {
+            val reach = geometry.offsetReach(viewport * 0.5f + geometry.coverWidth * SHELF_SLOT_CULL_MARGIN)
+            layerWarmth.setAdmissionTarget(reach + 1f)
+        }
+        // 倒影离屏图层的复用池：甩动中离开视口的书把图层交回池里、另一侧新滑进来的书直接借走，
+        // 省掉每帧几十次原生缓冲的创建 / 释放（连续快甩实测平摊 4.9 ms 抖动）。
+        // 温热期开池；冷却到期 / 离开书架时把池里剩下的全部还给系统 —— 池子有上限，不会多占显存。
+        val graphicsContext = LocalGraphicsContext.current
+        val reflectionPool = remember(graphicsContext) { ShelfRecyclePool<GraphicsLayer>(SHELF_REFLECTION_POOL_CAPACITY) }
+        LaunchedEffect(reflectionPool, graphicsContext, layerWarmth) {
+            snapshotFlow { layerWarmth.warm }.collect { warm ->
+                if (warm) {
+                    reflectionPool.open()
+                } else {
+                    reflectionPool.close().forEach(graphicsContext::releaseGraphicsLayer)
+                }
+            }
+        }
+        DisposableEffect(reflectionPool, graphicsContext) {
+            onDispose { reflectionPool.close().forEach(graphicsContext::releaseGraphicsLayer) }
+        }
+        LaunchedEffect(layerWarmth, batchChangedAt) {
+            if (batchChangedAt != 0L) layerWarmth.release(handoffActive())
+        }
+        // 书被抽出去翻开 / 藏书阁展开时书脊要回到原生绘制：离屏层会按节点边界把外发光裁掉，
+        // 飞出去的那一本在冷却期内也会被裁。等交接动画停稳再放：书还在飞的那一帧把 60 多张离屏层
+        // 一次性销毁要多花 11ms（见 ShelfLayerWarmth 的 KDoc），正好落在开书动画里。
+        // 停稳时那一盒已经藏好（lentAlpha = 0），晚这一点放掉不会有任何可见的裁切。
+        //
+        // 藏书阁同理，但判据是**入场编队落位、交接淡出走完**（`ShelfCatalogStage.lentSettled`），
+        // 而不是「lentUris 一非空」：飞入的第一帧就放，正好撞在起飞弹簧上（每层书架与整壁都在逐帧缩放，
+        // 这时最不该在主线程上销毁几十张 FBO）。编队落位后那一排书藏在藏书阁后面，此刻放掉不会有任何可见裁切。
+        LaunchedEffect(layerWarmth, book, catalog) {
+            snapshotFlow {
+                !handoffActive() && (book?.lentUri != null || catalog?.lentUris?.isNotEmpty() == true)
+            }.collect { opened -> if (opened) layerWarmth.release(handoffActive()) }
+        }
+        DisposableEffect(layerWarmth) { onDispose { layerWarmth.release() } }
+        // 空闲预热：书架停稳、没人翻页也没打开书时，把「第一次点书」才会现做的只读资源先备好——
+        // 翻开的那一页按书页宽度取的封面档位（第一次翻开要在飞行动画里现解一张一兆多像素的大图并生成 mipmap），
+        // 以及书页纸纹 / 布纹（128² / 64² 程序纹理，第一次组合书页时现做要几毫秒）。
+        // 只在停稳后空等一会儿才做，任何滚动 / 开书 / 切走页面都会取消；不进首帧，也不进冷启动路径。
+        val warmContext = LocalContext.current
+        val warmInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+        val warmBookPageWidth = with(LocalDensity.current) {
+            val window = LocalWindowInfo.current.containerSize
+            if (window.width <= 0 || window.height <= 0) {
+                0.dp
+            } else {
+                shelfBookFrame(
+                    width = window.width.toDp(),
+                    height = window.height.toDp(),
+                    insetTop = warmInsets.calculateTopPadding(),
+                    insetBottom = warmInsets.calculateBottomPadding(),
+                    tablet = isTabletScreen(),
+                ).pageWidth
+            }
+        }
+        val warmBookTier = remember(warmBookPageWidth, density) {
+            if (warmBookPageWidth <= 0.dp) null else CoverDecodeTier.forWidth(with(density) { warmBookPageWidth.roundToPx() })
+        }
+        val warmGames by rememberUpdatedState(games)
+        LaunchedEffect(pagerState, book, warmBookTier) {
+            snapshotFlow {
+                if (pagerState.isScrollInProgress || book?.lentUri != null || !isInteractive()) null
+                else warmGames.getOrNull(pagerState.currentPage)
+            }.collectLatest { game ->
+                if (game == null) return@collectLatest
+                delay(SHELF_IDLE_WARM_DELAY_MILLIS)
+                withContext(Dispatchers.IO) {
+                    warmShelfBookSurfaces()
+                    val uri = game.coverUri
+                    if (uri != null && warmBookTier != null) {
+                        try {
+                            CoverThumbnailLoader.load(warmContext, uri, warmBookTier, warmBookTier.defaultAspect)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // 预热失败无所谓：翻开时照常现解，只是赶不上第一帧
+                        }
+                    }
+                }
+            }
+        }
         // 整排平移：放得下就整排居中，放不下时当前那盒停在正中、翻到两端贴边（只在布局 / 绘制阶段读取翻页位置）
         val visibleStart = rail.railX(-viewport / 2f)
         val visibleEnd = rail.railX(viewport / 2f)
         val rowShift: () -> Float = remember(pagerState, geometry, count, viewport, endPad, anchor, visibleStart, visibleEnd) {
             { geometry.rowShift(pagerState.pagePosition(), count, viewport, endPad, anchor, visibleStart, visibleEnd) }
+        }
+        val coverWarmSpan = remember(geometry, rowShift, rail, viewport) {
+            derivedStateOf { shelfCoverWarmSpanBooks(geometry, viewport, rowShift(), rail) }
         }
         // Pager 按拖动间距决定组合哪些页，而屏幕上按更密的书脊间距排、整排平移还可能再挪进半屏：
         // 补足屏幕上看得到却不在 Pager 视口里的那几本，免得边上出现空位
@@ -687,6 +802,31 @@ private fun ShelfStage(
         val boardEdgePx = with(density) { (SHELF_BOARD_EDGE.dp * compactScale).toPx() }
         val bookHeightPx = with(density) { coverHeight.toPx() }
         val coverWidthPx = with(density) { coverWidth.toPx() }
+        // 停稳判据：没有翻页 / 甩动 / 换批 / 抽出 / 藏书阁过渡 / 删除消散，且整排恰好停在某一本上。
+        // 只在这时把书架前景（书盒、书脊、倒影、浮层碎屑）光栅进离屏纹理；拖动中返回假，
+        // 走拖动期的逐层缓存。柜体不参与：它的背光要溢出柜格（见下面 Spacer 的说明）。
+        //
+        // 书被抽出去翻开时书架自己不再滑动：只有交接动画（那一盒逐帧淡出 / 淡入）还在走的那几帧才退出缓存——
+        // 那几帧内容每帧都在变，复用离屏纹理只会每帧把整排书重录一遍，比直接画更贵。交接停稳之后
+        // （书摊在眼前读多久都一样）书架一直复用缓存：背景粒子 30fps 会让整窗每秒重绘几十遍，
+        // 否则这几十本书与倒影就跟着每秒重放几十遍，和书自己的翻页动画抢同一个主线程。
+        //
+        // 藏书阁一样：入场编队落位、交接淡出走完（`lentSettled`）且舞台退到位（`recedeProgress >= 0.999`）之后，
+        // 书架就恢复停稳缓存——藏书阁停着看的时候背景粒子每出一帧都要穿透重放被它盖住的六十多本书与倒影，
+        // 缓存后每帧只剩一次 blit。开始关阁 / 点选退场 / 切页时交接计数立刻归零，当帧就退出缓存（见
+        // `shelfCatalogShelfBusy`），退场与白雾玻璃下的底色都不会看到残留。
+        val batchArrival = remember { ShelfBatchArrivalState() }
+        val shelfAtRest: () -> Boolean = remember(pagerState, book, catalog, batchArrival) {
+            {
+                val position = pagerState.pagePosition()
+                val bookBusy = book?.lentUri != null && !book.lentSettled
+                val catalogBusy = catalog?.let { shelfCatalogShelfBusy(it.lentSettled, it.recedeProgress) } == true
+                // 删除消散的碎屑画在书体图层之外（直接落在书架前景里），也要退出缓存
+                !bookBusy && !catalogBusy && !batchArrival.active && dissolvingGames.isEmpty() &&
+                    !pagerState.isScrollInProgress &&
+                    kotlin.math.abs(position - position.roundToInt()) <= RESTING_POSITION_EPSILON
+            }
+        }
         Box(
             modifier = Modifier
                 .padding(bottom = raise)
@@ -700,6 +840,11 @@ private fun ShelfStage(
                     // 搁板通栏铺到两缘：页面下沉时反向横向放大，板的两端不从屏幕边缘缩进去（见 sinkBleedX）
                     .sinkBleedX()
                     .staggeredEntrance(SHELF_CASE_ENTRANCE_INDEX, distance = 12.dp, stepMillis = 40L, replay = false)
+                    // 这里**不加**停稳缓存：柜体背光是一枚半径 0.75 倍宽、再按 0.62 压扁的径向渐变，
+                    // 竖直半径约 0.47 倍舞台宽，明显高过柜格本身——光晕要溢出到柜格外、罩住上面的书与
+                    // 下面的搁板。而 CompositingStrategy.Offscreen 的图层按节点自身边界裁切，缓存之后
+                    // 溢出部分只剩柜内一段、页面被压成暗色（Wave 2-B 实测整页背景偏暗 4–8 级）。
+                    // 柜体保持直绘，停稳缓存交给下面那个 Pager（书架前景），两处互不重叠。
                     .shelfCase(
                         positionProvider = { pagerState.pagePosition() },
                         shiftProvider = rowShift,
@@ -718,7 +863,7 @@ private fun ShelfStage(
                 state = pagerState,
                 key = { shelfPageKey(latestGamesState.value, it) },
                 userScrollEnabled = isInteractive(),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().shelfRestCache(shelfAtRest),
                 pageSize = PageSize.Fixed(dragPitchDp),
                 contentPadding = PaddingValues(horizontal = sidePadding),
                 beyondViewportPageCount = beyond,
@@ -741,10 +886,14 @@ private fun ShelfStage(
                     shapes = sharedShapes,
                     velocity = velocity,
                     batchChangedAt = batchChangedAt,
+                    batchArrival = batchArrival,
+                    coverWarmSpan = coverWarmSpan,
                     hideTitleTag = hideTitleTag,
                     book = book,
                     catalog = catalog,
                     coverTints = coverTints,
+                    layerWarmth = layerWarmth,
+                    reflectionPool = reflectionPool,
                     onClick = click@{
                         if (!isInteractive()) return@click
                         if (page == pagerState.currentPage && book?.reopenClosing(game.uri) == true) {
@@ -795,6 +944,28 @@ private inline fun fittingShelfGeometry(
     return build(SHELF_SPINE_TURN)
 }
 
+/** 一本书的封面解码是否已经进入预热半径：只在越过门槛时翻转一次，滚动途中不引起重组。 */
+@Composable
+private fun rememberShelfCoverWarm(pagerState: PagerState, page: Int, spanBooks: State<Float>): State<Boolean> =
+    remember(pagerState, page, spanBooks) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            kotlin.math.abs(page - pagerState.pagePosition()) <= spanBooks.value
+        }
+    }
+
+/**
+ * 屏外远处书位的封面先不加载：预热半径内才真正查询（见 [shelfCoverWarmSpanBooks]）。
+ *
+ * 只把这一处组合拆成独立函数，是为了让「越过门槛」只重启这一个小作用域，不牵动整个 [ShelfBox] 重组；
+ * 门槛内的行为与原实现完全一致（缓存命中即刻出图、未命中后台解码）。
+ */
+@Composable
+private fun rememberWarmShelfCover(
+    uri: String?,
+    tier: CoverDecodeTier,
+    warm: () -> Boolean,
+): State<ImageBitmap?> = rememberCoverBitmap(uri.takeIf { warm() }, tier)
+
 /** 一次测量下书架各部分的 dp 尺寸。 */
 @Immutable
 private class ShelfDims(
@@ -828,15 +999,23 @@ private fun ShelfBox(
     shapes: ShelfBoxShapes,
     velocity: State<Float>,
     batchChangedAt: Long,
+    batchArrival: ShelfBatchArrivalState,
+    coverWarmSpan: State<Float>,
     hideTitleTag: Boolean,
     book: ShelfBookStage?,
     catalog: ShelfCatalogStage?,
     coverTints: Map<String, Color>,
+    /** 书脊 / 倒影此刻是否走离屏缓存（拖动期 + 停稳后的冷却 + 分帧放行，见 [ShelfLayerWarmth]）。 */
+    layerWarmth: ShelfLayerWarmth,
+    /** 倒影离屏图层的复用池（甩动中周转，冷下来由书架统一释放）。 */
+    reflectionPool: ShelfRecyclePool<GraphicsLayer>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onPlay: () -> Unit,
 ) {
-    val cover by key(game.coverUri) { rememberCoverBitmap(game.coverUri) }
+    // 屏外远处书位不解码封面：预热半径内才加载（见 shelfCoverWarmSpanBooks），可见窗口内一定命中
+    val coverWarm = rememberShelfCoverWarm(pagerState, page, coverWarmSpan)
+    val cover by key(game.coverUri) { rememberWarmShelfCover(game.coverUri, CoverDecodeTier.GRID) { coverWarm.value } }
     if (book != null) {
         DisposableEffect(book, game.uri) { onDispose { book.forget(game.uri) } }
     }
@@ -885,6 +1064,24 @@ private fun ShelfBox(
     val mipLevel = remember(pagerState, page, geometry) {
         derivedStateOf(structuralEqualityPolicy()) { shelfCoverMipLevel(geometry.yaw(localOffset.value)) }
     }
+    // 书脊 / 倒影的离屏层判据：热度已起 **且** 分帧放行已经到了这一本（离中心由近到远），
+    // 并且这一本书此刻真的落在书架视口里。shelfSlot 不 place 的书位一笔都不会画，也就不该占一张离屏 FBO；
+    // 这里与 shelfSlot 共用 shelfSlotOnScreen 同一个判据，两边永远指向同一批书位。
+    // 用 structuralEqualityPolicy 的 derivedState 收口：越界 / 放行都只在真正跨过边界的那一帧变一次，
+    // 图层块不会因为逐帧翻页位置而每帧重跑。
+    val slotPlaced = remember(pagerState, page, geometry, rail, viewport, rowShift) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val railX = geometry.centerX(page - pagerState.pagePosition()) + rowShift()
+            shelfSlotOnScreen(rail.screenX(railX), viewport, geometry.coverWidth)
+        }
+    }
+    val placed: () -> Boolean = remember(slotPlaced) { { slotPlaced.value } }
+    val layerReady = remember(pagerState, page, slotPlaced, layerWarmth) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            slotPlaced.value && layerWarmth.admits(page - pagerState.pagePosition())
+        }
+    }
+    val cachedLayer: () -> Boolean = remember(layerReady) { { layerReady.value } }
     val flatRail = rail.isFlat
     Box(
         modifier = Modifier
@@ -922,11 +1119,20 @@ private fun ShelfBox(
                     }
                     (bs * cs).coerceIn(0f, 1f)
                 },
+                // 消散碎屑画在书体图层之外，倒影缓存必须跟着消散进度失效，否则镜子里的碎屑会定格
+                dissolveProgress = { dissolve?.progress?.value ?: 0f },
+                // 拖动期 + 停稳冷却才光栅条带（见 ShelfLayerWarmth）：反复起滑零重建
+                cached = cachedLayer,
+                // 书位被复用来画另一本书时整条重录（正常换批是新的书位，这条只是兜底）
+                contentIdentity = game.uri,
+                // 甩动中离开视口的书把离屏图层交回池里，新滑进来的书直接借走（不泄漏，冷却后统一释放）
+                layerPool = reflectionPool,
+                slotPlaced = placed,
             )
             .padding(top = dims.topRoom, bottom = dims.floorDepth + dims.belowBoard)
             .shelfBoxPose(pagerState, { localOffset.value }, lift, velocity, trait)
             .gameRemovalDust(dissolve)
-            .shelfBatchArrival(batchChangedAt, kotlin.math.abs(page - anchorPage))
+            .shelfBatchArrival(batchChangedAt, abs(page - anchorPage), batchArrival)
             .pressSquish(scale = PressSquishDefaults.CardScale, charge = true)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { contentDescription = game.title }
@@ -934,7 +1140,14 @@ private fun ShelfBox(
     ) {
         ShelfSpine(
             game = game,
-            shadeOverlay = { Modifier.shelfFaceShade({ localOffset.value }, geometry, spine = true) },
+            shadeOverlay = {
+                Modifier.shelfFaceShadeFill(
+                    offsetProvider = { localOffset.value },
+                    geometry = geometry,
+                    spine = true,
+                    color = ShelfFaceShade,
+                )
+            },
             fogOverlay = if (flatRail) null else {
                 { Modifier.shelfRailFog(pagerState, page, geometry, rowShift, rail).background(fog) }
             },
@@ -943,6 +1156,8 @@ private fun ShelfBox(
             hideTitleTag = hideTitleTag,
             engineColor = engineColor,
             dims = dims,
+            // 拖动期（含停稳冷却）把书脊内部整块光栅：拖动时每帧只做缩放 blit，不再重排竖排宋体与外发光
+            cacheSpine = cachedLayer,
             modifier = Modifier
                 .size(dims.spineDepth, dims.coverHeight)
                 .shelfSpineFace({ localOffset.value }, geometry)
@@ -953,28 +1168,34 @@ private fun ShelfBox(
         ShelfFront(
             game = game,
             overlays = {
-                Box(
+                // 书盒正面的全部平面装饰合成一笔绘制（棱边 / 反光带 / 倒角高光 / 背光压暗 / 空气雾），
+                // 一本书少 5~6 个只为调节透明度而存在的 RenderNode；绘制顺序与每一笔的颜色不变
+                Spacer(
                     Modifier
                         .fillMaxSize()
-                        .shelfBevelOverlay(ShelfGloss, ShelfDepthShade),
+                        .shelfFrontChrome(
+                            offsetProvider = { localOffset.value },
+                            geometry = geometry,
+                            chamfer = dims.chamfer,
+                            fog = fog,
+                            fogAlphaProvider = if (flatRail) {
+                                null
+                            } else {
+                                {
+                                    shelfRailFogAlpha(
+                                        rail,
+                                        geometry.centerX(page - pagerState.pagePosition()) + rowShift(),
+                                    )
+                                }
+                            },
+                            bevelLight = ShelfGloss,
+                            bevelDark = ShelfDepthShade,
+                            shade = ShelfFaceShade,
+                            gloss = ShelfGloss,
+                            chamferLight = chamferLight,
+                            chamferDim = chamferDim,
+                        ),
                 )
-                Box(Modifier.fillMaxSize().shelfFrontGloss({ localOffset.value }, ShelfGloss))
-                // 倒角高光：书脊在左时封面的倒角在右侧（开口那一侧）
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .shelfChamferGlint({ localOffset.value }, geometry)
-                        .shelfChamferGlintsOverlay(dims.chamfer, { false }, chamferLight, chamferDim),
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .shelfFaceShade({ localOffset.value }, geometry, spine = false)
-                        .background(ShelfFaceShade),
-                )
-                if (!flatRail) {
-                    Box(Modifier.fillMaxSize().shelfRailFog(pagerState, page, geometry, rowShift, rail).background(fog))
-                }
                 // 启动：印在被抽出来的那一盒封面底部，转到正中时浮现、离开时收起
                 ShelfPlayBadge(
                     visibility = { shelfHeroness(localOffset.value) },
@@ -1894,7 +2115,28 @@ internal fun rememberShelfSpineTone(wash: ImageBitmap?, engineColor: Color): Spi
     }
 }
 
-/** 书脊：封面色调的柔光底、同色封条与菱饰、烫金线和竖排宋体书名。 */
+/**
+ * 书脊静态内部（柔焦底、烫印、竖排宋体书名与 [Shadow] 外发光）在拖动期光栅进离屏纹理：
+ * 书脊内容整块录在 `shelfSpineFace` 的图层里、只有仿射缩放，拖动时每帧都要重新走一遍
+ * `AtlasTextOp` 与外发光；离屏后这层纹理只需在滚动开始时光栅一次，之后每帧只做缩放 blit。
+ *
+ * [cached] 由书架的统一冷热状态给出（拖动期 + 停稳后的短冷却，见 [ShelfLayerWarmth]），
+ * **不是**瞬时滚动状态：停稳那一刻保持温热，反复拖动只有第一次付建层成本；
+ * 冷却到期后切回 [CompositingStrategy.Auto] 走原来的矢量绘制，静止画面逐像素不变、
+ * 也不占书脊离屏显存（离屏层按节点边界裁切，常驻会让书脊外发光少一圈、菱饰错位 1 px）。
+ * 只在图层块里读，进出冷热只失效这一层，不触发重组。
+ */
+internal fun Modifier.shelfSpineRenderCache(cached: () -> Boolean): Modifier = graphicsLayer {
+    compositingStrategy = if (cached()) {
+        CompositingStrategy.Offscreen
+    } else {
+        CompositingStrategy.Auto
+    }
+}
+
+/**
+ * 书脊：封面色调的柔光底、同色封条与菱饰、烫金线和竖排宋体书名。
+ */
 @Composable
 private fun ShelfSpine(
     game: ScanGame,
@@ -1905,12 +2147,13 @@ private fun ShelfSpine(
     hideTitleTag: Boolean,
     engineColor: Color,
     dims: ShelfDims,
+    cacheSpine: () -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     val title = if (hideTitleTag) GameTitleTags.stripAll(game.title) else game.title
     // 书脊不直接切封面（会切到封面上的标题字）：缩成一条极小的柔焦色带再拉伸，只保留封面的配色与上下渐变
     val wash = rememberShelfSpineWash(cover)
-    Box(modifier.background(brightenSpineColor(engineColor))) {
+    Box(modifier.background(brightenSpineColor(engineColor)).shelfSpineRenderCache(cacheSpine)) {
         ShelfSpineFaceContent(
             title = title,
             coverHeight = dims.coverHeight,
@@ -1920,8 +2163,8 @@ private fun ShelfSpine(
             lastPlayed = isShelfLastPlayed(game),
             spineWidth = dims.spineDepth,
         )
-        // 背光压暗：独立覆盖层，滚动时只改它的透明度
-        Box(Modifier.fillMaxSize().then(shadeOverlay()).background(ShelfFaceShade))
+        // 背光压暗：与正面同一套单笔绘制（不另开图层），滚动时只改这一笔的透明度
+        Box(Modifier.fillMaxSize().then(shadeOverlay()))
         // 空气透视：仅在斜轨倾斜时组合雾效层
         if (fogOverlay != null) {
             Box(Modifier.fillMaxSize().then(fogOverlay()))
@@ -2070,26 +2313,69 @@ internal fun Modifier.shelfChamferGlintsOverlay(
     }
 }
 
+/** 四边棱边的四条渐变（左 / 上受光，右 / 下背光）：[drawShelfBevel] 与合并版正面装饰共用同一份构造。 */
+internal fun shelfBevelBrushes(
+    size: androidx.compose.ui.geometry.Size,
+    edge: Float,
+    light: Color,
+    dark: Color,
+): Array<Brush> = arrayOf(
+    Brush.horizontalGradient(0f to light, 1f to Color.Transparent, startX = 0f, endX = edge),
+    Brush.verticalGradient(0f to light, 1f to Color.Transparent, startY = 0f, endY = edge),
+    Brush.horizontalGradient(0f to Color.Transparent, 1f to dark, startX = size.width - edge, endX = size.width),
+    Brush.verticalGradient(0f to Color.Transparent, 1f to dark, startY = size.height - edge, endY = size.height),
+)
+
 /** 盒面棱边（静态录制一次）：左、上缘一线受光，右、下缘一线背光。 */
 internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawShelfBevel(light: Color, dark: Color) {
     val edge = BEVEL_WIDTH.toPx()
+    val brushes = shelfBevelBrushes(size, edge, light, dark)
+    drawRect(brushes[0], size = androidx.compose.ui.geometry.Size(edge, size.height))
+    drawRect(brushes[1], size = androidx.compose.ui.geometry.Size(size.width, edge))
     drawRect(
-        Brush.horizontalGradient(0f to light, 1f to Color.Transparent, startX = 0f, endX = edge),
-        size = androidx.compose.ui.geometry.Size(edge, size.height),
-    )
-    drawRect(
-        Brush.verticalGradient(0f to light, 1f to Color.Transparent, startY = 0f, endY = edge),
-        size = androidx.compose.ui.geometry.Size(size.width, edge),
-    )
-    drawRect(
-        Brush.horizontalGradient(0f to Color.Transparent, 1f to dark, startX = size.width - edge, endX = size.width),
+        brushes[2],
         topLeft = androidx.compose.ui.geometry.Offset(size.width - edge, 0f),
         size = androidx.compose.ui.geometry.Size(edge, size.height),
     )
     drawRect(
-        Brush.verticalGradient(0f to Color.Transparent, 1f to dark, startY = size.height - edge, endY = size.height),
+        brushes[3],
         topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - edge),
         size = androidx.compose.ui.geometry.Size(size.width, edge),
+    )
+}
+
+/**
+ * 倒角高光的四条切边路径与颜色（上面两个角用 [light]，下面两个角用更淡的 [dim]；
+ * 先铺一层宽的斜面光，再压一道细亮线）：[drawShelfChamferGlints] 与合并版正面装饰共用。
+ */
+internal fun shelfChamferGlintFaces(
+    size: androidx.compose.ui.geometry.Size,
+    chamferPx: Float,
+    left: Boolean,
+    line: Float,
+    facet: Float,
+    light: Color,
+    dim: Color,
+): Array<Pair<Path, Color>> {
+    fun buildCorner(top: Boolean, width: Float): Path {
+        val grow = width * SQRT_2
+        val x0 = if (left) 0f else size.width
+        val inward = if (left) 1f else -1f
+        val y0 = if (top) 0f else size.height
+        val down = if (top) 1f else -1f
+        return Path().apply {
+            moveTo(x0 + inward * chamferPx, y0)
+            lineTo(x0 + inward * (chamferPx + grow), y0)
+            lineTo(x0, y0 + down * (chamferPx + grow))
+            lineTo(x0, y0 + down * chamferPx)
+            close()
+        }
+    }
+    return arrayOf(
+        buildCorner(top = true, width = facet) to light.copy(alpha = light.alpha * CHAMFER_FACET_SHARE),
+        buildCorner(top = false, width = facet) to dim.copy(alpha = dim.alpha * CHAMFER_FACET_SHARE),
+        buildCorner(top = true, width = line) to light,
+        buildCorner(top = false, width = line) to dim,
     )
 }
 
@@ -2105,28 +2391,18 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawShelfChamferGl
     dim: Color,
 ) {
     if (chamfer <= 0f) return
-    val line = CHAMFER_GLINT_WIDTH.toPx()
-    val facet = CHAMFER_FACET_WIDTH.toPx()
-    fun corner(top: Boolean, width: Float, color: Color) {
-        // 切边从横边上的点 a 到竖边上的点 b；往盒子里平移 width（沿 45° 法线，在两条边上各多出 width·√2）
-        val grow = width * SQRT_2
-        val x0 = if (left) 0f else size.width
-        val inward = if (left) 1f else -1f
-        val y0 = if (top) 0f else size.height
-        val down = if (top) 1f else -1f
-        val path = Path().apply {
-            moveTo(x0 + inward * chamfer, y0)
-            lineTo(x0 + inward * (chamfer + grow), y0)
-            lineTo(x0, y0 + down * (chamfer + grow))
-            lineTo(x0, y0 + down * chamfer)
-            close()
-        }
+    val faces = shelfChamferGlintFaces(
+        size = size,
+        chamferPx = chamfer,
+        left = left,
+        line = CHAMFER_GLINT_WIDTH.toPx(),
+        facet = CHAMFER_FACET_WIDTH.toPx(),
+        light = light,
+        dim = dim,
+    )
+    for ((path, color) in faces) {
         drawPath(path, color)
     }
-    corner(top = true, width = facet, color = light.copy(alpha = light.alpha * CHAMFER_FACET_SHARE))
-    corner(top = false, width = facet, color = dim.copy(alpha = dim.alpha * CHAMFER_FACET_SHARE))
-    corner(top = true, width = line, color = light)
-    corner(top = false, width = line, color = dim)
 }
 
 /** 游戏盒倒角的边长：随封面宽度变化，夹在一个看得出切角、又不至于削掉封面的范围里。 */
@@ -2401,6 +2677,61 @@ private fun ShelfBackdrop(
 }
 
 private const val BACKDROP_MASK_HEIGHT = 96
+private const val BACKDROP_RED_BLUE_MASK = 0x00FF00FF
+
+/**
+ * 预计算色晕缩放的 X 方向采样（源坐标与 8 位定点权重），按目标宽度复用。
+ *
+ * 每一步的浮点表达式、取整与钳制顺序都与原先逐行计算时完全一致，保证像素输出不变；
+ * 只是把 96 行里重复的同一组 X 映射挪到缩放尺寸变化时算一次。
+ * 返回数组每列 4 个值：x0、x1、fx、ix。
+ */
+internal fun shelfBackdropSampleColumns(
+    srcW: Int,
+    srcH: Int,
+    dstW: Float,
+    dstH: Float,
+    columns: Int,
+): IntArray {
+    val safeSrcW = srcW.coerceAtLeast(1)
+    val safeSrcH = srcH.coerceAtLeast(1)
+    val scale = maxOf(dstW / safeSrcW, dstH / safeSrcH).coerceAtLeast(1e-4f)
+    val dx = (dstW - safeSrcW * scale) * 0.5f
+    val maxX = (safeSrcW - 1).coerceAtLeast(0)
+    val count = columns.coerceAtLeast(0)
+    val out = IntArray(count * 4)
+    for (x in 0 until count) {
+        val pxCoord = ((x + 0.5f) / count) * dstW
+        val sx = ((pxCoord - dx) / scale - 0.5f).coerceIn(0f, maxX.toFloat())
+        val x0 = sx.toInt()
+        val x1 = (x0 + 1).coerceAtMost(maxX)
+        val fx = ((sx - x0) * 256f).roundToInt().coerceIn(0, 256)
+        val columnStart = x * 4
+        out[columnStart] = x0
+        out[columnStart + 1] = x1
+        out[columnStart + 2] = fx
+        out[columnStart + 3] = 256 - fx
+    }
+    return out
+}
+
+/**
+ * 色晕相邻两页的单像素 RGB 混合，结果与逐通道 `(c0*(256-w) + c1*w) shr 8` 完全一致。
+ *
+ * R/B 打包进同一组 16 位通道并行相乘（每路最大 255*256，不会跨通道进位），G 单独一路；
+ * 源 alpha 与原先一样被忽略，由调用方按行统一补上遮罩 alpha。逐像素调用，标记 inline 避免
+ * 解释执行时的函数调用开销。
+ */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun blendShelfBackdropRgb(c0: Int, c1: Int, inv: Int, weight: Int): Int {
+    val redBlue0 = c0 and BACKDROP_RED_BLUE_MASK
+    val redBlue1 = c1 and BACKDROP_RED_BLUE_MASK
+    val redBlue = ((redBlue0 * inv + redBlue1 * weight) ushr 8) and BACKDROP_RED_BLUE_MASK
+    val green0 = (c0 ushr 8) and 0xFF
+    val green1 = (c1 ushr 8) and 0xFF
+    val green = (green0 * inv + green1 * weight) shr 8
+    return redBlue or (green shl 8)
+}
 
 private class BackdropRingBuffer(private val w: Int, private val h: Int) {
     private val count = w * h
@@ -2420,6 +2751,28 @@ private class BackdropRingBuffer(private val w: Int, private val h: Int) {
     private var lastStaticBmp: Bitmap? = null
     private var lastStaticW = -1f
     private var lastStaticH = -1f
+    // X 采样只随源 / 目标尺寸变化：换书与混合时复用，旋转或窗口尺寸变化才重算。
+    private var columns: IntArray? = null
+    private var columnsSrcW = -1
+    private var columnsSrcH = -1
+    private var columnsDstW = Float.NaN
+    private var columnsDstH = Float.NaN
+
+    private fun columnsFor(srcW: Int, srcH: Int, dstW: Float, dstH: Float): IntArray {
+        val cached = columns
+        if (cached != null && columnsSrcW == srcW && columnsSrcH == srcH &&
+            columnsDstW == dstW && columnsDstH == dstH
+        ) {
+            return cached
+        }
+        val fresh = shelfBackdropSampleColumns(srcW, srcH, dstW, dstH, w)
+        columns = fresh
+        columnsSrcW = srcW
+        columnsSrcH = srcH
+        columnsDstW = dstW
+        columnsDstH = dstH
+        return fresh
+    }
 
     private fun sampleCrop(src: Bitmap, dst: IntArray, dstW: Float, dstH: Float) {
         val srcW = src.width.coerceAtLeast(1)
@@ -2427,10 +2780,9 @@ private class BackdropRingBuffer(private val w: Int, private val h: Int) {
         val px = if (srcW * srcH == srcPixels.size) srcPixels else IntArray(srcW * srcH)
         src.getPixels(px, 0, srcW, 0, 0, srcW, srcH)
         val scale = maxOf(dstW / srcW, dstH / srcH).coerceAtLeast(1e-4f)
-        val dx = (dstW - srcW * scale) * 0.5f
         val dy = (dstH - srcH * scale) * 0.5f
-        val maxX = (srcW - 1).coerceAtLeast(0)
         val maxY = (srcH - 1).coerceAtLeast(0)
+        val columnSamples = columnsFor(srcW, srcH, dstW, dstH)
         for (y in 0 until h) {
             val py = ((y + 0.5f) / h) * dstH
             val sy = ((py - dy) / scale - 0.5f).coerceIn(0f, maxY.toFloat())
@@ -2442,12 +2794,11 @@ private class BackdropRingBuffer(private val w: Int, private val h: Int) {
             val row1 = y1 * srcW
             val dstRow = y * w
             for (x in 0 until w) {
-                val pxCoord = ((x + 0.5f) / w) * dstW
-                val sx = ((pxCoord - dx) / scale - 0.5f).coerceIn(0f, maxX.toFloat())
-                val x0 = sx.toInt()
-                val x1 = (x0 + 1).coerceAtMost(maxX)
-                val fx = ((sx - x0) * 256f).roundToInt().coerceIn(0, 256)
-                val ix = 256 - fx
+                val columnStart = x * 4
+                val x0 = columnSamples[columnStart]
+                val x1 = columnSamples[columnStart + 1]
+                val fx = columnSamples[columnStart + 2]
+                val ix = columnSamples[columnStart + 3]
                 val c00 = px[row0 + x0]
                 val c10 = px[row0 + x1]
                 val c01 = px[row1 + x0]
@@ -2525,12 +2876,7 @@ private class BackdropRingBuffer(private val w: Int, private val h: Int) {
             val rowStart = y * w
             for (x in 0 until w) {
                 val idx = rowStart + x
-                val c0 = bufA[idx]
-                val c1 = bufB[idx]
-                val r = ((((c0 ushr 16) and 0xFF) * inv) + (((c1 ushr 16) and 0xFF) * weight)) shr 8
-                val g = ((((c0 ushr 8) and 0xFF) * inv) + (((c1 ushr 8) and 0xFF) * weight)) shr 8
-                val bl = (((c0 and 0xFF) * inv) + ((c1 and 0xFF) * weight)) shr 8
-                out[idx] = aShift or (r shl 16) or (g shl 8) or bl
+                out[idx] = aShift or blendShelfBackdropRgb(bufA[idx], bufB[idx], inv, weight)
             }
         }
         slotIdx = (slotIdx + 1) and 3
@@ -2666,7 +3012,16 @@ private fun ShelfInfoRow(
         val wide = maxWidth >= WIDE_INFO_MIN_WIDTH
         val reveal = rememberShelfSummaryReveal(wide)
         val showSummary by remember(reveal) { derivedStateOf(structuralEqualityPolicy()) { reveal.value > 0.001f } }
-        ShelfInfoLayout(reveal = { reveal.value }) {
+        // 滚动 / 甩动中卡片换得很快：这段时间游玩时长按「停稳或停留够久」的节奏订阅、统计数值不做模糊替换
+        // （见 ShelfAdvSubscription 与 ShelfAdvWindow），否则每秒十几次重建 Room 观察流、整卡反复重录。
+        val scrolling = pagerState.isScrollInProgress
+        val summaryKey = remember(games, hideTitleTag) { Any() }
+        val summaryHasContinue = remember(games) { games.any { it.openTime > 0L } }
+        ShelfInfoLayout(
+            reveal = { reveal.value },
+            summaryKey = summaryKey,
+            summaryHasContinue = summaryHasContinue,
+        ) {
             if (showSummary) {
                 ShelfSummaryCard(
                     games = games,
@@ -2681,6 +3036,7 @@ private fun ShelfInfoRow(
                 index = index,
                 count = games.size,
                 hideTitleTag = hideTitleTag,
+                scrolling = scrolling,
                 modifier = Modifier.layoutId(ShelfInfoSlot.Adv),
             )
         }
@@ -2690,12 +3046,43 @@ private fun ShelfInfoRow(
 private enum class ShelfInfoSlot { Summary, Adv }
 
 /**
+ * 「我的书架」卡的内在高度缓存：`minIntrinsicHeight` 会把卡里的文字按内在宽度重新排一遍，
+ * 而滚动中 ADV 每次换书都会让这一行重走布局。高度只在宽度 / 内容 / 字体度量（密度、语言）变化时才变，
+ * 用普通字段记住上一次的结果即可 —— 不进快照、不触发重组，也不影响任何排版结果。
+ */
+private class ShelfSummaryIntrinsicHeight {
+    private var width = Int.MIN_VALUE
+    private var key: Any? = null
+    private var hasContinue = false
+    private var height = 0
+
+    fun heightOf(width: Int, key: Any?, hasContinue: Boolean, measure: () -> Int): Int {
+        if (this.width == width && this.key === key && this.hasContinue == hasContinue) return height
+        this.width = width
+        this.key = key
+        this.hasContinue = hasContinue
+        val measured = measure()
+        height = measured
+        return measured
+    }
+}
+
+/**
  * 信息行的排布：「我的书架」卡与 ADV 对话框并排，**两张卡的上沿与下沿都对齐**（名牌压在对话框上沿之外，不算卡高）。
  * 左边卡的高度跟着对话框走（对话框里的字行数不同时，两张卡一起变高变矮），内容自己放不下时才比对话框高。
  * Row 做不到：它先量左边再量右边，左边没法按右边的高度定尺寸。
  */
 @Composable
-private fun ShelfInfoLayout(reveal: () -> Float, content: @Composable () -> Unit) {
+private fun ShelfInfoLayout(
+    reveal: () -> Float,
+    summaryKey: Any?,
+    summaryHasContinue: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val locales = LocalConfiguration.current.locales
+    // 字体度量（密度 / 字体缩放 / 语言）一变就换一份缓存，避免内在高度用到旧的字号排版结果。
+    val intrinsicCache = remember(density, locales) { ShelfSummaryIntrinsicHeight() }
     Layout(content = content) { measurables, constraints ->
         val gap = SHELF_INFO_GAP.roundToPx()
         val overlap = NAME_TAG_OVERLAP.roundToPx()
@@ -2710,7 +3097,12 @@ private fun ShelfInfoLayout(reveal: () -> Float, content: @Composable () -> Unit
         val advHeight = advPlaceable?.height ?: 0
         // 卡片本体 = 对话框去掉上面的名牌悬出的那一截
         val body = (advHeight - overlap).coerceAtLeast(0)
-        val summaryHeight = summary?.let { maxOf(body, it.minIntrinsicHeight(summaryWidth)).coerceAtMost(constraints.maxHeight) } ?: 0
+        val summaryHeight = summary?.let {
+            val intrinsic = intrinsicCache.heightOf(summaryWidth, summaryKey, summaryHasContinue) {
+                it.minIntrinsicHeight(summaryWidth)
+            }
+            maxOf(body, intrinsic).coerceAtMost(constraints.maxHeight)
+        } ?: 0
         val summaryPlaceable = summary?.measure(Constraints.fixed(summaryWidth, summaryHeight))
         val height = maxOf(advHeight, summaryHeight + overlap).coerceAtMost(constraints.maxHeight)
         val width = used + (advPlaceable?.width ?: 0)
@@ -2776,6 +3168,8 @@ private fun ShelfAdvWindow(
     index: Int,
     count: Int,
     hideTitleTag: Boolean,
+    /** 书架正在高速滚动 / 甩动：这段时间卡片换得快，订阅与动效都要放慢（见下）。 */
+    scrolling: Boolean,
     modifier: Modifier = Modifier,
 ) {
     if (game == null) return
@@ -2784,8 +3178,32 @@ private fun ShelfAdvWindow(
     val position = stringResource(R.string.game_shelf_position, index + 1, count)
     val accent = MaterialTheme.colorScheme.primary
     val context = LocalContext.current.applicationContext
-    val statsFlow = remember(context, game.uri) { GamePlaytimeRepository.observe(context, game.uri) }
-    val stats: GamePlaytimeStats? by statsFlow.collectAsStateWithLifecycle(initialValue = null)
+    // 滚动 / 甩动中卡片每 80 ms 换一本，若每换一本就重建一条 Room 观察流，等于每秒十几次重新查询。
+    // 这里的闸门只让「停稳」或「同一本停留够久」的卡片订阅；滚动中先用书架自己的轻量内存缓存，
+    // 停稳瞬间切到当前这一本并立刻刷新（读数只会来自真实观察，且停稳时一定是当前这一本的新鲜读数）。
+    val memo = rememberShelfPlaytimeMemo(game.uri)
+    val subscription = remember { ShelfAdvSubscription() }
+    LaunchedEffect(game.uri, scrolling) {
+        val wait = subscription.onShown(game.uri, scrolling)
+        if (wait > 0L) delay(wait)
+        if (subscription.confirm(game.uri)) memo.select(game.uri)
+    }
+    val owner = LocalLifecycleOwner.current
+    val request = memo.request
+    LaunchedEffect(context, owner, request) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            GamePlaytimeRepository.observe(context, request.uri).collect { stats ->
+                if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) memo.record(request, stats)
+            }
+        }
+    }
+    val stats = when {
+        request.uri == game.uri -> memo.live ?: memo.get(game.uri)
+        scrolling -> memo.get(game.uri)
+        else -> null
+    }
+    // 滚动中关掉数值的模糊替换：每一次替换都是一层带高斯模糊的离屏缓冲（这张卡 1008×264，每秒换十来次）
+    val swapBlur = if (scrolling) 0.dp else ContentBlurRadius
     Box(modifier) {
         Column(
             modifier = Modifier
@@ -2800,6 +3218,7 @@ private fun ShelfAdvWindow(
                 BlurCrossfade(
                     title,
                     modifier = Modifier.weight(1f),
+                    blur = swapBlur,
                     swapInMillis = SHELF_INFO_SWAP_IN_MILLIS,
                     swapOutMillis = SHELF_INFO_SWAP_OUT_MILLIS,
                 ) { text ->
@@ -2829,8 +3248,10 @@ private fun ShelfAdvWindow(
                     )
                 }
             }
-            ShelfLine(game, stats, Modifier.padding(top = 6.dp).fillMaxWidth())
-            ShelfStatsStrip(game, stats, Modifier.padding(top = 10.dp))
+            key(game.uri, request.foregroundGeneration) {
+                ShelfLine(game, stats, scrolling, Modifier.padding(top = 6.dp).fillMaxWidth())
+                ShelfStatsStrip(game, stats, Modifier.padding(top = 10.dp), blur = swapBlur)
+            }
         }
         // 名牌：像 ADV 里说话人的名字框，压在对话框左上沿
         BlurCrossfade(
@@ -2851,9 +3272,17 @@ private fun ShelfAdvWindow(
     }
 }
 
-/** 对话框台词：玩过 → 一起度过的时长；打开过但没记到时长 → 一句续上故事的短句；没玩过 → 一句初见的招呼（短短一行，不带说明与角标）。逐字打出。 */
+/**
+ * 对话框台词：玩过 → 一起度过的时长；打开过但没记到时长 → 一句续上故事的短句；没玩过 → 一句初见的招呼
+ * （短短一行，不带说明与角标）。停稳时逐字打出；高速滚动中直接显示整句（见 [rememberTypewriterLength]）。
+ */
 @Composable
-private fun ShelfLine(game: ScanGame, stats: GamePlaytimeStats?, modifier: Modifier = Modifier) {
+private fun ShelfLine(
+    game: ScanGame,
+    stats: GamePlaytimeStats?,
+    scrolling: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val totalMillis = stats?.totalMillis?.takeIf { GamePlaytimeRepository.supports(game.engine) && it > 0L }
     val line = when {
         totalMillis != null -> stringResource(R.string.game_shelf_playtime, formatShelfDuration(totalMillis))
@@ -2863,10 +3292,11 @@ private fun ShelfLine(game: ScanGame, stats: GamePlaytimeStats?, modifier: Modif
     BlurCrossfade(
         line,
         modifier = modifier.clearAndSetSemantics { contentDescription = line },
+        blur = if (scrolling) 0.dp else ContentBlurRadius,
         swapInMillis = SHELF_INFO_SWAP_IN_MILLIS,
         swapOutMillis = SHELF_INFO_SWAP_OUT_MILLIS,
     ) { text ->
-        val shown = rememberTypewriterLength(text)
+        val shown = rememberTypewriterLength(text, animate = !scrolling)
         Text(
             text = text.take(shown),
             style = MaterialTheme.typography.bodyMedium,
@@ -2995,6 +3425,8 @@ private suspend fun AwaitPointerEventScope.awaitShelfTrackTapOrDrag(down: Pointe
 private fun ShelfScrubber(
     pagerState: PagerState,
     knobSeek: ShelfKnobSeek,
+    scrubController: ShelfScrubController,
+    listVersion: Any,
     scrubbingState: androidx.compose.runtime.MutableState<Boolean>,
     games: List<ScanGame>,
     hideTitleTag: Boolean,
@@ -3010,25 +3442,12 @@ private fun ShelfScrubber(
     val glide = rememberShelfGlide(pagerState)
     val interactive = isInteractive()
     val canSeek by rememberUpdatedState(isInteractive)
+    LaunchedEffect(scrubController, glide, interactive) {
+        // 轨道仍在，但输入因动画配置或交互状态变化而重建。
+        scrubController.finishAtNearest(pagerState)
+    }
     LaunchedEffect(pagerState, knobSeek, scrubberMotion, count) {
         scrubberMotion.animateRail(pagerState, knobSeek, count)
-    }
-    val scrubChannel = remember(pagerState) { Channel<Float>(Channel.CONFLATED) }
-    LaunchedEffect(pagerState, scrubChannel) {
-        for (targetPos in scrubChannel) {
-            if (!canSeek()) continue
-            val nearest = targetPos.roundToInt()
-            val fraction = targetPos - nearest
-            coroutineScope {
-                val scroll = async { pagerState.scrollToPage(nearest, fraction) }
-                try {
-                    scroll.await()
-                } catch (_: CancellationException) {
-                    // Pager 的互斥滚动可抢占这次寻址；真正取消消费协程时仍向外传播。
-                    currentCoroutineContext().ensureActive()
-                }
-            }
-        }
     }
     val localDensity = LocalDensity.current
     val bubbleActive by rememberShelfScrubberBubbleActive(scrubbing)
@@ -3044,8 +3463,9 @@ private fun ShelfScrubber(
             Modifier
                 .fillMaxSize()
                 .semantics { contentDescription = description }
-                .pointerInput(count, glide, interactive) {
+                .pointerInput(count, glide, interactive, scrubController, listVersion) {
                     if (!interactive) return@pointerInput
+                    val pointerContext = currentCoroutineContext()
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         if (!canSeek()) return@awaitEachGesture
@@ -3063,68 +3483,85 @@ private fun ShelfScrubber(
                         val booksPerPx = (count - 1) / (width - 2f * inset).coerceAtLeast(1f)
                         var last = pagerState.pagePosition().roundToInt()
                         var target = pagerState.pagePosition()
-                        fun seekTo(rawPosition: Float, dtSeconds: Float) {
+                        var dragVelocityPages = 0f
+                        fun seekTo(session: ShelfScrubState, rawPosition: Float, dtSeconds: Float, trackVelocity: Boolean) {
                             val lastIndex = (count - 1).toFloat().coerceAtLeast(0f)
                             val previous = target
                             target = rawPosition.coerceIn(0f, lastIndex)
-                            scrubberMotion.onRailDrag(target - previous, count, dtSeconds)
+                            val pageDelta = target - previous
+                            if (trackVelocity && dtSeconds > 0f) {
+                                val sample = pageDelta / dtSeconds.coerceIn(0.004f, 0.08f)
+                                dragVelocityPages = blendScrubVelocity(dragVelocityPages, sample)
+                            }
+                            scrubberMotion.onRailDrag(pageDelta, count, dtSeconds)
                             val overPx = (rawPosition - target) / booksPerPx.coerceAtLeast(1e-6f)
                             scrubberMotion.onEdgeOverpull(overPx, overpullLimit)
                             val nearest = target.roundToInt()
-                            scrubChannel.trySend(target)
+                            scrubController.moveTo(session, target)
                             if (nearest != last) {
                                 last = nearest
                                 MotionHaptics.perform(MotionHaptics.Kind.Tick)
                             }
                         }
-                        // 相对拖动：从抓住的位置起算；手指往上移就放慢（换档时重新起算，不跳）
-                        var anchorX: Float
-                        var anchorPosition: Float
-                        var lastX: Float
-                        var lastTimeMs: Long
-                        var speed = 1f
-                        val pointer = if (abs(down.position.x - knobX) <= KNOB_TOUCH_RADIUS.toPx()) {
-                            // 按在旋钮上：立刻抓住，旋钮不跳到手指下
+                        val onKnob = abs(down.position.x - knobX) <= KNOB_TOUCH_RADIUS.toPx()
+                        val dragStart = if (onKnob) {
                             down.consume()
-                            knobSeek.cancel()
-                            scrubberMotion.onDragStart()
-                            anchorX = down.position.x
-                            anchorPosition = target
-                            lastX = down.position.x
-                            lastTimeMs = down.uptimeMillis
-                            scrubbing = true
-                            down.id
+                            down
                         } else {
-                            val drag = awaitShelfTrackTapOrDrag(down) ?: return@awaitEachGesture
-                            if (!canSeek()) return@awaitEachGesture
-                            if (!drag.pressed) {
-                                // 轻点轨道：只在这一下震一次，旋钮随书架连续滑到目标
-                                val tapped = shelfRulerPosition(down.position.x, count, width, inset).roundToInt()
-                                scrubberMotion.onTapSeek()
-                                MotionHaptics.perform(MotionHaptics.Kind.Tick)
-                                scope.launch { if (canSeek()) knobSeek.seek(pagerState, glide, tapped) }
-                                return@awaitEachGesture
-                            }
-                            knobSeek.cancel()
-                            scrubberMotion.onDragStart()
-                            scrubbing = true
-                            seekTo(
-                                shelfRulerPosition(drag.position.x, count, width, inset),
-                                (drag.uptimeMillis - down.uptimeMillis) / 1000f,
-                            )
-                            anchorX = drag.position.x
-                            anchorPosition = target
-                            lastX = drag.position.x
-                            lastTimeMs = drag.uptimeMillis
-                            drag.id
+                            awaitShelfTrackTapOrDrag(down) ?: return@awaitEachGesture
                         }
+                        if (!canSeek() || !scrubController.listIsCurrent(listVersion)) return@awaitEachGesture
+                        if (!dragStart.pressed) {
+                            // 轻点轨道：只在这一下震一次，旋钮随书架连续滑到目标。
+                            val tapped = shelfRulerPosition(down.position.x, count, width, inset).roundToInt()
+                            scrubController.cancel()
+                            scrubberMotion.onTapSeek()
+                            MotionHaptics.perform(MotionHaptics.Kind.Tick)
+                            scope.launch {
+                                if (canSeek() && scrubController.listIsCurrent(listVersion)) {
+                                    knobSeek.seek(pagerState, glide, tapped)
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+                        knobSeek.cancel()
+                        val session = scrubController.begin(pagerState, listVersion) ?: return@awaitEachGesture
+                        scrubberMotion.onDragStart()
+                        scrubbing = true
+                        if (!onKnob) {
+                            seekTo(
+                                session,
+                                shelfRulerPosition(dragStart.position.x, count, width, inset),
+                                (dragStart.uptimeMillis - down.uptimeMillis) / 1000f,
+                                trackVelocity = false,
+                            )
+                        }
+                        // 相对拖动：只跟踪抓住轨道的指针。上移换挡时重设基准位置。
+                        var anchorX = dragStart.position.x
+                        var anchorPosition = target
+                        var lastX = anchorX
+                        var lastTimeMs = dragStart.uptimeMillis
+                        var lastMoveUptimeMs = lastTimeMs
+                        var speed = 1f
+                        var released = false
                         try {
-                            drag(pointer) dragMotion@{ change ->
-                                if (!canSeek()) return@dragMotion
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                if (!canSeek() || !scrubController.listIsCurrent(listVersion) ||
+                                    !session.canWrite(listVersion)
+                                ) break
+                                if (!change.pressed) {
+                                    released = change.changedToUp()
+                                    if (released) change.consume()
+                                    break
+                                }
+                                if (change.isConsumed) break
+                                if (change.position == change.previousPosition) continue
                                 val dt = (change.uptimeMillis - lastTimeMs) / 1000f
                                 val dx = change.position.x - lastX
                                 lastX = change.position.x
                                 lastTimeMs = change.uptimeMillis
+                                lastMoveUptimeMs = change.uptimeMillis
                                 val nextSpeed = shelfScrubSpeed(down.position.y - change.position.y, density)
                                 if (nextSpeed != speed) {
                                     speed = nextSpeed
@@ -3132,7 +3569,7 @@ private fun ShelfScrubber(
                                     anchorX = change.position.x
                                     anchorPosition = target
                                 }
-                                seekTo(anchorPosition + (change.position.x - anchorX) * booksPerPx * speed, dt)
+                                seekTo(session, anchorPosition + (change.position.x - anchorX) * booksPerPx * speed, dt, true)
                                 scrubberMotion.onDragMotion(dx, dt, density)
                                 change.consume()
                             }
@@ -3140,9 +3577,12 @@ private fun ShelfScrubber(
                             scrubbing = false
                             scrubSpeed = 1f
                             scrubberMotion.onDragEnd()
-                        }
-                        if (canSeek()) {
-                            scope.launch { if (canSeek()) pagerState.settleScrub(last) }
+                            if (released) {
+                                val idleMs = (SystemClock.uptimeMillis() - lastMoveUptimeMs).coerceAtLeast(0L)
+                                scrubController.finish(session, last, resolveScrubReleaseVelocity(dragVelocityPages, idleMs))
+                            } else if (pointerContext.isActive) {
+                                scrubController.finishAtNearest(pagerState, session)
+                            }
                         }
                     }
                 }
@@ -3514,6 +3954,15 @@ private const val KNOB_BOUNCE_RATIO = 0.8f
 /** 书多于这么多本时，拖动气泡提示可以上滑放慢。 */
 private const val FINE_SCRUB_HINT_BOOKS = 30
 
+/** 书架「停稳」判据：整排翻页位置与整数页的差小于这个值才算停在某一本上（用于停稳离屏缓存）。 */
+private const val RESTING_POSITION_EPSILON = 0.002f
+
+/**
+ * 空闲预热的等待：书架停稳（且没有被翻页 / 开书 / 切走页面打断）这么久之后，才在后台把第一次翻书要用的
+ * 只读资源备好。等够这么久是为了保证预热绝不和首帧、进入书架、冷启动抢时间。
+ */
+private const val SHELF_IDLE_WARM_DELAY_MILLIS = 1_200L
+
 /** 封面上的启动：离封面底边的距离、跟手位移上限（收在底边距内避免撞边）、▶ 圆片的直径；封面窄于这个宽度时只留 ▶。 */
 private val PLAY_BADGE_INSET = 12.dp
 private val PLAY_BADGE_FOLLOW = 4.dp
@@ -3525,14 +3974,14 @@ private const val PLAY_BALL_GLYPH_RATIO = 0.36f
 private const val PLAY_GLYPH_ROUND = 0.09f
 
 /** 盒面棱边的宽度。 */
-private val BEVEL_WIDTH = 3.dp
+internal val BEVEL_WIDTH = 3.dp
 
 /** 封面倒角：边长占封面宽的比例与上下限。倒角高光：亮线宽、斜面那层淡光的宽度与浓度（相对亮线）。 */
 private const val CHAMFER_RATIO = 0.04f
 private val MIN_CHAMFER = 4.dp
 private val MAX_CHAMFER = 8.dp
-private val CHAMFER_GLINT_WIDTH = 0.9.dp
-private val CHAMFER_FACET_WIDTH = 2.6.dp
+internal val CHAMFER_GLINT_WIDTH = 0.9.dp
+internal val CHAMFER_FACET_WIDTH = 2.6.dp
 private const val CHAMFER_FACET_SHARE = 0.28f
 private const val SQRT_2 = 1.4142135f
 private val BUBBLE_GAP = 8.dp

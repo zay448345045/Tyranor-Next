@@ -1,0 +1,129 @@
+package com.tyranor.next.ui.game
+
+import com.tyranor.next.ui.common.motion.pagerBouncySnap
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 书架底部进度轨道拖动状态机与松手 Q 弹吸附速度测试。
+ *
+ * 锁定两类关键行为：
+ * 1. 同帧末次拖动 + 松手时，迟到的拖动目标绝不会覆盖或抢占松手吸附；
+ * 2. 松手初速按停顿时间衰减、按书架到站上限限幅，且逆向远离目标时不跨过 0.5 引发翻错书闪回。
+ */
+class ShelfScrubControllerTest {
+
+    @Test
+    fun finishAfterMovePreservesFinalMoveOnceAndRejectsLateMoves() {
+        val state = ShelfScrubState()
+        state.reset()
+        assertTrue(state.moveTo(2.38f))
+        assertTrue(state.finish(page = 2, velocityPagesPerSec = -4.0f))
+
+        // 同帧抬手：仍能消费最后一帧拖动位置，随后立刻进入松手吸附
+        assertEquals(2.38f, state.consumePendingTarget(), 1e-6f)
+        assertTrue(state.consumePendingTarget().isNaN())
+        assertTrue(state.finished)
+        assertEquals(2, state.settlePage)
+        assertEquals(-1.5f, state.settleVelocityPages, 1e-6f)
+
+        // 松手后的任何迟到拖动坐标一律丢弃，绝不把书架重新拉回两本书中间
+        assertFalse(state.moveTo(2.49f))
+        assertTrue(state.consumePendingTarget().isNaN())
+        assertFalse(state.finish(page = 3, velocityPagesPerSec = 0f))
+        assertEquals(2, state.settlePage)
+    }
+
+    @Test
+    fun rapidMovesConflateToLatestFiniteTargetAndResetStartsFreshGesture() {
+        val state = ShelfScrubState()
+        state.reset(initialTarget = 1.2f)
+        assertTrue(state.moveTo(1.6f))
+        assertTrue(state.moveTo(3.42f))
+        assertFalse(state.moveTo(Float.NaN))
+        assertFalse(state.moveTo(Float.POSITIVE_INFINITY))
+        assertEquals(3.42f, state.consumePendingTarget(), 1e-6f)
+        assertTrue(state.consumePendingTarget().isNaN())
+
+        assertTrue(state.finish(page = 3, velocityPagesPerSec = 2.0f))
+        state.reset()
+        assertFalse(state.finished)
+        assertTrue(state.pendingTarget.isNaN())
+        assertTrue(state.moveTo(4.1f))
+        assertEquals(4.1f, state.consumePendingTarget(), 1e-6f)
+    }
+
+    @Test
+    fun releaseVelocityDropsToZeroAfterPauseAndPreservesFreshDrag() {
+        assertEquals(3.2f, resolveScrubReleaseVelocity(3.2f, idleMillis = 8L), 1e-6f)
+        assertEquals(-2.5f, resolveScrubReleaseVelocity(-2.5f, idleMillis = SCRUB_VELOCITY_STALE_MILLIS), 1e-6f)
+        assertEquals(0f, resolveScrubReleaseVelocity(3.2f, idleMillis = SCRUB_VELOCITY_STALE_MILLIS + 1L), 1e-6f)
+        assertEquals(0f, resolveScrubReleaseVelocity(3.2f, idleMillis = -1L), 1e-6f)
+        assertEquals(0f, resolveScrubReleaseVelocity(Float.NaN, idleMillis = 0L), 1e-6f)
+    }
+
+    @Test
+    fun effectiveSettleVelocityKeepsBouncyMomentumWithoutOvershootingMidpoint() {
+        // 滑向目标（2.65 -> 3）：保留限幅后的顺向速度（1.5 本/秒），提供 Q 弹冲过与回弹
+        assertEquals(1.5f, effectiveScrubSettleVelocity(distancePages = 0.35f, velocityPagesPerSec = 6.0f), 1e-6f)
+        assertEquals(-0.8f, effectiveScrubSettleVelocity(distancePages = -0.35f, velocityPagesPerSec = -0.8f), 1e-6f)
+
+        // 几乎正好停在目标页上（3.02 仍在向右滑）：死区内保留微 Q 弹冲过再收回
+        assertEquals(1.5f, effectiveScrubSettleVelocity(distancePages = -0.02f, velocityPagesPerSec = 4.0f), 1e-6f)
+
+        // 2.48 还没过半但手指仍在向右移，要吸附回 2：逆向初速归零，防止冲过 2.5 闪到第 3 本
+        assertEquals(0f, effectiveScrubSettleVelocity(distancePages = -0.48f, velocityPagesPerSec = 4.0f), 1e-6f)
+        assertEquals(0f, effectiveScrubSettleVelocity(distancePages = 0.48f, velocityPagesPerSec = -4.0f), 1e-6f)
+    }
+
+    @Test
+    fun blendVelocitySmoothsFiniteSamplesAndIgnoresInvalidValues() {
+        val v1 = blendScrubVelocity(0f, 5f)
+        assertEquals(2f, v1, 1e-6f)
+        assertEquals(v1, blendScrubVelocity(v1, Float.NaN), 1e-6f)
+        assertEquals(v1, blendScrubVelocity(v1, Float.NEGATIVE_INFINITY), 1e-6f)
+    }
+
+    @Test
+    fun changedListRejectsBothPendingMovesAndAlreadyQueuedSettles() {
+        val before = Any()
+        val after = Any()
+        val dragging = ShelfScrubState(before)
+        val settling = ShelfScrubState(before)
+        assertTrue(dragging.moveTo(6.4f))
+        assertTrue(settling.finish(page = 6, velocityPagesPerSec = 1f))
+
+        assertTrue(dragging.canWrite(before))
+        assertFalse(dragging.canWrite(after))
+        assertFalse(settling.canWrite(after))
+        dragging.invalidate()
+        assertFalse(dragging.finish(page = 6, velocityPagesPerSec = 1f))
+        assertFalse(dragging.moveTo(4.2f))
+        assertTrue(ShelfScrubState(after).canWrite(after))
+    }
+
+    @Test
+    fun removingTheTrackSettlesTheActualPositionWithoutApplyingAQueuedDrag() {
+        val session = ShelfScrubState()
+        assertTrue(session.moveTo(6.6f))
+        assertTrue(session.finishAtNearest(2.62f))
+
+        assertTrue(session.consumePendingTarget().isNaN())
+        assertEquals(3, session.settlePage)
+        assertEquals(0f, session.settleVelocityPages, 0f)
+        assertFalse(session.finish(page = 7, velocityPagesPerSec = 1f))
+    }
+
+    @Test
+    fun onlySystemAnimationsSelectBetweenPublicBouncySpringAndImmediateSnap() {
+        val expected = pagerBouncySnap(0.5f)
+        val actual = checkNotNull(shelfScrubSnapSpec(animationsEnabled = true))
+        assertEquals(expected.dampingRatio, actual.dampingRatio, 0f)
+        assertEquals(expected.stiffness, actual.stiffness, 0f)
+        assertEquals(expected.visibilityThreshold, actual.visibilityThreshold)
+        assertNull(shelfScrubSnapSpec(animationsEnabled = false))
+    }
+}

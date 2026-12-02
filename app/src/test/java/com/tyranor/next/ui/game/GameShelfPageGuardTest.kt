@@ -1,5 +1,6 @@
 package com.tyranor.next.ui.game
 
+import androidx.compose.runtime.mutableStateOf
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.GameFilterOptions
 import com.tyranor.next.core.game.model.ScanGame
@@ -29,7 +30,7 @@ class GameShelfPageGuardTest {
 
     @Test
     fun shelfPageKeyReturnsUriWithinBoundsAndFallsBackToIndexWhenListShrunk() {
-        // sortGames 在 JVM 上通过 Arrays.asList 返回定长 java.util.Arrays$ArrayList。
+        // sortGames 返回新列表；本测试只按下标读取，不依赖底层列表类型。
         val threeGames = sortGames(
             listOf(
                 game(2),
@@ -231,5 +232,44 @@ class GameShelfPageGuardTest {
         assertEquals(1 to 0f, secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
         assertTrue(secondGuard.applied)
         assertNull(secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
+    }
+
+    @Test
+    fun reorderKeepsTheMeasuredUriWhenTheOldTrackGestureEndsLate() {
+        val previous = listOf(game(0), game(1), game(2))
+        val reordered = listOf(previous[2], previous[0], previous[1])
+        val oldVersion = Any()
+        val newVersion = Any()
+        val oldSession = ShelfScrubState(oldVersion)
+        assertTrue(oldSession.moveTo(2.4f))
+
+        val measuredUri = previous[1].uri
+        val page = checkNotNull(shelfPageAdjustment(reordered, page = 1, measuredUri = measuredUri))
+        val guard = ShelfPageAdjustmentGuard(page to 0.2f)
+        assertFalse(oldSession.canWrite(newVersion))
+        oldSession.invalidate()
+
+        assertEquals(2 to 0.2f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+        assertFalse(oldSession.finish(1, 0f))
+        assertEquals(measuredUri, reordered[page].uri)
+    }
+
+    @Test
+    fun foregroundRemainsLiveUntilTheLastBatchArrivalFinishesOrLeaves() {
+        val batch = ShelfBatchArrivalState()
+        val first = mutableStateOf(true)
+        val staggered = mutableStateOf(true)
+        assertFalse(batch.active)
+        batch.track(first)
+        batch.track(staggered)
+        first.value = false
+        assertTrue(batch.active)
+        staggered.value = false
+        assertFalse(batch.active)
+        val interrupted = mutableStateOf(true)
+        batch.track(interrupted)
+        assertTrue(batch.active)
+        batch.forget(interrupted)
+        assertFalse(batch.active)
     }
 }

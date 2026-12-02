@@ -421,59 +421,144 @@ private fun ShelfCatalogMorphBook(
         if (hideTitleTag) GameTitleTags.stripAll(game.title) else game.title
     }
     val density = LocalDensity.current
-    val toRect = flight.toRect
     val fromWidth = with(density) { flight.fromRect.width.toDp() }
     val fromHeight = with(density) { flight.fromRect.height.toDp() }
 
-    @Composable
-    fun Face(mode: ShelfCatalogLayoutMode, width: Dp, height: Dp, modifier: Modifier) {
-        if (mode == ShelfCatalogLayoutMode.SPINES) {
-            ShelfCatalogVerticalSpineFace(
-                title = title,
-                textBasis = textBasis,
-                spineWidth = width,
-                boxHeight = height,
-                isCurrent = flight.isCurrent,
-                lastPlayed = isShelfLastPlayed(game),
-                engineColor = engineColor,
-                wash = wash,
-                spineShape = verticalSpineShape,
-                recessShadeAlpha = if (flight.isCurrent) 0f else shelfCatalogSpineRecess(game.uri).shadeAlpha,
-                modifier = modifier,
-            )
-        } else {
-            val coverShapes = remember(width) { ShelfBoxShapes(shelfChamfer(width)) }
-            ShelfCatalogCoverFace(
-                game = game,
-                globalIndex = flight.spineIndex,
-                coverWidth = width,
-                coverHeight = height,
-                isCurrent = flight.isCurrent,
-                accent = accent,
-                highlightStroke = highlightStroke,
-                engineColor = engineColor,
-                cover = cover,
-                revealModifier = Modifier.fillMaxSize(),
-                chamfer = shelfChamfer(width),
-                boxShape = coverShapes.frontWithSpineLeft,
-                modifier = modifier,
-            )
-        }
-    }
-
-    // 旧陈列的面：起点大小，随进度换成新陈列的面（新陈列里看不见的书只淡出）
-    Face(
+    // 起点面：自然排版尺寸永远是 fromRect（终点没摆好时它就在起点上等）。这一面**不读** `flight.toRect`——
+    // 组合期读它的话，异步把终点写进去的那一帧三四十张卡会整片重组，起点面的竖排宋体书名也跟着重排一遍。
+    ShelfCatalogMorphFace(
+        flight = flight,
+        motion = motion,
         mode = flight.fromMode,
         width = fromWidth,
         height = fromHeight,
-        modifier = Modifier.morphCard(motion, flight, natural = { flight.fromRect.size }, incoming = false),
+        incoming = false,
+        title = title,
+        textBasis = textBasis,
+        cover = cover,
+        wash = wash,
+        engineColor = engineColor,
+        accent = accent,
+        highlightStroke = highlightStroke,
+        verticalSpineShape = verticalSpineShape,
     )
-    if (toRect != null) {
-        Face(
-            mode = flight.toMode,
-            width = with(density) { toRect.width.toDp() },
-            height = with(density) { toRect.height.toDp() },
-            modifier = Modifier.morphCard(motion, flight, natural = { toRect.size }, incoming = true),
+    ShelfCatalogMorphLandingFace(
+        flight = flight,
+        motion = motion,
+        title = title,
+        textBasis = textBasis,
+        cover = cover,
+        wash = wash,
+        engineColor = engineColor,
+        accent = accent,
+        highlightStroke = highlightStroke,
+        verticalSpineShape = verticalSpineShape,
+    )
+}
+
+/**
+ * 变形卡的终点面：`flight.toRect` 只在这一层自己的组合范围里读。
+ *
+ * 终点是异步测出来的（新书柜摆好之后才量），写进来的那一帧只有这里重组：终点面按落定的精确宽度 / 高度排版
+ * （落位时缩放正好是 1，封面、竖排字、切角、描边都不被拉伸），起点面与整张卡片的其它内容一动不动。
+ */
+@Composable
+private fun ShelfCatalogMorphLandingFace(
+    flight: ShelfCatalogMorphFlight,
+    motion: ShelfCatalogMotion,
+    title: String,
+    textBasis: DpSize,
+    cover: ImageBitmap?,
+    wash: ImageBitmap?,
+    engineColor: Color,
+    accent: Color,
+    highlightStroke: Color,
+    verticalSpineShape: androidx.compose.ui.graphics.Shape,
+) {
+    val size = shelfCatalogMorphFaceSize(flight, incoming = true) ?: return
+    val density = LocalDensity.current
+    ShelfCatalogMorphFace(
+        flight = flight,
+        motion = motion,
+        mode = flight.toMode,
+        width = with(density) { size.width.toDp() },
+        height = with(density) { size.height.toDp() },
+        incoming = true,
+        title = title,
+        textBasis = textBasis,
+        cover = cover,
+        wash = wash,
+        engineColor = engineColor,
+        accent = accent,
+        highlightStroke = highlightStroke,
+        verticalSpineShape = verticalSpineShape,
+    )
+}
+
+/**
+ * 变形卡的一个面：按它自然尺寸排版，再由 [morphCard] 的图层平移 / 缩放 / 斜倚到这一本此刻的位置。
+ * 旧陈列的面只有起点，新陈列的面只有落定之后才有（终点没摆好前返回 null，根本不出这一面）。
+ */
+internal fun shelfCatalogMorphFaceSize(flight: ShelfCatalogMorphFlight, incoming: Boolean): Size? =
+    if (incoming) flight.toRect?.size else flight.fromRect.size
+
+@Composable
+private fun ShelfCatalogMorphFace(
+    flight: ShelfCatalogMorphFlight,
+    motion: ShelfCatalogMotion,
+    mode: ShelfCatalogLayoutMode,
+    width: Dp,
+    height: Dp,
+    incoming: Boolean,
+    title: String,
+    textBasis: DpSize,
+    cover: ImageBitmap?,
+    wash: ImageBitmap?,
+    engineColor: Color,
+    accent: Color,
+    highlightStroke: Color,
+    verticalSpineShape: androidx.compose.ui.graphics.Shape,
+) {
+    val game = flight.game
+    val faceCache = motion.faceCache
+    val modifier = Modifier.morphCard(
+        motion = motion,
+        flight = flight,
+        natural = { shelfCatalogMorphFaceSize(flight, incoming) ?: Size.Zero },
+        incoming = incoming,
+    )
+    if (mode == ShelfCatalogLayoutMode.SPINES) {
+        ShelfCatalogVerticalSpineFace(
+            title = title,
+            textBasis = textBasis,
+            spineWidth = width,
+            boxHeight = height,
+            isCurrent = flight.isCurrent,
+            lastPlayed = isShelfLastPlayed(game),
+            engineColor = engineColor,
+            wash = wash,
+            spineShape = verticalSpineShape,
+            recessShadeAlpha = if (flight.isCurrent) 0f else shelfCatalogSpineRecess(game.uri).shadeAlpha,
+            cached = faceCache,
+            modifier = modifier,
+        )
+    } else {
+        val coverShapes = remember(width) { ShelfBoxShapes(shelfChamfer(width)) }
+        ShelfCatalogCoverFace(
+            game = game,
+            globalIndex = flight.spineIndex,
+            coverWidth = width,
+            coverHeight = height,
+            isCurrent = flight.isCurrent,
+            accent = accent,
+            highlightStroke = highlightStroke,
+            engineColor = engineColor,
+            cover = cover,
+            revealModifier = Modifier.fillMaxSize(),
+            chamfer = shelfChamfer(width),
+            boxShape = coverShapes.frontWithSpineLeft,
+            cached = faceCache,
+            modifier = modifier,
         )
     }
 }
@@ -1777,6 +1862,7 @@ private fun ShelfCatalogVerticalSpine(
                 recessFadeProvider = { 1f - peekState.progressOf(colIndex).coerceIn(0f, 1f) },
                 giltAlphaProvider = { (1f - peekState.progressOf(colIndex).coerceIn(0f, 1f) * 2.5f).coerceIn(0f, 1f) },
                 turnShadeProvider = { shelfCatalogPeekSpineShade(peekState.progressOf(colIndex)) },
+                cached = motion.faceCache,
                 modifier = Modifier
                     .shelfCatalogPeekSpineTurn(peekState, colIndex)
                     // 退场期间触摸是递给下面书架的，书不再按压反馈、也不再响应点选
@@ -1854,13 +1940,17 @@ private fun ShelfCatalogVerticalSpineFace(
     recessFadeProvider: (() -> Float)? = null,
     giltAlphaProvider: (() -> Float)? = null,
     turnShadeProvider: (() -> Float)? = null,
+    /** 动画窗口期把整面书脊光栅进离屏纹理（见 [shelfCatalogFaceCache]）；静止稳态必须为假。 */
+    cached: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier
             .size(spineWidth, boxHeight)
             .clip(spineShape)
-            .background(engineColor),
+            .background(engineColor)
+            // 这一面已经 clip 到书盒轮廓：离屏层的边界与裁剪边界完全重合，外发光 / 烫线一个像素都不会少
+            .shelfCatalogFaceCache(cached),
     ) {
         ShelfSpineFaceContent(
             title = title,
@@ -2188,6 +2278,7 @@ private fun ShelfCatalogCoverBook(
         revealModifier = reveal.image(Modifier.fillMaxSize()),
         chamfer = chamfer,
         boxShape = boxShape,
+        cached = motion.faceCache,
         modifier = Modifier
             .shelfBatchArrival(batchChangedAt, colIndex)
             .then(if (isCurrent) Modifier.offset(y = COVER_FOCUS_LIFT) else Modifier)
@@ -2217,6 +2308,8 @@ private fun ShelfCatalogCoverFace(
     revealModifier: Modifier,
     chamfer: Dp,
     boxShape: androidx.compose.ui.graphics.Shape,
+    /** 动画窗口期把整面封面光栅进离屏纹理（见 [shelfCatalogFaceCache]）；静止稳态必须为假。 */
+    cached: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val ribColor = engineColor.copy(alpha = 0.72f)
@@ -2228,7 +2321,9 @@ private fun ShelfCatalogCoverFace(
             .width(coverWidth)
             .height(coverHeight)
             .clip(boxShape)
-            .background(engineColor),
+            .background(engineColor)
+            // 整面已经 clip 到切角轮廓：离屏层不会把丝带、金框、倒角光或接触影切掉
+            .shelfCatalogFaceCache(cached),
         contentAlignment = Alignment.Center,
     ) {
         if (cover == null) ShelfCoverPlaceholder(game.engine.displayName, coverWidth)
@@ -2488,6 +2583,7 @@ private fun ShelfCatalogTroupeBook(
                     wash = wash,
                     spineShape = verticalSpineShape,
                     recessShadeAlpha = if (flight.isCurrentInCatalog) 0f else shelfCatalogSpineRecess(game.uri).shadeAlpha,
+                    cached = motion.faceCache,
                     modifier = Modifier.shelfCatalogTroupeCatalogVertical(
                         poseProvider = poseProvider,
                         catWidthPx = catRectW,
@@ -2576,6 +2672,7 @@ private fun ShelfCatalogTroupeBook(
                     revealModifier = Modifier.fillMaxSize(),
                     chamfer = catChamfer,
                     boxShape = catShapes.frontWithSpineLeft,
+                    cached = motion.faceCache,
                     modifier = Modifier.shelfCatalogTroupeCoverFaceTransform(
                         poseProvider = poseProvider,
                         catCoverWidthPx = catRectW,
