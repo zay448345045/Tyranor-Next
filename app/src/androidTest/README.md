@@ -100,6 +100,16 @@ android --sdk=/tmp/androidsdk install --device='adb-AUUEUT3C22008394-f7wkhv._adb
 
 **先核对 APK applicationId 确为 `com.tyranor.next.ethornelltest`，不要覆盖正式 `com.tyranor.next`。** 两个 APK 属于不同包，必须分两次 install；逗号传入一次会被当作同一包 split，出现 `Split null` 重复错误。测试库只提供 arm64-v8a；真实 API 36 / 4KB 设备与 API35 arm64 模拟器可执行，但不等于 API26 / 16KB 验证。
 
+## 2026-12-02 本轮最终设备结果（d9a742f 新库）
+
+本节仅对应随包 `libethornell.so`（26,905,464 字节，SHA-256 `02c49404fa67fc0248a5f8084cfc8f67673192e34df599ef8c7e72b2676be1ee`，source revision `d9a742f4d0ef83f5c4d3e65cbde0663154ac2750`）及本轮宿主。环境为 Pixel_Tablet AVD、Android 15（API 36）、`emulator-5554`、隔离包 `com.tyranor.next.ethornelltest`；下方及历史文档中的旧设备结果不得冒充本库证据。
+
+- `EthornellPrivateActivityTest#closeFixtureNormallyAndReenterAfterAcknowledgedExit`：OK，1 test，7.139 s；同一测试内两轮真实 `closed_event` → `destroy_ack` → 宿主 PID 退出 → 新 PID 重进，成功路径与轮间无测试强杀。此前失败由模拟器“Process system/System UI isn't responding”系统 ANR 弹窗持有窗口焦点、保留 `PAUSE_FOCUS` 导致；选择 Wait 清除环境弹窗后通过，不据此宣称产品关闭 bug 已修复。
+- `EthornellDeviceTest`：SJIS 与 GBK 各自 runner `OK (10 tests)`，实际各为 5 项核心用例通过、5 项 assumption skip。核心覆盖 ABI/build_info、UTF-8/线程/token、严格 GPU 四色/黑底像素与 Surface detach/reattach/旧 generation、原创 BP Closed、合成 VM 全局 user-data。跳过项为未提供 `game_path` 的可选真实样本，以及仅允许 `com.tyranor.next.startuptest` + `startup_test=true` 的 4 项共享存储/Sys80/OFD 测试；skip 不得写成通过。
+- `EthornellPauseDeviceTest`：3/3 通过，3.655 s；只覆盖直接 JNI 的暂停原因、时钟/CANCEL、Surface 与像素，不外推 Activity 焦点、音频路由或商业游戏。
+
+合成 fixture、直接 JNI 与静态哈希结果不等于真实游戏兼容。本轮未验收真实 MotionEvent/Handler 集成、真实菜单焦点交错、真实触控手感或商业样本；完整新库记录、回归失败和既有补丁风险见 [Ethornell 测试验收记录](../../../docs/Ethornell测试验收记录.md#2026-12-02--d9a742f本轮新库)。
+
 ## 自动合成夹具测试
 
 ```bash
@@ -123,7 +133,7 @@ android --sdk=/tmp/androidsdk install --device='adb-AUUEUT3C22008394-f7wkhv._adb
 
 **15 符号 / kind-5 契约（2026-11-02 设备结果）：** probe 把 `ethornell_android_request_payload` 列为 required 并报告 `symbols=15`；直接 JNI 测试覆盖 invalid-token `requestPayload` 抛错、request id `0` 拒绝、未知 id 返回 null 且不 poison owner token、kind2 的 `completeRequest` 使用 4 参空 text、kind5 先 `requestPayload` 再显式 cancel（无真实 dialog fixture 时不伪造 accepted）。父验收本轮 `EthornellDeviceTest` 全类 **6/6 通过**；其中 ABI/build-info 与 UTF-8/线程/token 两例另行复跑也通过（2/2）。该结果只证明合成夹具与 JNI 契约，不证明真实商业游戏对白或输入对话框。
 
-原创 render assets 为 `assets/ethornell-render/system.arc`（1235B，SHA256 `f0d1d96ef30135c95bc722414a9d9572ec3f34952fb57ad9a1bfcf6adb8c06d8`）及其 `fixture.json`；来源为工具 owner 提供的 `render` profile，内部 BP 122B SHA256 `2bcc87a51db064d0163bf81cbf724589f00b3cbe440a6eebcf2cb5a3feb04217`，无商业资产。测试每次校验固定 archive hash 和 manifest，再拷入本轮资源夹具根。走 Activity 的夹具使用其 `savedata` 子目录，直接 JNI 的分离根夹具仍用于独立路径协议回归。
+原创 render assets 为 `assets/ethornell-render/system.arc`（1238B，SHA256 `310ea2d2ddac02953354c36ea0be9fd129a2dc3839fb0d764c16bdfbf43c5d93`）及其 `fixture.json`；来源为工具 owner 提供的 `render` profile，内部 BP 125B SHA256 `e3c26eb9a254ea1cfb1603050d9a962f44334337b6f7ec8ef4997e382370da43`，无商业资产。BP 绘制后以 Sys80:5F cooperative yield 循环保持根 VM 存活，测试结束仍走生产 destroy。测试每次校验固定 archive hash 和 manifest，再拷入本轮资源夹具根。走 Activity 的夹具使用其 `savedata` 子目录，直接 JNI 的分离根夹具仍用于独立路径协议回归。
 
 EthornellStartupActivityTest 使用派生 profile `render-close`（1239B，SHA256 `233cd2ec37af3ce195322fb439e023e67034b2edab302e2cd222a433d3171d57`，BP 126B，SHA256 `bfb81d854ecb0bf1f1d375631e9450bbe51a6316c2513736e0a93e1a23d5cf09`）。它保留 render 夹具的图像与绘制程序，仅在顶层 ret 前插入 push_byte(1); Sys80:68 SetNativeCloseMode，不调用 Sys80:69；因此同一次私有宿主会先绘制 checkerboard，再由标准宿主退出 UI 请求关闭并等待 Closed/destroy ACK。fixture.json 固定记录派生自 render profile 的 SHA256、插入字节和无商业素材来源。该 profile 是专用合成启动夹具，不证明商业游戏兼容性。
 
@@ -196,7 +206,7 @@ Activity 测试自动验证：未导出、正确独立进程、生产 native-cre
 
 真实游戏观察期任何异常/断言（含registry提前清空、create失败）都会在finally清理host**之前**立即尽力采证：优先已记录host PID，尚未记录则从该dispatch owner恢复PID；即使host已退出也读保留logcat，保存 `activity-logcat.txt`、`activity.png`、`activity-evidence.txt`。成功结束同样采集一次，不周期性截图/写盘。错误/警告及生命周期行通过instrumentation stream输出 `HOST ...`，去除文件路径、最多100行、每行1600字符；完整未脱敏日志只保留在本轮私有目录。截图可能已是退回后的界面，仍保留，不伪称为退出前游戏画面。
 
-采证shell/截图各有8s限时，但失败采证**不会**立即杀仪器或替换原始Assertion：超时/IO错误作为suppressed诊断附到原失败，仍尝试另一项并进入cleanup。正常结束若采证不完整则测试明确失败，不把缺证据当通过。真实游戏整体硬截止为90s（涵盖启动、最长45s观察、失败采证及清理）；合成两轮仍65s。正常诊断/BeforeClass的8s超时仍沿用直接终止策略；唯独失败证据收集使用保留原错误的best-effort模式，daemon worker卡住也不等待其锁。尚未加入自动点击/开始游戏action，以免改变当前标题页提前退出的复现条件；先归因真实生产session退出。
+采证shell/截图各有8s限时，但失败采证**不会**立即杀仪器或替换原始Assertion：超时/IO错误作为suppressed诊断附到原失败，仍尝试另一项并进入cleanup。正常结束若采证不完整则测试明确失败，不把缺证据当通过。真实游戏整体硬截止为观察期再加45s（涵盖启动、最长120s观察、失败采证及清理，最长165s）；合成两轮仍65s。正常诊断/BeforeClass的8s超时仍沿用直接终止策略；唯独失败证据收集使用保留原错误的best-effort模式，daemon worker卡住也不等待其锁。尚未加入自动点击/开始游戏action，以免改变当前标题页提前退出的复现条件；先归因真实生产session退出。
 
 真实游戏的 finally 在 UID/精确进程名匹配、registry identity 属于本轮或当前无 live identity 时 kill isolated host；发现不同 live identity 则拒绝终止。允许复用没有 live session 的 cached idle 进程，进入前发现其它 live session 则失败。此为真实游戏测试 teardown，**不是优雅退出/存档验收**。不会 kill 主进程，也不清除其它已有游戏会话。Activity 启动失败、无 registry ACK、崩溃、超时均失败，不当作成功。
 

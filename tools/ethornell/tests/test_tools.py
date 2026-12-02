@@ -246,30 +246,31 @@ class FixtureTests(unittest.TestCase):
 
     def test_render_exact_bp_bytes_and_code_data_boundary(self):
         # Independently specified encoding, not a second call to the assembler.
-        # Header module_size includes trailing string data (106 bytes); the
-        # Rust parser ends instructions after the final 17 at absolute 0x62.
+        # Header module_size includes trailing string data (109 bytes); the
+        # Rust parser ends instructions after the final 17 at absolute 0x66.
+        # The live path instead yields and jumps back to code offset 0x4d.
         expected = bytes.fromhex(
-            "10 00 00 00 6a 00 00 00 00 00 00 00 00 00 00 00 "
+            "10 00 00 00 6d 00 00 00 00 00 00 00 00 00 00 00 "
             "10 00 04 20 11 "                   # frame += 4
             "02 00 00 10 00 90 03 "             # memory budget 1048576
             "00 01 90 01 00 01 90 08 "          # scheduler/display on
             "01 e8 03 90 07 "                   # sync hold 1000ms
-            "00 01 05 38 00 05 40 00 90 10 "    # slot/archive/resource load
+            "00 01 05 3b 00 05 43 00 90 10 "    # slot/archive/resource load
             "90 50 04 04 00 0a 02 "             # create -> save returned handle
             "04 04 00 08 02 "                   # reload handle
             "01 00 02 01 e8 00 00 01 00 01 00 00 01 80 08 90 56 "
             "04 04 00 08 02 00 01 90 54 "       # reload handle, show
             "00 01 90 00 "                      # full redraw
-            "10 00 04 21 11 17 "                # frame -= 4, ret
+            "80 5f 02 4d 00 00 00 14 17 "       # yield loop; unreachable ret
             "73 79 73 74 65 6d 2e 61 72 63 00 "
             "63 68 65 63 6b 65 72 2e 70 6e 67 00"
         )
         bp = fixture.make_bp("render")
         self.assertEqual(bp, expected)
-        self.assertEqual(len(bp), 122)
-        self.assertEqual(fixture.parse_bp(bp)["module_size"], 106)
+        self.assertEqual(len(bp), 125)
+        self.assertEqual(fixture.parse_bp(bp)["module_size"], 109)
         code_end = bp.rindex(b"\x17") + 1
-        self.assertEqual(code_end, 99)
+        self.assertEqual(code_end, 102)
         self.assertEqual(bp[code_end:], b"system.arc\0checker.png\0")
 
     def test_render_native_argument_order_and_handle_dataflow(self):
@@ -277,11 +278,11 @@ class FixtureTests(unittest.TestCase):
         # stack effects/relative strings. It is NOT the Rust VM or a GPU test.
         bp = fixture.make_bp("render")
         code_end = bp.rindex(b"\x17") + 1
-        cursor, base, stack, locals_, calls = 16, 0, [], {}, []
+        cursor, base, stack, locals_, calls, yields = 16, 0, [], {}, [], 0
         returned_handle = object()  # deliberately not a guessed native handle
         argc = {0x03: 1, 0x01: 1, 0x08: 1, 0x07: 1, 0x10: 3,
                 0x50: 0, 0x56: 7, 0x54: 2, 0x00: 1}
-        while cursor < code_end:
+        while cursor < code_end and yields < 2:
             offset = cursor
             op = bp[cursor]
             cursor += 1
@@ -322,12 +323,23 @@ class FixtureTests(unittest.TestCase):
                 calls.append((selector, args))
                 if selector == 0x50:
                     stack.append(returned_handle)
-            elif op == 0x17:
-                self.assertEqual(cursor, code_end)
-                self.assertEqual(base, 0)
+            elif op == 0x80:
+                self.assertEqual(bp[cursor], 0x5f)
+                cursor += 1
                 self.assertEqual(stack, [])
+                yields += 1
+            elif op == 0x14:
+                target = stack.pop()
+                self.assertEqual(target, 0x4d)
+                cursor = 16 + target
+                self.assertEqual(bp[cursor:cursor + 2], b"\x80\x5f")
+            elif op == 0x17:
+                self.fail("live render path reached top-level ret")
             else:
                 self.fail(f"unexpected fixture opcode {op:#x} at {offset:#x}")
+        self.assertEqual(yields, 2)
+        self.assertEqual(base, 4)
+        self.assertEqual(stack, [])
         self.assertEqual(calls, [
             (0x03, [1048576]), (0x01, [1]), (0x08, [1]), (0x07, [1000]),
             (0x10, [1, "system.arc", "checker.png"]), (0x50, []),

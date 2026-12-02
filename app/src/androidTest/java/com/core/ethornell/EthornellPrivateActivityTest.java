@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.core.engine.EngineSessionRegistry;
 import com.core.engine.LaunchContract;
+import com.core.nativeplugin.NativeRuntimePack;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -75,7 +76,7 @@ public final class EthornellPrivateActivityTest {
         String encoding = arguments.getString("encoding", "sjis");
         assertTrue("encoding must be sjis or gbk", encoding.equals("sjis") || encoding.equals("gbk"));
         int seconds = Integer.parseInt(arguments.getString("observe_seconds", "8"));
-        assertTrue("observe_seconds must be 3..45", seconds >= 3 && seconds <= 45);
+        assertTrue("observe_seconds must be 3..120", seconds >= 3 && seconds <= 120);
         String keepArgument = arguments.getString("keep_host_for_manual", "false");
         assertTrue("keep_host_for_manual must be true or false", keepArgument.equals("true") || keepArgument.equals("false"));
         boolean keepForManual = keepArgument.equals("true");
@@ -89,6 +90,9 @@ public final class EthornellPrivateActivityTest {
         assertNull("Refuse to disturb an existing engine session",
                 EngineSessionRegistry.currentLiveGame(app, EngineSessionRegistry.HOST_ETHORNELL));
         assertEquals("Instrumentation must execute with app UID", app.getApplicationInfo().uid, Process.myUid());
+        assertTrue("Ethornell runtime pack not ready: NativeRuntimePack.ensure(PACK_ETHORNELL) failed "
+                        + "to extract assets/engine-runtime/ethornell.zip.xz",
+                NativeRuntimePack.ensure(app, NativeRuntimePack.PACK_ETHORNELL));
 
         File game = new File(path).getCanonicalFile();
         assertTrue("game_path not readable (check appops/scoped storage)", game.isAbsolute() && game.isDirectory() && game.canRead());
@@ -105,7 +109,7 @@ public final class EthornellPrivateActivityTest {
         ScheduledExecutorService supervisor = Executors.newSingleThreadScheduledExecutor();
         ScheduledFuture<?> hardDeadline = supervisor.schedule(() -> {
             abortHungHarness("Activity harness hard timeout");
-        }, 90, TimeUnit.SECONDS); // Includes bounded failure evidence collection before teardown.
+        }, seconds + 45L, TimeUnit.SECONDS); // Includes bounded failure evidence collection before teardown.
         int hostPid = 0;
         Throwable primaryFailure = null;
         boolean evidenceAttempted = false;
@@ -251,6 +255,9 @@ public final class EthornellPrivateActivityTest {
         assertFalse(info.exported);
         assertEquals(app.getPackageName() + ":ethornell", info.processName);
         assertEquals(app.getApplicationInfo().uid, Process.myUid());
+        assertTrue("Ethornell runtime pack not ready: NativeRuntimePack.ensure(PACK_ETHORNELL) failed "
+                        + "to extract assets/engine-runtime/ethornell.zip.xz",
+                NativeRuntimePack.ensure(app, NativeRuntimePack.PACK_ETHORNELL));
         ScheduledExecutorService supervisor = Executors.newSingleThreadScheduledExecutor();
         ScheduledFuture<?> timeout = supervisor.schedule(() -> {
             abortHungHarness("normal-close/reentry exceeded 65s");

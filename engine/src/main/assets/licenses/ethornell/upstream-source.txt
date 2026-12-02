@@ -1,10 +1,10 @@
 Ethornell / BGI runtime (libethornell.so)
 Project: https://github.com/xmoezzz/ethornell-rs
-Source baseline: https://github.com/Weiss-UltimateSavior/ethornell-rs/tree/2ccc6c7df11d80fd7343c99a3c4a86be6e7425f3
+Source baseline: https://github.com/Weiss-UltimateSavior/ethornell-rs/tree/d9a742f4d0ef83f5c4d3e65cbde0663154ac2750
 The ethornell-rs source and the local modifications are available under the
 Mozilla Public License, v. 2.0. A copy is provided in MPL-2.0.txt.
 
-Apply patches 0001, 0002, 0003 and 0006 in order to the source baseline.
+Apply patches 0001, 0002, 0003, 0006, 0007 and 0008 in order to the source baseline.
 Patch sources and build instructions:
 https://github.com/Weiss-UltimateSavior/Tyranor-Next/tree/main/tools/ethornell/patches
 

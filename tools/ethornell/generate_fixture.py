@@ -29,6 +29,9 @@ def _make_render_module(host_close_mode=False):
       a fresh sprite's draw gate is FALSE; blend=1, transparency=0 is opaque.
     - app/src/lib.rs::{graph_sync_load_active,call_graph}: 90:07 hold=1000
       makes the first slash-free 90:10 synchronous in this scheduler pass.
+    - vm/src/lib.rs: Sys80:5F cooperatively yields; 02+i32/14 jumps to a
+      code-region offset. The live render loop never reaches the final 17/ret,
+      which remains only as the parser's code/data boundary.
     """
     code, fixups = bytearray(), []
 
@@ -70,10 +73,18 @@ def _make_render_module(host_close_mode=False):
     graph(0x54, 1)          # show through the real sprite draw gate
     graph(0x00, 1)          # coalesced full redraw request
     if host_close_mode:
-        # Reuse the original close fixture's native close-mode setup, but do
-        # not issue SYS_REQUEST_WINDOW_CLOSE until the host UI asks to exit.
+        # Keep the independent normal-exit fixture unchanged: enable the native
+        # close mode, but do not issue SYS_REQUEST_WINDOW_CLOSE ourselves.
         code.extend(bytes.fromhex("00 01 80 68"))  # push_byte(1); Sys80:68 SetNativeCloseMode
-    code.extend(bytes.fromhex("10 00 04 21 11 17"))  # base -= 4; top-level ret
+        code.extend(bytes.fromhex("10 00 04 21 11 17"))  # base -= 4; top-level ret
+    else:
+        # HostRuntime checks normal root completion before renderer.render.
+        # Keep the root VM alive so the requested redraw reaches a real GPU frame.
+        yield_loop = len(code)
+        code.extend(b"\x80\x5f")  # cooperative yield, one scheduler pass
+        code.extend(b"\x02" + struct.pack("<i", yield_loop))
+        code.append(0x14)         # jump to the code-region offset above
+        code.append(0x17)         # unreachable; parser code/data boundary
     for name in ("system.arc", "checker.png"):
         target = len(code)
         code.extend(name.encode("ascii") + b"\0")
@@ -354,7 +365,7 @@ def render_expectation():
             {"opcode": "90:54", "args": ["H", 1]},
             {"opcode": "90:00", "args": [1]},
         ],
-        "expected_vm": "Top-level ret: VmStopReason::Completed with halted=true, empty operand stack, frame base restored; no close request",
+        "expected_vm": "Root VM stays alive after drawing: Sys80:5F cooperatively yields and an explicit jump repeats that yield; the final ret is an unreachable parser boundary, not normal completion; no close request; production destroy ends the test",
         "step_protocol": [
             "Create with resource_root=this fixture and a separate writable user_root; provide a valid font even though no text is drawn",
             "Attach a real Surface, clear pause reasons; explicit silent mode is appropriate for this audio-free fixture",
@@ -522,8 +533,11 @@ def generate(output, profile="ret"):
         manifest["expected"] = (
             "Load checker.png through Graph90:10; create/configure/show a real native Sprite; "
             "request redraw and ret; expect four colored quadrants on black after an active host tick"
-            + ("; SetNativeCloseMode allows a later standard host requestClose to produce Closed"
-               if profile == "render-close" else ""))
+            "; SetNativeCloseMode allows a later standard host requestClose to produce Closed"
+            if profile == "render-close" else
+            "Load checker.png through Graph90:10; create/configure/show a real native Sprite; request redraw; "
+            "expect four colored quadrants on black after an active host tick; keep the root VM alive in "
+            "a Sys80:5F cooperative-yield loop until production destroy")
         manifest["limitations"] = [
             "Not a real game or compatibility evidence", "No text/audio/save coverage",
             "PNG is a portable ethornell-rs input, not a claim that original BGI supports PNG",

@@ -466,7 +466,7 @@ public final class EthornellPauseDeviceTest {
             for (byte value : MessageDigest.getInstance("SHA-256").digest(asset))
                 hash.append(Character.forDigit((value >>> 4) & 15, 16)).append(Character.forDigit(value & 15, 16));
             assertEquals("Only reuse the pinned ORIGINAL synthetic render asset",
-                    "f0d1d96ef30135c95bc722414a9d9572ec3f34952fb57ad9a1bfcf6adb8c06d8", hash.toString());
+                    "310ea2d2ddac02953354c36ea0be9fd129a2dc3839fb0d764c16bdfbf43c5d93", hash.toString());
             ByteBuffer pack = ByteBuffer.wrap(asset).order(ByteOrder.LITTLE_ENDIAN);
             assertEquals(2, pack.getInt(12));
             int start = 16 + 32; // deterministic generator's second entry is checker.png
