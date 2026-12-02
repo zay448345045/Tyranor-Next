@@ -2823,19 +2823,12 @@ object EngineLauncher {
             // CatSystem2 / 手动添加的 PC 用 Windows exe 候选（过滤干扰项并按可信度排序）；
             // CatSystem2 额外接受 .bin（Runtime 可能被改名/改扩展名）并优先 cs2.exe。
             // YU-RIS 不在其列：外置宿主直接吃游戏目录，操作面板已不为它显示「启动文件」。
-            EngineType.CATSYSTEM2, EngineType.PC -> {
-                val allowBin = game.engine == EngineType.CATSYSTEM2
-                val candidates = YurisLaunchFiles.candidatesOf(
-                    entries.map { YurisLaunchFiles.ExeCandidate(it.name, it.size) },
-                    launchFileDirName(path, game.title),
-                    allowBin = allowBin,
-                    preferCs2Runtime = game.engine == EngineType.CATSYSTEM2,
-                )
-                LaunchFileOptions(
-                    names = candidates.map { it.name },
-                    current = LaunchFileCandidates.windowsCurrentName(candidates, game.launchFile, allowBin),
-                )
-            }
+            EngineType.CATSYSTEM2, EngineType.PC -> LaunchFileCandidates.windowsOptions(
+                entries,
+                launchFileDirName(path, game.title),
+                game.engine,
+                game.launchFile,
+            )
             else -> LaunchFileOptions(
                 names = LaunchFileCandidates.krkrNames(entries),
                 current = LaunchFileCandidates.krkrCurrentName(entries, game),
@@ -2848,18 +2841,18 @@ object EngineLauncher {
         context: Context,
         game: ScanGame,
         path: String?,
-    ): List<LaunchFileCandidates.Entry> {
+    ): List<LaunchFileEntry> {
         if (path != null) {
             val files = runCatching { File(path).listFiles() }.getOrNull()
             if (!files.isNullOrEmpty()) {
-                return files.filter { it.isFile }.map { LaunchFileCandidates.Entry(it.name, it.length()) }
+                return files.filter { it.isFile }.map { LaunchFileEntry(it.name, it.length()) }
             }
         }
         return readSafLaunchFileEntries(context, game.uri)
     }
 
     /** 经 SAF 查询游戏目录子项；查询失败返回空列表（弹窗按空态提示，不阻断其它功能）。 */
-    private fun readSafLaunchFileEntries(context: Context, uriText: String): List<LaunchFileCandidates.Entry> {
+    private fun readSafLaunchFileEntries(context: Context, uriText: String): List<LaunchFileEntry> {
         val uri = runCatching { Uri.parse(uriText) }.getOrNull() ?: return emptyList()
         if (!uri.scheme.equals("content", ignoreCase = true)) return emptyList()
         return runCatching {
@@ -2881,7 +2874,7 @@ object EngineLauncher {
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(0) ?: continue
                         if (cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                        add(LaunchFileCandidates.Entry(name, if (cursor.isNull(2)) 0L else cursor.getLong(2)))
+                        add(LaunchFileEntry(name, if (cursor.isNull(2)) 0L else cursor.getLong(2)))
                     }
                 }
             }

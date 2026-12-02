@@ -21,9 +21,10 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.R
-import com.tyranor.next.core.game.launch.YurisLaunchFiles.ExeCandidate
+import com.tyranor.next.core.game.launch.LaunchFileEntry
 import com.tyranor.next.core.game.manual.AndroidAppGames
 import com.tyranor.next.core.game.manual.AndroidAppGames.InstalledApp
+import com.tyranor.next.core.game.manual.PcGames
 import com.tyranor.next.theme.TyranorNextTheme
 import com.tyranor.next.ui.common.MotionDeviceAcceptance
 import java.util.concurrent.atomic.AtomicInteger
@@ -88,8 +89,11 @@ class AddGameRestorationDeviceTest {
                 TyranorNextTheme {
                     PcGameAddDialog({}, { error("Must not write to the library") }, loadDirectory = { _, tree ->
                         assertEquals(uri, tree)
-                        "Fixture" to if (loads.incrementAndGet() < 3) listOf(ExeCandidate("A.exe", 1), ExeCandidate("B.exe", 2))
-                            else listOf(ExeCandidate("A.exe", 1))
+                        PcGames.Listing(
+                            "Fixture",
+                            if (loads.incrementAndGet() < 3) listOf(LaunchFileEntry("A.exe", 1), LaunchFileEntry("B.exe", 2))
+                            else listOf(LaunchFileEntry("A.exe", 1)),
+                        )
                     })
                 }
             }
