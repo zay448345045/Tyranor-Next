@@ -254,11 +254,39 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
                     ?: error("Expected one llvm-nm in the Android NDK at ${prebuilt.asFile}")
                 prebuilt.file(nm.relativeTo(prebuilt.asFile).invariantSeparatorsPath)
             })
-            // Core entry points required by siglus_bridge.cpp and games_bridge.cpp.
+            // All symbols resolved by siglus_bridge.cpp and games_bridge.cpp.
             requiredDynamicSymbols.set(listOf(
-                "siglus_android_create", "siglus_android_destroy", "siglus_android_init_context",
-                "siglus_android_resize", "siglus_android_set_surface", "siglus_android_step", "siglus_android_touch",
-                "game_fb_open", "game_fb_step", "game_fb_frame", "game_fb_close",
+                "siglus_android_init_context",
+                "siglus_android_create",
+                "siglus_android_set_native_messagebox_callback",
+                "siglus_android_submit_messagebox_result",
+                "siglus_android_step",
+                "siglus_android_resize",
+                "siglus_android_set_surface",
+                "siglus_android_touch",
+                "siglus_android_key_event",
+                "siglus_android_key_up",
+                "siglus_android_ime_area",
+                "siglus_android_text_input",
+                "siglus_android_ime_preedit",
+                "siglus_android_destroy",
+                "siglus_string_free",
+                "siglus_game_name_from_dir",
+                "game_string_free",
+                "game_scan_json",
+                "game_probe_json",
+                "game_add_font_file",
+                "game_fb_open",
+                "game_fb_step",
+                "game_fb_frame",
+                "game_fb_pointer_move",
+                "game_fb_pointer_button",
+                "game_fb_wheel",
+                "game_fb_key",
+                "game_fb_text",
+                "game_fb_cursor_visible",
+                "game_fb_title",
+                "game_fb_close",
             ))
         }
     }

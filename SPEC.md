@@ -266,6 +266,8 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 
 具体范围与验证记录见 [共用画质滤镜链](docs/graphics-filters.md)；它不代表所有游戏与第三方插件都已认证。
 
+- Siglus 的实体键盘、IME 非文本按键和 Android 返回键映射的 Escape 都向游戏发送按下和松开事件。失去窗口焦点、暂停或滤镜宿主的输入队列溢出时，宿主释放已转发的按键。Siglus 与 RealLive / AVG32 / UK2 宿主以标准 UTF-8 与共用运行库交换路径、文本和元数据。
+
 ### 隐私与安全
 
 入口为工具页的「隐私管理设置」（`core/privacy/`、`ui/settings/PrivacySettingsActivity.kt`）。三项能力默认全部关闭；应用锁内的「设备凭据快捷解锁」子开关默认开启，仅在应用锁启用后可见。

@@ -38,7 +38,7 @@
 
 ### Siglus
 
-保持上游 main `740d7c13` 打包的 `libsiglus.so` 原文件。启动时根据生效开关和解析后的有效
+使用 [运行库清单](../engine/patches/siglus-bundled.json) 固定的 `libsiglus.so`。启动时根据生效开关和解析后的有效
 滤镜链选定路径，同一游戏实例运行期间不迁移句柄或切换原生调用线程。
 
 - **关闭滤镜、空链或无效链**：恢复上游 SurfaceView 与主线程同步 JNI/Choreographer 逻辑。

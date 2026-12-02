@@ -17,6 +17,7 @@ final class SiglusDirectHost implements SiglusHost {
     private static final List<SiglusDirectHost> RETAINED_OWNERS = new ArrayList<>();
     private final Context context;
     private final SiglusEngineAdmission.Permit processOwner;
+    private final SiglusPressedKeys pressedKeys = new SiglusPressedKeys();
     private Listener listener;
     private long handle;
     private boolean closed;
@@ -83,7 +84,18 @@ final class SiglusDirectHost implements SiglusHost {
         runNative(() -> NativeSiglus.touch(handle, phase, x, y));
     }
     @Override public void keyEvent(int keyCode, String text, boolean repeat) {
-        runNative(() -> NativeSiglus.keyEvent(handle, keyCode, text, repeat));
+        runNative(() -> {
+            if (pressedKeys.shouldPress(keyCode, repeat)
+                    && NativeSiglus.keyEvent(handle, keyCode, text, repeat)) pressedKeys.pressed(keyCode);
+        });
+    }
+    @Override public void keyUp(int keyCode) {
+        runNative(() -> {
+            if (pressedKeys.release(keyCode)) NativeSiglus.keyUp(handle, keyCode);
+        });
+    }
+    @Override public void releaseKeys() {
+        runNative(() -> pressedKeys.releaseAll(keyCode -> NativeSiglus.keyUp(handle, keyCode)));
     }
     @Override public void textInput(String text) { runNative(() -> NativeSiglus.textInput(handle, text)); }
     @Override public void imePreedit(String text, int start, int end) {

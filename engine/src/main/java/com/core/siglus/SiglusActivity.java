@@ -317,6 +317,7 @@ public final class SiglusActivity extends AppCompatActivity implements
         if (startupProbe != null) startupProbe.stop();
         stopFrameLoop();
         cancelPointer();
+        if (engineReady) engine.releaseKeys();
         if (graphicsOverlay != null) graphicsOverlay.hide();
         if (graphicsProxy != null) graphicsProxy.detachOutput();
         super.onPause();
@@ -357,6 +358,8 @@ public final class SiglusActivity extends AppCompatActivity implements
         startDirectStartupProbe();
         if (hasFocus) {
             applyImmersive();
+        } else if (engineReady) {
+            engine.releaseKeys();
         }
     }
 
@@ -383,6 +386,7 @@ public final class SiglusActivity extends AppCompatActivity implements
                 lastBackMs = now;
                 if (engineReady) {
                     forwardKey(VK_ESCAPE, null, false);
+                    engine.keyUp(VK_ESCAPE);
                 }
                 Toast.makeText(SiglusActivity.this,
                         uiString(R.string.engine_siglus_back_again_to_exit),
@@ -817,21 +821,23 @@ public final class SiglusActivity extends AppCompatActivity implements
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (engineReady && event != null) {
             int action = event.getAction();
-            if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_MULTIPLE) {
-                int keyCode = event.getKeyCode();
-                int vk = vkCodeFor(keyCode);
+            if (action == KeyEvent.ACTION_DOWN) {
+                int vk = vkCodeFor(event.getKeyCode());
                 boolean repeat = event.getRepeatCount() > 0;
-                if (vk != 0) {
-                    forwardKey(vk, null, repeat);
+                String text = SiglusTextInputView.printingText(event);
+                if (vk != 0 || text != null) {
+                    forwardKey(vk, text, repeat);
                     return true;
                 }
-                int unicode = event.getUnicodeChar();
-                if (unicode != 0) {
-                    forwardKey(0, String.valueOf((char) unicode), repeat);
-                    return true;
-                }
-            } else if (action == KeyEvent.ACTION_UP && vkCodeFor(event.getKeyCode()) != 0) {
+            } else if (action == KeyEvent.ACTION_MULTIPLE && event.getCharacters() != null) {
+                forwardKey(0, event.getCharacters(), false);
                 return true;
+            } else if (action == KeyEvent.ACTION_UP) {
+                int vk = vkCodeFor(event.getKeyCode());
+                if (vk != 0) {
+                    engine.keyUp(vk);
+                    return true;
+                }
             }
         }
         return super.dispatchKeyEvent(event);
@@ -964,12 +970,13 @@ public final class SiglusActivity extends AppCompatActivity implements
 
     @Override
     public void onImeKeyEvent(int keyCode, boolean down) {
-        if (!engineReady || !down) {
+        if (!engineReady) {
             return;
         }
         int vk = vkCodeFor(keyCode);
         if (vk != 0) {
-            forwardKey(vk, null, false);
+            if (down) forwardKey(vk, null, false);
+            else engine.keyUp(vk);
         }
     }
 
