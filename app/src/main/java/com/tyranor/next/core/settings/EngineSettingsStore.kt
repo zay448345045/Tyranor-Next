@@ -3,6 +3,7 @@ package com.tyranor.next.core.settings
 import android.content.Context
 import com.core.engine.EnginePrefs
 import com.core.engine.LaunchContract
+import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.external.WinlatorContract
 import com.tyranor.runtime.systemnnn.SystemNnnHost
 import org.json.JSONObject
@@ -1541,6 +1542,20 @@ object EngineSettingsStore {
 
     private fun normalizeRuffleAllowed(v: String?, allowed: Set<String>, fallback: String): String =
         v?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it in allowed } ?: fallback
+
+    private fun godotSettingsKey(engine: EngineType): String = when (engine) {
+        EngineType.GODOT3 -> "godot3_settings"
+        EngineType.GODOT4 -> "godot4_settings"
+        else -> error("Unsupported Godot engine: $engine")
+    }
+
+    fun loadGodot(context: Context, engine: EngineType): GodotSettings =
+        GodotSettings.fromStoredJson(prefs(context).getString(godotSettingsKey(engine), null))
+            .withFallback(GodotSettings.Defaults)
+
+    fun saveGodot(context: Context, engine: EngineType, settings: GodotSettings) {
+        prefs(context).edit().putString(godotSettingsKey(engine), settings.toJson().toString()).apply()
+    }
 
     private const val KEY_SHIINARIO_SETTINGS = "shiinario_settings"
 

@@ -100,7 +100,7 @@ CMVS 运行库通过 JNI 请求 `CmvsActivity` 打开、读取或关闭存档备
 
 - SystemNNN 在读取游戏文件前解析真实路径并完成共享存储授权。支持绝对路径、文件 URI 及系统外部存储文档 URI。私有 `:systemnnn` 宿主通过显式 Intent 启动，原 Emberfall 独立 APK 的绑定迁为内置类型。游戏资源和存档从生效目录原地读取，存档写回生效目录。原目录不可访问时返回类型化启动错误。App 的 `SystemNnnCopyStore` 负责识别与回收旧副本；宿主接收绝对路径及任务身份，运行中的任务记录随会话退出清理。应用持有副本状态和回收队列。
 
-[GodotPack](app/src/main/java/com/tyranor/next/core/game/scan/GodotPack.kt) 供扫描和启动前复核共用。识别依赖目录根部唯一的小写 `.pck` 条目和包头大版本，`ScanGame` 按目录 URI 入库，`launchTarget` 保存文件名。[GodotExternalEngineModule](app/src/main/java/com/tyranor/next/core/engine/external/GodotExternalEngineModule.kt) 将绝对目录和 JoiPlay JSON 发给固定包名的权限入口，宿主自行枚举游戏包并管理运行窗口、输入和存档。
+[GodotPack](app/src/main/java/com/tyranor/next/core/game/scan/GodotPack.kt) 供扫描和启动前复核共用。识别依赖目录根部唯一的小写 `.pck` 条目和包头大版本，`ScanGame` 按目录 URI 入库，`launchTarget` 保存文件名。[GodotExternalEngineModule](app/src/main/java/com/tyranor/next/core/engine/external/GodotExternalEngineModule.kt) 将绝对目录和 JoiPlay JSON 发给固定包名的权限入口。`EngineSettingsResolver` 合并该版本的全局设置与单游戏覆盖，模块把生效的虚拟手柄设置编码到 `settings.others`。宿主自行枚举游戏包并管理运行窗口、输入和存档。
 
 ### 第三方 APK 运行时模块
 

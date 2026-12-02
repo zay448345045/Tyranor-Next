@@ -3,6 +3,7 @@ package com.tyranor.next.core.engine.external
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.scan.godotPackHeader
+import com.tyranor.next.core.settings.GodotSettings
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -63,6 +64,25 @@ class GodotExternalEngineModuleTest {
         pack.writeBytes(godotPackHeader(4))
         check(root.resolve("second.pck").mkdir())
         assertRejected(request)
+    }
+
+    @Test
+    fun sendsTheThreeJoiPlaySettingsAsWrappedBooleans() {
+        val settings = GodotSettings(diagonalMovement = true, hideGamepad = false, hapticFeedback = true)
+        for (module in listOf(Godot3ExternalEngineModule, Godot4ExternalEngineModule)) {
+            val payload = JSONObject(module.buildSettingsJson(settings))
+            val others = payload.getJSONObject("others")
+            assertEquals(1, payload.length())
+            assertEquals(3, others.length())
+            assertEquals(true, others.getJSONObject("diagonalMovement").get("boolean"))
+            assertEquals(false, others.getJSONObject("hideGamepad").get("boolean"))
+            assertEquals(true, others.getJSONObject("hapticFeedback").get("boolean"))
+
+            val defaults = JSONObject(module.buildSettingsJson()).getJSONObject("others")
+            for (key in listOf("diagonalMovement", "hideGamepad", "hapticFeedback")) {
+                assertEquals(false, defaults.getJSONObject(key).get("boolean"))
+            }
+        }
     }
 
     private fun verifyModule(module: GodotExternalEngineModule, id: String, minimum: Long) {

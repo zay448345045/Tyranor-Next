@@ -831,6 +831,12 @@
     <string name="external_easyrpg_module_name">EasyRPG</string>
     <string name="external_shiinario_module_name">ShiinaRio</string>
     <string name="engine_settings_shiinario_title">ShiinaRio エンジン設定</string>
+    <string name="engine_settings_godot3_title">Godot 3 エンジン設定</string>
+    <string name="engine_settings_godot4_title">Godot 4 エンジン設定</string>
+    <string name="engine_settings_godot_gamepad">仮想ゲームパッド</string>
+    <string name="engine_settings_godot_diagonal_movement">仮想スティックの斜め入力</string>
+    <string name="engine_settings_godot_hide_gamepad">画面上のゲームパッドを非表示</string>
+    <string name="engine_settings_godot_haptic_feedback">タッチ操作時の振動</string>
     <string name="engine_settings_shiinario_player">プレーヤー設定</string>
     <string name="engine_settings_shiinario_scaling">拡大フィルター</string>
     <string name="engine_settings_shiinario_scaling_sharp">シャープ</string>

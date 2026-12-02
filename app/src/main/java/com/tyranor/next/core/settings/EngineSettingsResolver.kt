@@ -357,6 +357,11 @@ object EngineSettingsResolver {
                 EngineSettingsStore.loadImpacto(app),
                 PerGameSettingsStore.toImpactoOverride(override),
             ),
+            godot = when (game.engine) {
+                EngineType.GODOT3, EngineType.GODOT4 -> PerGameSettingsStore.toGodotOverride(override)
+                    .withFallback(EngineSettingsStore.loadGodot(app, game.engine))
+                else -> GodotSettings.Defaults
+            },
             shiinaRio = if (game.engine == EngineType.SHIINARIO) {
                 PerGameSettingsStore.toShiinaRioOverride(override).withFallback(EngineSettingsStore.loadShiinaRio(app))
             } else {
@@ -504,6 +509,7 @@ data class ResolvedEngineSettings(
     val systemNnnExeAnalysis: Boolean = SystemNnnHost.DEFAULT_EXE_ANALYSIS,
     val systemNnnDebugMode: Boolean = SystemNnnHost.DEFAULT_DEBUG_MODE,
     val shiinaRio: ShiinaRioSettings = ShiinaRioSettings.Defaults,
+    val godot: GodotSettings = GodotSettings.Defaults,
 )
 
 /**
