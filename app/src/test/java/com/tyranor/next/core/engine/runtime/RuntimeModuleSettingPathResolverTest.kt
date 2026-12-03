@@ -19,6 +19,23 @@ class RuntimeModuleSettingPathResolverTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
+    fun mapsHomeDocumentsOnlyWithinTheCurrentPrimaryStorageRoot() {
+        val primaryRoot = "/storage/emulated/150"
+        assertEquals(
+            "$primaryRoot/Documents",
+            RuntimeModuleSettingPathResolver.homeDocumentIdToPath("home:", primaryRoot),
+        )
+        assertEquals(
+            "$primaryRoot/Documents/Save Data/game",
+            RuntimeModuleSettingPathResolver.homeDocumentIdToPath("HOME:Save Data/game", primaryRoot),
+        )
+        assertNull(RuntimeModuleSettingPathResolver.homeDocumentIdToPath("primary:Documents", primaryRoot))
+        assertNull(RuntimeModuleSettingPathResolver.homeDocumentIdToPath("home:../outside", primaryRoot))
+        assertNull(RuntimeModuleSettingPathResolver.homeDocumentIdToPath("home:Save/../../outside", primaryRoot))
+        assertNull(RuntimeModuleSettingPathResolver.homeDocumentIdToPath("home:Save\\outside", primaryRoot))
+    }
+
+    @Test
     fun limitsPickerTargetsToSharedVolumeBoundariesAndExcludesPrivateAreas() {
         val primary = temporary.newFolder("primary")
         val removable = temporary.newFolder("removable")

@@ -16,7 +16,6 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.os.Environment
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.DocumentsProvider
 import android.provider.MediaStore
@@ -42,8 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -86,7 +85,6 @@ import com.tyranor.next.ui.game.ShelfBookStage
 import com.tyranor.next.ui.game.ShelfOpenBook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -289,9 +287,8 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             val saveDescription = localized.getString(R.string.runtime_settings_save)
             val settingsList = compose.onNode(hasScrollToIndexAction())
             val group = spec.entries.filterIsInstance<RuntimeModuleSettingsEntry.Card>().single().spec
-            settingsList.performScrollToNode(hasText(group.title))
-            compose.onNodeWithText(group.title).assertIsDisplayed()
-            settingsList.performScrollToNode(hasText(fileItem.title))
+            scrollToNode(settingsList, hasText(group.title))
+            scrollToNode(settingsList, hasText(fileItem.title))
             compose.onNodeWithText(fileItem.title).performClick()
             compose.waitUntil(5_000) { picker.requests.size == 1 }
             val fileRequest = picker.requests.single()
@@ -304,15 +301,14 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                 compose.mainClock.advanceTimeBy(100)
                 compose.onNodeWithContentDescription(saveDescription).isDisplayed()
             }
-            settingsList.performScrollToNode(hasText(filePath))
-            compose.onNodeWithText(filePath).assertIsDisplayed()
+            scrollToNode(settingsList, hasText(filePath))
             assertEquals(0, PerGameSettingsStore.getRuntimeModuleSettings(context, game.uri, MODULE_PACKAGE).length())
 
             // The picker has finished. The next resume must compare the current draft with disk.
             moveEditor(Lifecycle.State.STARTED)
             declarationChanged.set(true)
             moveEditor(Lifecycle.State.RESUMED)
-            settingsList.performScrollToIndex(0)
+            scrollToIndex(settingsList, 0)
             val conflict = localized.getString(R.string.runtime_settings_description_changed)
             compose.waitUntil(10_000) {
                 compose.mainClock.advanceTimeBy(100)
@@ -325,7 +321,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                 compose.mainClock.advanceTimeBy(100)
                 compose.onNodeWithContentDescription(saveDescription).isDisplayed()
             }
-            settingsList.performScrollToNode(hasText(folderItem.title))
+            scrollToNode(settingsList, hasText(folderItem.title))
             compose.waitUntil(5_000) {
                 compose.mainClock.advanceTimeBy(100)
                 compose.onAllNodes(hasText(folderItem.title) and hasClickAction() and isEnabled())
@@ -351,8 +347,21 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             compose.runOnIdle { back.onBackPressed() }
             compose.mainClock.advanceTimeBy(1_200)
             compose.onNodeWithText(localized.getString(R.string.runtime_settings_unsaved_title)).assertDoesNotExist()
-            compose.onNodeWithText(resolving).assertIsDisplayed()
+            val chooseFolder = localized.getString(R.string.runtime_settings_choose_folder)
+            scrollToNode(settingsList, hasText(chooseFolder))
+            compose.onNodeWithText(chooseFolder).assertIsDisplayed()
+            assertEquals(0, PerGameSettingsStore.getRuntimeModuleSettings(context, game.uri, MODULE_PACKAGE).length())
             moveEditor(Lifecycle.State.RESUMED)
+            compose.waitUntil(10_000) {
+                compose.mainClock.advanceTimeBy(100)
+                compose.onNodeWithContentDescription(saveDescription).isDisplayed()
+            }
+            scrollToNode(settingsList, hasText(folderItem.title))
+            compose.onNode(hasText(folderItem.title) and hasClickAction() and isEnabled()).performClick()
+            compose.waitUntil(5_000) { picker.requests.size == 3 }
+            val retryFolderRequest = picker.requests.last()
+            assertTrue("Folder retry launched ${retryFolderRequest.contract}", retryFolderRequest.contract is ActivityResultContracts.OpenDocumentTree)
+            compose.runOnIdle { assertTrue(picker.deliver(retryFolderRequest.requestCode, folderUri)) }
             val folderPath = sharedFolder.canonicalPath
             compose.waitUntil(10_000) {
                 compose.mainClock.advanceTimeBy(100)
@@ -424,8 +433,8 @@ class RuntimeModuleSettingPathPickerDeviceTest {
     private enum class Action { SAVE, BACK, BOOK_CLOSE }
 
     @Test fun saveIsBlockedUntilPathResolutionCompletes() = probe(Action.SAVE)
-    @Test fun backKeepsSettingsOpenDuringPathResolution() = probe(Action.BACK)
-    @Test fun closeKeepsBookSettingsOpenDuringPathResolution() = probe(Action.BOOK_CLOSE)
+    @Test fun backCancelsPendingPathSelectionWithoutApplyingIt() = probe(Action.BACK)
+    @Test fun closeCancelsPendingPathSelectionWithoutApplyingIt() = probe(Action.BOOK_CLOSE)
 
     private fun probe(action: Action) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -438,14 +447,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             "game.tyranor-example", runtimeModulePackage = module)
         val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val picked = File.createTempFile("busy-probe-", ".ini", downloads)
-        val bookDocument = if (action != Action.BOOK_CLOSE) null else {
-            requireNotNull(context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "busy-book-${UUID.randomUUID()}.txt")
-                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-            })).also { uri -> context.contentResolver.openOutputStream(uri)!!.use { it.write(1) } }
-        }
-        val providerAuthority = bookDocument?.authority ?: "com.tyranor.probe.delayeddocuments"
+        val providerAuthority = "com.tyranor.probe.delayeddocuments"
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val provider = object : DocumentsProvider() {
@@ -533,23 +535,26 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             openRow(fileTitle)
             compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(100); picker.request != null }
             val delayedUri = DocumentsContract.buildDocumentUri(providerAuthority, "config")
-            val start = SystemClock.elapsedRealtime()
-            if (action == Action.BOOK_CLOSE) {
-                async(Dispatchers.IO) {
-                    com.tyranor.next.core.engine.runtime.RuntimeModuleSettingPathResolver.resolveLocalPath(delayedApp, delayedUri.toString())
+            fun dispatchPickerResult(uri: Uri) {
+                compose.runOnIdle {
+                    val requestCode = requireNotNull(picker.request)
+                    assertTrue(picker.activityResultRegistry.dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri)))
+                    picker.request = null
                 }
-                assertTrue("First document query must hold the provider", entered.await(3, TimeUnit.SECONDS))
             }
-            val uri = bookDocument ?: delayedUri
-            compose.runOnIdle {
-                assertTrue(picker.activityResultRegistry.dispatchResult(requireNotNull(picker.request), Activity.RESULT_OK, Intent().setData(uri)))
-            }
-            compose.waitUntil(8_000) {
-                compose.mainClock.advanceTimeBy(100)
-                entered.count == 0L
+
+            fun assertSelectionNotApplied() {
+                compose.onNode(hasText(picked.absolutePath)).assertDoesNotExist()
+                compose.onNode(saveMatcher).assertDoesNotExist()
+                assertEquals(0, PerGameSettingsStore.getRuntimeModuleSettings(context, game.uri, module).length())
             }
             when (action) {
                 Action.SAVE -> {
+                    dispatchPickerResult(delayedUri)
+                    compose.waitUntil(5_000) {
+                        compose.mainClock.advanceTimeBy(100)
+                        entered.count == 0L
+                    }
                     compose.onNode(saveMatcher).assertDoesNotExist()
                     assertEquals(0, PerGameSettingsStore.getRuntimeModuleSettings(context, game.uri, module).length())
                     release.countDown()
@@ -567,24 +572,23 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                 Action.BACK -> {
                     compose.runOnIdle { back.onBackPressed() }
                     compose.mainClock.advanceTimeBy(150)
-                    assertFalse("Back exited during resolution", exited.get())
-                    release.countDown()
-                    waitFor(hasText(picked.absolutePath))
-                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: back kept the editor open while resolving")
+                    assertFalse("Back exited while cancelling the selection", exited.get())
+                    dispatchPickerResult(Uri.fromFile(picked))
+                    compose.mainClock.advanceTimeBy(300)
+                    assertSelectionNotApplied()
+                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: back cancelled the pending request and ignored its late result")
                 }
                 Action.BOOK_CLOSE -> {
-                    compose.onNode(closeMatcher).assertIsNotEnabled()
-                    androidx.test.espresso.Espresso.pressBack()
+                    compose.onNode(closeMatcher).performClick()
                     compose.mainClock.advanceTimeBy(150)
-                    compose.onNode(closeMatcher).assertIsNotEnabled()
-                    release.countDown()
-                    waitFor(closeMatcher and isEnabled())
-                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: book stayed open while resolving, then enabled close")
+                    dispatchPickerResult(Uri.fromFile(picked))
+                    compose.mainClock.advanceTimeBy(300)
+                    assertSelectionNotApplied()
+                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: close cancelled the pending request and ignored its late result")
                 }
             }
         } finally {
             release.countDown()
-            if (bookDocument != null) context.contentResolver.delete(bookDocument, null, null)
             compose.runOnUiThread { visible = false }
             PerGameSettingsStore.clear(context, game.uri)
             GameLibraryFacade.updateGames(context) { games -> games.filterNot { it.uri == game.uri } }
@@ -606,11 +610,36 @@ class RuntimeModuleSettingPathPickerDeviceTest {
     }
 
     private fun openRow(title: String) {
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(title))
-        compose.mainClock.advanceTimeBy(1_200)
-        val row = hasText(title) and hasClickAction() and isEnabled()
-        waitFor(row)
-        compose.onNode(row).performSemanticsAction(SemanticsActions.OnClick)
+        withAutoAdvance {
+            val settingsList = compose.onNode(hasScrollToIndexAction())
+            scrollToNode(settingsList, hasText(title))
+            compose.mainClock.advanceTimeBy(1_200)
+            val row = hasText(title) and hasClickAction() and isEnabled()
+            waitFor(row)
+            compose.onNode(row).performScrollTo().assertIsDisplayed()
+            compose.onNode(row).performSemanticsAction(SemanticsActions.OnClick)
+        }
+    }
+
+    private fun scrollToNode(scrollable: SemanticsNodeInteraction, target: SemanticsMatcher) {
+        withAutoAdvance {
+            scrollable.performScrollToNode(target)
+            compose.onNode(target).performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    private fun scrollToIndex(scrollable: SemanticsNodeInteraction, index: Int) {
+        withAutoAdvance { scrollable.performScrollToIndex(index) }
+    }
+
+    private inline fun <T> withAutoAdvance(block: () -> T): T {
+        val autoAdvanceBefore = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = true
+        return try {
+            block()
+        } finally {
+            compose.mainClock.autoAdvance = autoAdvanceBefore
+        }
     }
 
 

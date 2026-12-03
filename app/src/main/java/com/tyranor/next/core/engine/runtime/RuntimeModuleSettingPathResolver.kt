@@ -7,6 +7,8 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
+import bridge.PrimaryStorageRoot
 import com.tyranor.next.core.game.model.GamePathUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +53,11 @@ object RuntimeModuleSettingPathResolver {
     suspend fun resolveLocalPath(context: Context, uriText: String): String? = try {
         val uri = Uri.parse(uriText)
         val app = context.applicationContext
-        val path = GamePathUtils.safUriToPath(uriText)?.takeIf { it.startsWith('/') } ?: run {
+        val homePath = if (uri.scheme == "content" && uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
+            externalStorageHomePath(uri)
+        } else null
+        val path = homePath?.takeIf { it.startsWith('/') }
+            ?: GamePathUtils.safUriToPath(uriText)?.takeIf { it.startsWith('/') } ?: run {
             val authority = uri.authority?.takeIf { it.isNotEmpty() && uri.scheme == "content" } ?: return null
             val documentUri = if (DocumentsContract.isTreeUri(uri) && uri.pathSegments.size == 2) {
                 DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
@@ -75,6 +81,7 @@ object RuntimeModuleSettingPathResolver {
         null
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun resolveMediaUri(context: Context, documentUri: Uri): Uri? {
         val resolver = context.contentResolver
         val alreadyHasReadGrant = resolver.persistedUriPermissions.any {
@@ -157,6 +164,29 @@ object RuntimeModuleSettingPathResolver {
         }
     }
 
+    private fun externalStorageHomePath(uri: Uri): String? {
+        val documentId = try {
+            if (uri.pathSegments.size == 2 && uri.pathSegments.first() == "tree") {
+                DocumentsContract.getTreeDocumentId(uri)
+            } else {
+                DocumentsContract.getDocumentId(uri)
+            }
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return homeDocumentIdToPath(documentId, PrimaryStorageRoot.get())
+    }
+
+    internal fun homeDocumentIdToPath(documentId: String, primaryRoot: String): String? {
+        val separator = documentId.indexOf(':')
+        val volume = if (separator >= 0) documentId.substring(0, separator) else documentId
+        if (!volume.equals("home", ignoreCase = true)) return null
+        val relative = if (separator >= 0) documentId.substring(separator + 1) else ""
+        val primaryDocumentId = if (relative.isEmpty()) "primary:Documents" else "primary:Documents/$relative"
+        return GamePathUtils.documentIdToPath(primaryDocumentId, primaryRoot)
+    }
+
+    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private const val MEDIA_DOCUMENTS_AUTHORITY = "com.android.providers.media.documents"
     private const val PATH_TIMEOUT_MS = 5_000L
 }
