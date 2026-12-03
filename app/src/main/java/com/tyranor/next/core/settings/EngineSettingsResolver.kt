@@ -5,6 +5,7 @@ import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.external.EmulatorLaunchStyle
 import com.tyranor.next.core.engine.external.ExternalEmulatorRegistry
+import com.tyranor.next.core.engine.external.ExternalEngineModuleRegistry
 import com.tyranor.next.core.game.model.GamePathUtils
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.runtime.systemnnn.SystemNnnHost
@@ -377,7 +378,10 @@ object EngineSettingsResolver {
                 EngineSettingsStore.loadYuris(app),
                 PerGameSettingsStore.toYurisOverride(override),
             ),
-            winlator = if (ExternalEmulatorRegistry.forEngine(game.engine)?.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL) {
+            winlator = if (
+                !ExternalEngineModuleRegistry.isExternalEngine(game.engine) &&
+                ExternalEmulatorRegistry.forEngine(game.engine)?.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL
+            ) {
                 val global = EngineSettingsStore.loadWinlator(app)
                 // 模式推断复用本函数已加载的覆盖 JSON，避免 getWinlatorMode 再走一次阻塞读。
                 resolveWinlatorSettings(global, override)

@@ -130,8 +130,10 @@ class WinlatorSettingsMigrationTest {
         val before = prefs.values.toMap()
         // A blank URI selects the no-override path without opening the Room database.
         val psp = ScanGame(title = "PSP game", uri = "", engine = EngineType.PSP, launchTarget = "")
+        val yuris = psp.copy(title = "YU-RIS game", engine = EngineType.YURIS)
 
         assertEquals(Winlator(), EngineSettingsResolver.resolve(prefs.context, psp, gameDir = null).winlator)
+        assertEquals(Winlator(), EngineSettingsResolver.resolve(prefs.context, yuris, gameDir = null).winlator)
         assertEquals(before, prefs.values)
         assertEquals(0, prefs.appliedEdits)
 
