@@ -11,6 +11,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.Configuration
 import bridge.PrimaryStorageRoot
+import com.tyranor.next.core.engine.runtime.RuntimeModuleSettingPathResolver
 import com.tyranor.next.core.game.launch.LaunchOrientationMonitor
 import com.tyranor.next.core.game.save.GameSaveManager
 import com.tyranor.next.core.game.storage.GameLibraryRepository
@@ -28,6 +29,7 @@ import com.tyranor.next.core.settings.PrefsRenameMigration
 import com.tyranor.next.core.updater.BackgroundUpdateWorker
 import com.tyranor.next.core.updater.GitHubUpdateChecker
 import com.tyranor.next.core.updater.UpdateNotificationManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +84,15 @@ class TyranorNextApplication : Application(), DefaultLifecycleObserver, Configur
         val mainProcess = AppProcess.isMain(this, unknownIsMainProcess = true)
         mainOrUnknownProcess = mainProcess
         if (mainProcess) {
+            background.launch {
+                try {
+                    RuntimeModuleSettingPathResolver.cleanupOwnedPersistedGrants(this@TyranorNextApplication)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (exception: Exception) {
+                    Log.w("RuntimeModuleSettingPathResolver", "Could not recover persisted document grants", exception)
+                }
+            }
             // 与其余主进程能力同口径安装方向监听（引擎子进程 processName 已知会返回 false；
             // API 26/27 进程列表不可得时仍按主进程安装，避免反向横屏能力静默失效）。
             LaunchOrientationMonitor.install(this)
