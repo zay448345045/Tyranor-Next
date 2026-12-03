@@ -1769,6 +1769,7 @@
     <string name="runtime_settings_unsaved_message">返回后，尚未保存的设置修改将丢失。</string>
     <string name="runtime_settings_invalid_overrides">部分已保存的设置不再适用于当前模块，已按模块默认值显示。</string>
     <string name="runtime_settings_input_invalid">输入不符合该设置允许的类型或范围。</string>
+    <string name="runtime_settings_path_rejected">所选路径的类型、格式或长度不符合该设置要求。</string>
     <string name="runtime_settings_choose_file">选择文件</string>
     <string name="runtime_settings_choose_folder">选择文件夹</string>
     <string name="runtime_settings_resolving_path">正在解析路径…</string>

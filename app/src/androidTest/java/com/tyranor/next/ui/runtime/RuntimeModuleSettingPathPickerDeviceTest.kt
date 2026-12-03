@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.content.res.Resources
 import android.database.Cursor
@@ -115,6 +116,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
     private var mediaRow: Uri? = null
 
     private fun createSharedFixture() {
+        assumePublicStorageAccess(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, sharedFile.name)
@@ -208,6 +210,144 @@ class RuntimeModuleSettingPathPickerDeviceTest {
         assertTrue("a stale selection must not mutate the settings draft", selected.isEmpty())
     }
 
+    @Test(timeout = 30_000)
+    fun lateResultStaysBoundToItsLauncherUntilItReturns() {
+        createSharedFixture()
+        val picker = DocumentPicker()
+        val file = pathItem("config_file", Type.FILE)
+        val nextFile = pathItem("fallback_file", Type.FILE)
+        val folder = pathItem("data_folder", Type.FOLDER)
+        val selected = mutableStateListOf<Pair<String, String>>()
+        var settingsReady by mutableStateOf(true)
+        lateinit var actions: RuntimeModuleSettingPathPickerActions
+
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
+                TyranorNextTheme {
+                    actions = rememberRuntimeModuleSettingPathPicker(
+                        gameUri = "content://runtime-test/late-result-game",
+                        packageName = MODULE_PACKAGE,
+                        settingsReady = { settingsReady },
+                        descriptorFingerprint = FINGERPRINT,
+                    ) { key, path, requestFingerprint, requestType ->
+                        val item = when (key) {
+                            file.key -> file
+                            nextFile.key -> nextFile
+                            else -> folder
+                        }
+                        if (isRuntimeModuleSettingPathRequestCompatible(
+                                requestFingerprint,
+                                requestType,
+                                FINGERPRINT,
+                                item.type,
+                            ) && RuntimeModuleSettingsParser.isValidValue(item, path)
+                        ) {
+                            selected += key to path
+                            RuntimeModulePathSelectionResult.APPLIED
+                        } else RuntimeModulePathSelectionResult.DESCRIPTION_CHANGED
+                    }
+                }
+            }
+        }
+
+        compose.runOnIdle {
+            actions.pick(file)
+            settingsReady = false
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { settingsReady = true }
+        compose.waitForIdle()
+        Thread.sleep(1_000)
+        assertEquals(1, picker.requests.size)
+        val request = picker.requests.single()
+        assertTrue(request.contract is ActivityResultContracts.OpenDocument)
+
+        compose.runOnIdle {
+            assertFalse("the file request must stay reserved while its result is outstanding", actions.canPick)
+            actions.pick(nextFile)
+            actions.pick(folder)
+        }
+        assertEquals("a same-kind or different-kind launcher must not replace the pending request", 1, picker.requests.size)
+
+        compose.runOnIdle { assertTrue(picker.deliver(request.requestCode, fileDocument())) }
+        compose.waitUntil(10_000) { selected.size == 1 }
+        assertEquals(file.key, selected.single().first)
+
+        compose.runOnIdle { actions.pick(folder) }
+        compose.waitUntil(5_000) { picker.requests.size == 2 }
+        val folderRequest = picker.requests.last()
+        assertTrue(folderRequest.contract is ActivityResultContracts.OpenDocumentTree)
+        val folderUri = DocumentsContract.buildTreeDocumentUri(
+            EXTERNAL_STORAGE_AUTHORITY,
+            "primary:Documents/${sharedFolder.name}",
+        )
+        compose.runOnIdle { assertTrue(picker.deliver(folderRequest.requestCode, folderUri)) }
+        compose.waitUntil(10_000) { selected.size == 2 }
+        assertEquals(folder.key, selected.last().first)
+    }
+
+    @Test(timeout = 30_000)
+    fun abandonedRequestLateResultCannotApplyToReplacementRequest() {
+        createSharedFixture()
+        val picker = DocumentPicker()
+        val file = pathItem("config_file", Type.FILE)
+        val replacement = pathItem("fallback_file", Type.FILE)
+        val selected = mutableStateListOf<Pair<String, String>>()
+        lateinit var actions: RuntimeModuleSettingPathPickerActions
+
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
+                TyranorNextTheme {
+                    actions = rememberRuntimeModuleSettingPathPicker(
+                        gameUri = "content://runtime-test/retry-game",
+                        packageName = MODULE_PACKAGE,
+                        settingsReady = { true },
+                        descriptorFingerprint = FINGERPRINT,
+                    ) { key, path, requestFingerprint, requestType ->
+                        val item = if (key == file.key) file else replacement
+                        if (isRuntimeModuleSettingPathRequestCompatible(
+                                requestFingerprint,
+                                requestType,
+                                FINGERPRINT,
+                                item.type,
+                            ) && RuntimeModuleSettingsParser.isValidValue(item, path)
+                        ) {
+                            selected += key to path
+                            RuntimeModulePathSelectionResult.APPLIED
+                        } else RuntimeModulePathSelectionResult.DESCRIPTION_CHANGED
+                    }
+                }
+            }
+        }
+
+        compose.runOnIdle { actions.pick(file) }
+        compose.waitUntil(5_000) { picker.requests.size == 1 }
+        val abandonedRequest = picker.requests.single()
+        assertTrue(abandonedRequest.contract is ActivityResultContracts.OpenDocument)
+
+        compose.runOnIdle {
+            actions.invalidatePendingRequest()
+            assertFalse("abandoning must free the picker slot", actions.busy)
+            assertTrue(actions.canPick)
+            actions.pick(replacement)
+        }
+        compose.waitUntil(5_000) { picker.requests.size == 2 }
+        val replacementRequest = picker.requests.last()
+        assertTrue(replacementRequest.contract is ActivityResultContracts.OpenDocument)
+        assertFalse(
+            "each request must use a distinct ActivityResult key",
+            abandonedRequest.requestCode == replacementRequest.requestCode,
+        )
+
+        compose.runOnIdle { picker.deliver(abandonedRequest.requestCode, fileDocument()) }
+        compose.waitForIdle()
+        assertTrue("the abandoned result must not mutate the replacement field", selected.isEmpty())
+
+        compose.runOnIdle { assertTrue(picker.deliver(replacementRequest.requestCode, fileDocument())) }
+        compose.waitUntil(10_000) { selected.size == 1 }
+        assertEquals(replacement.key, selected.single().first)
+    }
+
     @Test(timeout = 60_000)
     fun fileAndFolderSelectionsSaveThroughRuntimeSettingsScreen() = runBlocking {
         assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
@@ -290,7 +430,10 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             scrollToNode(settingsList, hasText(group.title))
             scrollToNode(settingsList, hasText(fileItem.title))
             compose.onNodeWithText(fileItem.title).performClick()
-            compose.waitUntil(5_000) { picker.requests.size == 1 }
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(100)
+                picker.requests.size == 1
+            }
             val fileRequest = picker.requests.single()
             assertTrue(fileRequest.contract is ActivityResultContracts.OpenDocument)
             assertEquals(listOf("*/*"), (fileRequest.input as Array<*>).toList())
@@ -329,7 +472,10 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             }
             compose.mainClock.advanceTimeBy(1_200)
             compose.onNode(hasText(folderItem.title) and hasClickAction() and isEnabled()).performClick()
-            compose.waitUntil(5_000) { picker.requests.size == 2 }
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(100)
+                picker.requests.size == 2
+            }
             val folderRequest = picker.requests.last()
             assertTrue("Folder row launched ${folderRequest.contract}", folderRequest.contract is ActivityResultContracts.OpenDocumentTree)
             val folderUri = DocumentsContract.buildTreeDocumentUri(
@@ -358,7 +504,10 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             }
             scrollToNode(settingsList, hasText(folderItem.title))
             compose.onNode(hasText(folderItem.title) and hasClickAction() and isEnabled()).performClick()
-            compose.waitUntil(5_000) { picker.requests.size == 3 }
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(100)
+                picker.requests.size == 3
+            }
             val retryFolderRequest = picker.requests.last()
             assertTrue("Folder retry launched ${retryFolderRequest.contract}", retryFolderRequest.contract is ActivityResultContracts.OpenDocumentTree)
             compose.runOnIdle { assertTrue(picker.deliver(retryFolderRequest.requestCode, folderUri)) }
@@ -438,8 +587,12 @@ class RuntimeModuleSettingPathPickerDeviceTest {
 
     private fun probe(action: Action) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
-        check(InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true")
+        assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
+        assumeTrue(
+            "Pass runtime_module_test=true to opt into the path picker tests",
+            InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true",
+        )
+        assumePublicStorageAccess(context)
         val localized = AppLocaleController.wrap(context)
         val enableBefore = module in AppSettingsStore.getEnabledRuntimeModules(context)
         val root = File(context.cacheDir, "busy-probe-${UUID.randomUUID()}").apply { check(mkdir()) }
@@ -535,12 +688,18 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             openRow(fileTitle)
             compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(100); picker.request != null }
             val delayedUri = DocumentsContract.buildDocumentUri(providerAuthority, "config")
-            fun dispatchPickerResult(uri: Uri) {
+            fun dispatchPickerResult(uri: Uri): Boolean {
+                var dispatched = false
                 compose.runOnIdle {
                     val requestCode = requireNotNull(picker.request)
-                    assertTrue(picker.activityResultRegistry.dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri)))
+                    dispatched = picker.activityResultRegistry.dispatchResult(
+                        requestCode,
+                        Activity.RESULT_OK,
+                        Intent().setData(uri),
+                    )
                     picker.request = null
                 }
+                return dispatched
             }
 
             fun assertSelectionNotApplied() {
@@ -550,7 +709,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             }
             when (action) {
                 Action.SAVE -> {
-                    dispatchPickerResult(delayedUri)
+                    assertTrue(dispatchPickerResult(delayedUri))
                     compose.waitUntil(5_000) {
                         compose.mainClock.advanceTimeBy(100)
                         entered.count == 0L
@@ -576,6 +735,9 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                     dispatchPickerResult(Uri.fromFile(picked))
                     compose.mainClock.advanceTimeBy(300)
                     assertSelectionNotApplied()
+                    compose.runOnIdle { back.onBackPressed() }
+                    compose.mainClock.advanceTimeBy(300)
+                    assertTrue("Back should leave after cancelling the old request", exited.get())
                     Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: back cancelled the pending request and ignored its late result")
                 }
                 Action.BOOK_CLOSE -> {
@@ -599,6 +761,23 @@ class RuntimeModuleSettingPathPickerDeviceTest {
             picked.delete()
         }
         Unit
+    }
+
+    private fun assumePublicStorageAccess(context: Context) {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> assumeTrue(
+                "Grant all-files access to the isolated test application",
+                Environment.isExternalStorageManager(),
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> assumeTrue(
+                "API 29 path-picker probes require legacy external-storage mode",
+                Environment.isExternalStorageLegacy(),
+            )
+            else -> assumeTrue(
+                "Grant WRITE_EXTERNAL_STORAGE before API 29",
+                context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED,
+            )
+        }
     }
 
     private fun waitFor(matcher: SemanticsMatcher) {

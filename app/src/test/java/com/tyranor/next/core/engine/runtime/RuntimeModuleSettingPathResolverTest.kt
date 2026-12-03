@@ -9,7 +9,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -54,6 +56,25 @@ class RuntimeModuleSettingPathResolverTest {
         assertNull(resolve(createFile(primary, "Android/DaTa/example/config")))
         assertNull(resolve(File(primary, "Android/DaTa")))
         assertNull(resolve(createFile(removable, "android/Obb/example/main.obb")))
+    }
+
+    @Test
+    fun enforcesTheSelectedFileOrFolderKind() {
+        val directory = temporary.newFolder("selected-folder")
+        val file = temporary.newFile("selected-file.ini")
+
+        assertTrue(
+            RuntimeModuleSettingPathResolver.matchesExpectedPathType(file, RuntimeModuleSettingItemSpec.Type.FILE),
+        )
+        assertFalse(
+            RuntimeModuleSettingPathResolver.matchesExpectedPathType(file, RuntimeModuleSettingItemSpec.Type.FOLDER),
+        )
+        assertTrue(
+            RuntimeModuleSettingPathResolver.matchesExpectedPathType(directory, RuntimeModuleSettingItemSpec.Type.FOLDER),
+        )
+        assertFalse(
+            RuntimeModuleSettingPathResolver.matchesExpectedPathType(directory, RuntimeModuleSettingItemSpec.Type.FILE),
+        )
     }
 
     @Test

@@ -181,7 +181,7 @@ private fun RuntimeModuleSettingsView(
         val conflict = dirtyDraft && draftFingerprint != null && draftFingerprint != currentSettings?.fingerprint
         when {
             !bindingValid || !descriptorConfirmed || loadError -> RuntimeModulePathSelectionResult.BINDING_CHANGED
-            item == null || currentSettings == null || conflict ||
+            item == null || conflict ||
                 !isRuntimeModuleSettingPathRequestCompatible(fingerprint, type, currentSettings.fingerprint, item.type) ->
                 RuntimeModulePathSelectionResult.DESCRIPTION_CHANGED
             !RuntimeModuleSettingsParser.isValidValue(item, path) -> RuntimeModulePathSelectionResult.INVALID_PATH
@@ -346,7 +346,7 @@ private fun RuntimeModuleSettingsView(
     val canSave = dirty && bindingValid && descriptorConfirmed && !loading && !saveRunning && !descriptionConflict && !pathPicker.busy
 
     fun saveNow() {
-        if (canSave && !loading) {
+        if (canSave) {
             scope.launch { saveDraft() }
         }
     }
@@ -439,16 +439,19 @@ private fun RuntimeModuleSettingsView(
                     )
                 }
                 items(settings.entries, key = { it.lazyListKey() }) { entry ->
-                    AppSectionCard(
-                        modifier = Modifier.then(listItemMotion()).pressSquishGroup(),
-                        title = (entry as? RuntimeModuleSettingsEntry.Card)?.spec?.title,
-                    ) {
-                        when (entry) {
-                            is RuntimeModuleSettingsEntry.Item -> row(entry.spec)
-                            is RuntimeModuleSettingsEntry.Card -> {
-                                entry.spec.description?.let { AppSectionNote(it) }
-                                entry.spec.items.forEach { item -> row(item) }
-                            }
+                    val entryModifier = Modifier.then(listItemMotion()).pressSquishGroup()
+                    when (entry) {
+                        is RuntimeModuleSettingsEntry.Item -> AppSectionCard(
+                            modifier = entryModifier,
+                        ) {
+                            row(entry.spec)
+                        }
+                        is RuntimeModuleSettingsEntry.Card -> AppSectionCard(
+                            modifier = entryModifier,
+                            title = entry.spec.title,
+                        ) {
+                            entry.spec.description?.let { AppSectionNote(it) }
+                            entry.spec.items.forEach { item -> row(item) }
                         }
                     }
                 }

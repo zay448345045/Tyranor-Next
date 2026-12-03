@@ -38,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -111,8 +112,10 @@ class RuntimeModuleSettingPathResolverDeviceTest {
     private val context = inst.targetContext
     private val mediaAuthority = "com.android.providers.media.documents"
     private val storageAuthority = "com.android.externalstorage.documents"
-    @Test fun sameImageThroughMediaAndStorageDocuments() = runBlocking {
-        check(Build.VERSION.SDK_INT >= 29 && context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    fun sameImageThroughMediaAndStorageDocuments() = runBlocking {
+        assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
         val album = "RuntimeProbe-" + UUID.randomUUID().toString().take(8)
         val name = "$album.png"
         val relative = "Pictures/$album"

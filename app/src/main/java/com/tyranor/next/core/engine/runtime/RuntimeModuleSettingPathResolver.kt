@@ -222,6 +222,15 @@ object RuntimeModuleSettingPathResolver {
         return target.toFile()
     }
 
+    internal fun matchesExpectedPathType(
+        file: File,
+        type: RuntimeModuleSettingItemSpec.Type,
+    ): Boolean = when (type) {
+        RuntimeModuleSettingItemSpec.Type.FILE -> file.isFile
+        RuntimeModuleSettingItemSpec.Type.FOLDER -> file.isDirectory
+        else -> false
+    }
+
     private fun File.realPathOrNull(): Path? = try {
         toPath().toRealPath()
     } catch (_: IOException) {

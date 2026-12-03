@@ -319,3 +319,61 @@ adb -s <serial> shell am instrument -w \
   -e class com.core.input.VirtualMouseLayerMultiTouchTest \
   com.tyranor.next.test/androidx.test.runner.AndroidJUnitRunner
 ```
+## 第三方运行时模块路径选择回归
+
+`RuntimeModuleSettingPathPickerDeviceTest` 的真实页面用例要求隔离 application ID `com.tyranor.next.ethornelltest`、已安装示例模块 `com.tyranor.runtime.example` 和显式 `runtime_module_test=true`；其它测试目标会跳过这些用例。解析器的 `sameImageThroughMediaAndStorageDocuments` 只在 Android 10（API 29）及以上执行，并要求同一隔离包。用例在共享 Documents（端到端选择）、Downloads（忙状态探针）和 Pictures（MediaStore 探针）中创建带随机名的夹具，完成后删除。
+
+这些用例需要写入公共共享存储：Android 11（API 30）及以上先为隔离包允许“所有文件访问”；API 29 需要应用处于 legacy external storage 模式；API 28 及以下授予 `WRITE_EXTERNAL_STORAGE`。缺少对应前提时，测试使用 JUnit assumption 标记为 skipped，不会创建夹具，也不算通过。
+
+```bash
+TYRANOR_APPLICATION_ID=com.tyranor.next.ethornelltest ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+./gradlew -p tools/runtime-module-example assembleDebug --no-daemon
+# 核对并分别安装上述两个 APK。
+adb -s '<serial>' install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s '<serial>' install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s '<serial>' install -r tools/runtime-module-example/build/outputs/apk/debug/RuntimeModuleExample-debug.apk
+# API 30+；测试前 app 与 instrumentation APK 均须已安装。
+adb -s '<serial>' shell appops set com.tyranor.next.ethornelltest MANAGE_EXTERNAL_STORAGE allow
+adb -s '<serial>' shell am instrument -w -r \
+  -e runtime_module_test true \
+  -e class com.tyranor.next.ui.runtime.RuntimeModuleSettingPathPickerDeviceTest \
+  com.tyranor.next.ethornelltest.test/androidx.test.runner.AndroidJUnitRunner
+adb -s '<serial>' shell am instrument -w -r \
+  -e class com.tyranor.next.core.engine.runtime.RuntimeModuleSettingPathResolverDeviceTest#sameImageThroughMediaAndStorageDocuments \
+  com.tyranor.next.ethornelltest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+PowerShell 的构建、安装与 API 30+ 授权示例：
+
+```powershell
+$previousAppId = $env:TYRANOR_APPLICATION_ID
+try {
+    $env:TYRANOR_APPLICATION_ID = 'com.tyranor.next.ethornelltest'
+    .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+    .\gradlew.bat -p tools/runtime-module-example assembleDebug --no-daemon
+} finally {
+    if ($null -eq $previousAppId) {
+        Remove-Item Env:TYRANOR_APPLICATION_ID -ErrorAction SilentlyContinue
+    } else {
+        $env:TYRANOR_APPLICATION_ID = $previousAppId
+    }
+}
+$serial = '127.0.0.1:16384' # 替换为 adb devices 显示的设备 serial
+adb -s $serial install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s $serial install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s $serial install -r tools/runtime-module-example/build/outputs/apk/debug/RuntimeModuleExample-debug.apk
+# API 30+；API 29 要求 legacy external-storage 模式，API 28 及以下改用 pm grant WRITE_EXTERNAL_STORAGE。
+adb -s $serial shell appops set com.tyranor.next.ethornelltest MANAGE_EXTERNAL_STORAGE allow
+# 仅 API 28 及以下执行下一行：
+# adb -s $serial shell pm grant com.tyranor.next.ethornelltest android.permission.WRITE_EXTERNAL_STORAGE
+adb -s $serial shell am instrument -w -r -e runtime_module_test true `
+  -e class com.tyranor.next.ui.runtime.RuntimeModuleSettingPathPickerDeviceTest `
+  com.tyranor.next.ethornelltest.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $serial shell am instrument -w -r `
+  -e class com.tyranor.next.core.engine.runtime.RuntimeModuleSettingPathResolverDeviceTest#sameImageThroughMediaAndStorageDocuments `
+  com.tyranor.next.ethornelltest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+API 29 若隔离包不是 legacy 模式，相关探针会按 assumption 跳过；这表示测试未执行，不算通过。
+
+`folderPickerAcceptsSharedProviderPathAndRejectsPrivateProviderPath` also requires API 29+, while the symlink-boundary test has no SDK gate. The path picker busy-state probes (`saveIsBlockedUntilPathResolutionCompletes`, `backCancelsPendingPathSelectionWithoutApplyingIt`, `closeCancelsPendingPathSelectionWithoutApplyingIt`) use a delayed provider and the same isolated package plus opt-in argument.
