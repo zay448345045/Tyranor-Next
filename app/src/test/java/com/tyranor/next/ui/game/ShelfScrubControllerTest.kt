@@ -57,12 +57,14 @@ class ShelfScrubControllerTest {
     }
 
     @Test
-    fun releaseVelocityDropsToZeroAfterPauseAndPreservesFreshDrag() {
-        assertEquals(3.2f, resolveScrubReleaseVelocity(3.2f, idleMillis = 8L), 1e-6f)
-        assertEquals(-2.5f, resolveScrubReleaseVelocity(-2.5f, idleMillis = SCRUB_VELOCITY_STALE_MILLIS), 1e-6f)
-        assertEquals(0f, resolveScrubReleaseVelocity(3.2f, idleMillis = SCRUB_VELOCITY_STALE_MILLIS + 1L), 1e-6f)
-        assertEquals(0f, resolveScrubReleaseVelocity(3.2f, idleMillis = -1L), 1e-6f)
-        assertEquals(0f, resolveScrubReleaseVelocity(Float.NaN, idleMillis = 0L), 1e-6f)
+    fun releaseVelocityUsesPointerEventGapAndDropsAfterPause() {
+        val lastMoveUptimeMs = 1_000L
+        // 即使延后处理抬指，实际两次事件之间只过了 10ms。
+        assertEquals(3.2f, resolveScrubReleaseVelocity(3.2f, lastMoveUptimeMs, upUptimeMs = 1_010L), 1e-6f)
+        assertEquals(-2.5f, resolveScrubReleaseVelocity(-2.5f, lastMoveUptimeMs, upUptimeMs = 1_065L), 1e-6f)
+        assertEquals(0f, resolveScrubReleaseVelocity(3.2f, lastMoveUptimeMs, upUptimeMs = 1_066L), 1e-6f)
+        assertEquals(3.2f, resolveScrubReleaseVelocity(3.2f, lastMoveUptimeMs, upUptimeMs = 999L), 1e-6f)
+        assertEquals(0f, resolveScrubReleaseVelocity(Float.NaN, lastMoveUptimeMs, upUptimeMs = 1_000L), 1e-6f)
     }
 
     @Test

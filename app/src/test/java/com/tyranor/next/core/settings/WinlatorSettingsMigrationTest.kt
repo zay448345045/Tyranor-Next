@@ -11,8 +11,10 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,6 +33,45 @@ class WinlatorSettingsMigrationTest {
         EngineSettingsStore.loadWinlator(prefs.context)
         EngineSettingsStore.cleanupLegacyWinlatorKeys(prefs.context)
         assertEquals(1, prefs.appliedEdits)
+    }
+
+    @Test
+    fun readContinuesAfterCleanupFailsAndRetriesOnNextRead() {
+        var failCleanup = true
+        val prefs = legacyPreferences {
+            if (failCleanup) error("Winlator cleanup failed")
+        }
+        val before = prefs.values.toMap()
+        val expected = Winlator(
+            containerId = 3,
+            graphicsDriver = "turnip,zink",
+            screenSize = "1280x720",
+            box64Preset = "CUSTOM-2",
+        )
+
+        assertEquals(expected, EngineSettingsStore.loadWinlator(prefs.context))
+        assertEquals(before, prefs.values)
+        assertEquals(0, prefs.appliedEdits)
+
+        failCleanup = false
+        assertEquals(Winlator(containerId = 3), EngineSettingsStore.loadWinlator(prefs.context))
+        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
+        assertEquals(1, prefs.appliedEdits)
+    }
+
+    @Test
+    fun readPropagatesCleanupCancellation() {
+        val cancellation = CancellationException("Winlator cleanup cancelled")
+        val prefs = legacyPreferences { throw cancellation }
+        val before = prefs.values.toMap()
+
+        val thrown = assertThrows(CancellationException::class.java) {
+            EngineSettingsStore.loadWinlator(prefs.context)
+        }
+
+        assertSame(cancellation, thrown)
+        assertEquals(before, prefs.values)
+        assertEquals(0, prefs.appliedEdits)
     }
 
     @Test

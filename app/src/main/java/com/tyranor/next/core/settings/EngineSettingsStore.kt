@@ -2,11 +2,13 @@ package com.tyranor.next.core.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import com.core.engine.EnginePrefs
 import com.core.engine.LaunchContract
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.external.WinlatorContract
 import com.tyranor.runtime.systemnnn.SystemNnnHost
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 /**
@@ -1079,6 +1081,13 @@ object EngineSettingsStore {
     )
 
     fun loadWinlator(c: Context): Winlator = withWinlatorPrefs(c) { p ->
+        try {
+            cleanupLegacyWinlatorKeys(p)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { Log.w("EngineSettingsStore", "Failed to clean up legacy Winlator settings", e) }
+        }
         val d = Winlator()
         Winlator(
             containerId = p.getInt(KEY_WINLATOR_CONTAINER_ID, d.containerId).coerceAtLeast(0),
@@ -1093,14 +1102,14 @@ object EngineSettingsStore {
         )
     }
 
-    fun cleanupLegacyWinlatorKeys(c: Context) = withWinlatorPrefs(c) { }
+    fun cleanupLegacyWinlatorKeys(c: Context) = withWinlatorPrefs(c) { p ->
+        cleanupLegacyWinlatorKeys(p)
+    }
 
     /** 标记与旧键在同一次编辑中更新；首次读取、保存和显式清理使用同一把锁。 */
     private inline fun <T> withWinlatorPrefs(c: Context, access: (SharedPreferences) -> T): T =
         synchronized(winlatorPrefsLock) {
-            val p = prefs(c)
-            cleanupLegacyWinlatorKeys(p)
-            access(p)
+            access(prefs(c))
         }
 
     private fun cleanupLegacyWinlatorKeys(p: SharedPreferences) {
@@ -1115,6 +1124,7 @@ object EngineSettingsStore {
     }
 
     fun saveWinlator(c: Context, w: Winlator): Unit = withWinlatorPrefs(c) { p ->
+        cleanupLegacyWinlatorKeys(p)
         p.edit().apply {
             putInt(KEY_WINLATOR_CONTAINER_ID, w.containerId.coerceAtLeast(0))
             putString(KEY_WINLATOR_CONTAINER_NAME, w.containerName.trim())

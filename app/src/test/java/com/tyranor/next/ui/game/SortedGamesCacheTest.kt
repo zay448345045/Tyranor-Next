@@ -41,7 +41,7 @@ class SortedGamesCacheTest {
     }
 
     @Test
-    fun titleEngineAndOpenTimeChangesSortAgain() {
+    fun titleChangeSortsAgain() {
         val a = game("A", "u:a")
         val b = game("B", "u:b")
         val c = game("C", "u:c")
@@ -54,25 +54,39 @@ class SortedGamesCacheTest {
         )
         assertEquals(2, sortCalls)
         assertEquals(listOf("A", "C", "Z"), renamed.map { it.title })
+    }
+
+    @Test
+    fun engineChangeSortsAgain() {
+        val a = game("A", "u:a")
+        val b = game("B", "u:b")
+        val cache = cache()
+
+        val sorted = cache.sortedGames(listOf(b, a), GameFilterOptions.GAME_SORT_ENGINE)
+        assertEquals(1, sortCalls)
+        assertEquals(listOf("A", "B"), sorted.map { it.title })
 
         val reEngined = cache.sortedGames(
-            listOf(c, a.copy(engine = EngineType.ONS), b),
-            GameFilterOptions.GAME_SORT_ALPHA,
+            listOf(b, a.copy(engine = EngineType.ONS)),
+            GameFilterOptions.GAME_SORT_ENGINE,
         )
-        assertEquals(3, sortCalls)
-        // 引擎排序键变了，但 alpha 排序仍按标题，顺序保持不变（验证没有误用旧次序）
-        assertEquals(listOf("A", "B", "C"), reEngined.map { it.title })
+        assertEquals(2, sortCalls)
+        assertEquals(listOf("B", "A"), reEngined.map { it.title })
+    }
 
-        val old = cache.sortedGames(
-            listOf(a.copy(openTime = 10L), b.copy(openTime = 20L)),
-            GameFilterOptions.GAME_SORT_RECENT,
-        )
+    @Test
+    fun openTimeChangeSortsAgain() {
+        val a = game("A", "u:a", openTime = 10L)
+        val b = game("B", "u:b", openTime = 20L)
+        val cache = cache()
+
+        val old = cache.sortedGames(listOf(a, b), GameFilterOptions.GAME_SORT_RECENT)
         assertEquals(listOf("B", "A"), old.map { it.title })
         val bumped = cache.sortedGames(
-            listOf(a.copy(openTime = 30L), b.copy(openTime = 20L)),
+            listOf(a.copy(openTime = 30L), b),
             GameFilterOptions.GAME_SORT_RECENT,
         )
-        assertEquals(5, sortCalls)
+        assertEquals(2, sortCalls)
         assertEquals(listOf("A", "B"), bumped.map { it.title })
     }
 

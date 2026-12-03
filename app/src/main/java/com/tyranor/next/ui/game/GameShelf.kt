@@ -243,9 +243,9 @@ internal fun GameShelf(
     val latestGames by latestGamesState
     val pagerState = remember { PagerState(currentPage = shelfFocusPage(games, initialUri()), pageCount = { latestGames.size }) }
     val scope = rememberCoroutineScope()
-    val knobSeek = rememberShelfKnobSeek()
     val listVersion = remember(games) { Any() }
     val latestListVersion by rememberUpdatedState(listVersion)
+    val knobSeek = rememberShelfKnobSeek { latestListVersion }
     val scrubController = rememberShelfScrubController(pagerState) { latestListVersion }
     val scrubbing = remember(pagerState) { mutableStateOf(false) }
 
@@ -261,15 +261,16 @@ internal fun GameShelf(
             val page = pagerState.currentPage
             val uri = pagerState.currentShelfPageKey()
             val offset = pagerState.currentPageOffsetFraction
-            val interruptedScrub = scrubController.hasUnsettledSession
+            val interruptedTrackScroll = knobSeek.active || scrubController.hasUnsettledSession
             lazy(LazyThreadSafetyMode.NONE) {
-                val pageOffset = if (interruptedScrub) pagerState.currentPageOffsetFraction else offset
-                ShelfPageAdjustmentGuard(shelfListPageAdjustment(games, page, uri, pageOffset, interruptedScrub))
+                val pageOffset = if (interruptedTrackScroll) pagerState.currentPageOffsetFraction else offset
+                ShelfPageAdjustmentGuard(shelfListPageAdjustment(games, page, uri, pageOffset, interruptedTrackScroll))
             }
         }
     }
     LaunchedEffect(pagerState, listVersion, catalog, interactive, pendingUri, focusToken) {
-        // 先让旧的 UserInput 变更退出，再用测量到的 URI 校正，避免旧下标覆盖校正。
+        // 先让旧列表上的轨道点按和拖动退出，再用测量到的 URI 校正。
+        knobSeek.invalidatePreviousList()
         scrubController.invalidatePreviousList()
         val target = adjustmentGuard.value.consumeIfReady(
             interactive = latestInteractive(),
@@ -472,19 +473,19 @@ internal fun shelfListPageAdjustment(
     page: Int,
     measuredUri: String?,
     offset: Float,
-    interruptedScrub: Boolean,
+    interruptedTrackScroll: Boolean,
 ): Pair<Int, Float>? {
     val adjustment = shelfPageAdjustment(games, page, measuredUri)
     if (adjustment == null) {
-        return if (interruptedScrub && offset != 0f && page in games.indices) page to 0f else null
+        return if (interruptedTrackScroll && offset != 0f && page in games.indices) page to 0f else null
     }
-    val keepOffset = !interruptedScrub && measuredUri != null && games[adjustment].uri == measuredUri
+    val keepOffset = !interruptedTrackScroll && measuredUri != null && games[adjustment].uri == measuredUri
     return adjustment to if (keepOffset) offset else 0f
 }
 
 /**
  * 单份 `games` 列表对应的书架页调整一次性守卫：
- * 使用 `games` 变化时捕获的测量键，等旧轨道拖动退出后再解析目标，仅允许应用一次；
+ * 使用 `games` 变化时捕获的测量键，等旧轨道滚动退出后再解析目标，仅允许应用一次；
  * 仅因不可交互延后时在恢复交互后补应用一次，若曾被藏书阁聚焦请求延后则在聚焦结束后作废，
  * 不再应用；已应用后即使再次经历 `interactive` 的 `false -> true` 也不会重放，避免覆盖用户之后的翻页。
  */
@@ -3537,8 +3538,8 @@ private fun ShelfScrubber(
                             scrubberMotion.onTapSeek()
                             MotionHaptics.perform(MotionHaptics.Kind.Tick)
                             scope.launch {
-                                if (canSeek() && scrubController.listIsCurrent(listVersion)) {
-                                    knobSeek.seek(pagerState, glide, tapped)
+                                if (canSeek()) {
+                                    knobSeek.seek(pagerState, glide, tapped, listVersion)
                                 }
                             }
                             return@awaitEachGesture
@@ -3559,10 +3560,10 @@ private fun ShelfScrubber(
                         var anchorX = dragStart.position.x
                         var anchorPosition = target
                         var lastX = anchorX
-                        var lastTimeMs = dragStart.uptimeMillis
-                        var lastMoveUptimeMs = lastTimeMs
+                        var lastMoveUptimeMs = dragStart.uptimeMillis
                         var speed = 1f
                         var released = false
+                        var upUptimeMs: Long? = null
                         try {
                             while (true) {
                                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -3570,16 +3571,16 @@ private fun ShelfScrubber(
                                     !session.canWrite(listVersion)
                                 ) break
                                 if (!change.pressed) {
+                                    upUptimeMs = change.uptimeMillis
                                     released = change.changedToUp()
                                     if (released) change.consume()
                                     break
                                 }
                                 if (change.isConsumed) break
                                 if (change.position == change.previousPosition) continue
-                                val dt = (change.uptimeMillis - lastTimeMs) / 1000f
+                                val dt = (change.uptimeMillis - lastMoveUptimeMs) / 1000f
                                 val dx = change.position.x - lastX
                                 lastX = change.position.x
-                                lastTimeMs = change.uptimeMillis
                                 lastMoveUptimeMs = change.uptimeMillis
                                 val nextSpeed = shelfScrubSpeed(down.position.y - change.position.y, density)
                                 if (nextSpeed != speed) {
@@ -3597,8 +3598,9 @@ private fun ShelfScrubber(
                             scrubSpeed = 1f
                             scrubberMotion.onDragEnd()
                             if (released) {
-                                val idleMs = (SystemClock.uptimeMillis() - lastMoveUptimeMs).coerceAtLeast(0L)
-                                scrubController.finish(session, last, resolveScrubReleaseVelocity(dragVelocityPages, idleMs))
+                                val releaseUptimeMs = upUptimeMs ?: SystemClock.uptimeMillis()
+                                val velocity = resolveScrubReleaseVelocity(dragVelocityPages, lastMoveUptimeMs, releaseUptimeMs)
+                                scrubController.finish(session, last, velocity)
                             } else if (pointerContext.isActive) {
                                 scrubController.finishAtNearest(pagerState, session)
                             }

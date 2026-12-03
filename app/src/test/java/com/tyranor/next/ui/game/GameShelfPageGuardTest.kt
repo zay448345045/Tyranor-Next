@@ -5,6 +5,10 @@ import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.GameFilterOptions
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.model.sortGames
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -241,14 +245,65 @@ class GameShelfPageGuardTest {
         val measuredUri = previous[4].uri
 
         assertNull(shelfPageAdjustment(updated, page = 4, measuredUri = measuredUri))
-        val target = shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedScrub = true)
+        val target = shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedTrackScroll = true)
         val guard = ShelfPageAdjustmentGuard(target)
         assertEquals(4 to 0f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
         assertNull(guard.consumeIfReady(interactive = true, hasPendingFocus = false))
 
-        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0f, interruptedScrub = true))
-        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedScrub = false))
-        assertNull(shelfListPageAdjustment(emptyList(), 4, measuredUri, 0.25f, interruptedScrub = true))
+        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0f, interruptedTrackScroll = true))
+        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedTrackScroll = false))
+        assertNull(shelfListPageAdjustment(emptyList(), 4, measuredUri, 0.25f, interruptedTrackScroll = true))
+    }
+
+    @Test
+    fun refreshedListCancelsTrackTapEvenWhenTheMeasuredPageNeedsNoAdjustment() = runTest {
+        val previous = List(9) { game(it) }
+        val updated = previous.toMutableList().apply { this[8] = game(9) }
+        val oldVersion = Any()
+        var listVersion = oldVersion
+        val knobSeek = ShelfKnobSeek { listVersion }
+        var page = 4
+        val measuredUri = previous[page].uri
+        val seek = launch(start = CoroutineStart.UNDISPATCHED) {
+            knobSeek.seek(target = 8, listVersion = oldVersion) { target ->
+                delay(100)
+                page = target
+            }
+        }
+        assertEquals(8, knobSeek.targetPage)
+
+        listVersion = Any()
+        knobSeek.invalidatePreviousList()
+        assertTrue(seek.isCancelled)
+        assertFalse(knobSeek.active)
+        assertNull(knobSeek.targetPage)
+        assertNull(shelfListPageAdjustment(updated, page, measuredUri, 0f, interruptedTrackScroll = true))
+        // 刷新前排队、刷新后才启动的点按也不能写入旧下标。
+        knobSeek.seek(target = 8, listVersion = oldVersion) { page = it }
+        assertEquals(4, page)
+        assertEquals(measuredUri, updated[page].uri)
+    }
+
+    @Test
+    fun unchangedListLetsTrackTapContinueToItsTarget() = runTest {
+        val listVersion = Any()
+        val knobSeek = ShelfKnobSeek { listVersion }
+        val pages = mutableListOf(4)
+        val seek = launch(start = CoroutineStart.UNDISPATCHED) {
+            knobSeek.seek(target = 8, listVersion = listVersion) { target ->
+                delay(50)
+                pages += 6
+                delay(50)
+                pages += target
+            }
+        }
+
+        knobSeek.invalidatePreviousList()
+        assertTrue(knobSeek.active)
+        seek.join()
+        assertEquals(listOf(4, 6, 8), pages)
+        assertFalse(knobSeek.active)
+        assertNull(knobSeek.targetPage)
     }
 
     @Test
@@ -261,7 +316,7 @@ class GameShelfPageGuardTest {
         assertTrue(oldSession.moveTo(2.4f))
 
         val measuredUri = previous[1].uri
-        val target = shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedScrub = true)
+        val target = shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedTrackScroll = true)
         val guard = ShelfPageAdjustmentGuard(target)
         assertFalse(oldSession.canWrite(newVersion))
         oldSession.invalidate()
@@ -269,7 +324,7 @@ class GameShelfPageGuardTest {
         assertEquals(2 to 0f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
         assertFalse(oldSession.finish(1, 0f))
         assertEquals(measuredUri, reordered[2].uri)
-        assertEquals(2 to 0.2f, shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedScrub = false))
+        assertEquals(2 to 0.2f, shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedTrackScroll = false))
     }
 
     @Test

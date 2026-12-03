@@ -110,9 +110,11 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -2267,9 +2269,10 @@ internal fun DrawScope.drawShelfTrack(
  * 「普通」档书架直接用默认的翻页补间。
  */
 @Stable
-internal class ShelfKnobSeek {
+internal class ShelfKnobSeek(private val currentListVersion: () -> Any) {
     private var generation = 0
     private var job: Job? = null
+    private var seekListVersion: Any? = null
     var active by mutableStateOf(false)
         private set
     var targetPage by mutableStateOf<Int?>(null)
@@ -2283,29 +2286,52 @@ internal class ShelfKnobSeek {
         generation++
         job?.cancel()
         job = null
+        seekListVersion = null
         active = false
         targetPage = null
     }
 
-    suspend fun seek(state: PagerState, fling: ShelfGlideFling?, target: Int) {
+    suspend fun invalidatePreviousList() {
+        if (seekListVersion !== currentListVersion()) job?.cancelAndJoin()
+    }
+
+    suspend fun seek(state: PagerState, fling: ShelfGlideFling?, target: Int, listVersion: Any) {
         val last = state.pageCount - 1
         if (last < 0) return
-        val clamped = target.coerceIn(0, last)
+        seek(target.coerceIn(0, last), listVersion) { page ->
+            if (fling != null && MotionMode.enhanced) {
+                state.scroll(MutatePriority.UserInput) {
+                    val pagerScroll = this
+                    val trackScroll = object : ScrollScope {
+                        override fun scrollBy(pixels: Float): Float {
+                            // 列表更新与校正副作用之间，旧动画帧也不能再推动书架。
+                            if (listVersion !== currentListVersion()) throw CancellationException()
+                            return pagerScroll.scrollBy(pixels)
+                        }
+                    }
+                    with(fling) { trackScroll.glideTo(page) }
+                }
+            } else {
+                state.animateScrollToPage(page)
+            }
+        }
+    }
+
+    suspend fun seek(target: Int, listVersion: Any, scrollTo: suspend (Int) -> Unit) {
+        if (listVersion !== currentListVersion()) return
         val gen = ++generation
         val previous = job
         job = currentCoroutineContext()[Job]
-        targetPage = clamped
+        seekListVersion = listVersion
+        targetPage = target
         previous?.cancel()
         active = true
         try {
-            if (fling != null && MotionMode.enhanced) {
-                state.scroll(MutatePriority.UserInput) { with(fling) { glideTo(clamped) } }
-            } else {
-                state.animateScrollToPage(clamped)
-            }
+            scrollTo(target)
         } finally {
             if (gen == generation) {
                 job = null
+                seekListVersion = null
                 active = false
                 targetPage = null
             }
@@ -2506,7 +2532,10 @@ internal fun rememberShelfPlaytimeMemo(initialUri: String): ShelfPlaytimeMemo {
 }
 
 @Composable
-internal fun rememberShelfKnobSeek(): ShelfKnobSeek = remember { ShelfKnobSeek() }
+internal fun rememberShelfKnobSeek(currentListVersion: () -> Any): ShelfKnobSeek {
+    val latestListVersion by rememberUpdatedState(currentListVersion)
+    return remember { ShelfKnobSeek { latestListVersion() } }
+}
 
 /**
  * 底部进度轨道拖动的串行状态机（纯 Kotlin、主线程单写，便于 JVM 单测）：
@@ -2595,12 +2624,14 @@ internal fun blendScrubVelocity(current: Float, sample: Float): Float {
 }
 
 /** 松手瞬间的有效拖动速度：停顿过久则归零，避免瞄准后松手还额外冲出去。 */
-internal fun resolveScrubReleaseVelocity(dragVelocityPages: Float, idleMillis: Long): Float =
-    if (!dragVelocityPages.isFinite() || idleMillis < 0L || idleMillis > SCRUB_VELOCITY_STALE_MILLIS) {
-        0f
-    } else {
-        dragVelocityPages
-    }
+internal fun resolveScrubReleaseVelocity(
+    dragVelocityPages: Float,
+    lastMoveUptimeMs: Long,
+    upUptimeMs: Long,
+): Float {
+    val idleMs = (upUptimeMs - lastMoveUptimeMs).coerceAtLeast(0L)
+    return if (!dragVelocityPages.isFinite() || idleMs > SCRUB_VELOCITY_STALE_MILLIS) 0f else dragVelocityPages
+}
 
 /** 把拖动速度限幅到与书架甩动到站同一量级（最多约 0.06 本 Q 弹冲过）。 */
 internal fun clampScrubSettleVelocity(velocityPagesPerSec: Float): Float =
