@@ -7,7 +7,6 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import bridge.PrimaryStorageRoot
 import com.tyranor.next.core.game.model.GamePathUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -31,9 +29,18 @@ object RuntimeModuleSettingPathResolver {
 
     internal suspend fun queryProvider(authority: String, read: suspend () -> String?): String? {
         val mutex = providerQueries.computeIfAbsent(authority) { Mutex() }
-        // A provider can keep a binder call blocked after the picker leaves. Bound each authority
-        // to one such call and let the caller stop waiting without holding up other providers.
-        val query = queryScope.async { mutex.withLock { read() } }
+        // A provider can keep a binder call blocked after the picker leaves. Do not queue behind
+        // that call: each worker tries the mutex before entering provider code, so later requests
+        // for the same authority fail fast until the original call returns. The worker owns the
+        // lock acquisition so cancellation before it starts cannot leak a caller-held lock.
+        val query = queryScope.async {
+            if (!mutex.tryLock()) return@async null
+            try {
+                read()
+            } finally {
+                mutex.unlock()
+            }
+        }
         return try {
             withTimeoutOrNull(PATH_TIMEOUT_MS) { query.await() }
         } finally {
@@ -41,7 +48,7 @@ object RuntimeModuleSettingPathResolver {
         }
     }
 
-    suspend fun resolveLocalPath(context: Context, uriText: String): String? {
+    suspend fun resolveLocalPath(context: Context, uriText: String): String? = try {
         val uri = Uri.parse(uriText)
         val app = context.applicationContext
         val path = GamePathUtils.safUriToPath(uriText)?.takeIf { it.startsWith('/') } ?: run {
@@ -50,24 +57,22 @@ object RuntimeModuleSettingPathResolver {
                 DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
             } else uri
             queryProvider(authority) {
-                val mediaUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && authority == MEDIA_DOCUMENTS_AUTHORITY) {
+                val mediaUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && authority == MEDIA_DOCUMENTS_AUTHORITY) {
                     resolveMediaUri(app, documentUri)
                 } else null
                 mediaUri?.let { GamePathUtils.resolveLocalPath(app, it.toString()) }
                     ?: GamePathUtils.resolveLocalPath(app, documentUri.toString())
             }
         } ?: return null
-        val mapped = if (uri.scheme == "content" && uri.authority == EXTERNAL_STORAGE_AUTHORITY &&
-            (path == DOCUMENTS_ALIAS || path.startsWith("$DOCUMENTS_ALIAS/"))
-        ) {
-            "${PrimaryStorageRoot.get()}/${Environment.DIRECTORY_DOCUMENTS}" +
-                path.removePrefix(DOCUMENTS_ALIAS)
-        } else path
-        val normalized = normalize(mapped) ?: return null
-        return withContext(Dispatchers.IO) {
+        val normalized = normalize(path) ?: return null
+        withContext(Dispatchers.IO) {
             val shared = sharedTarget(File(normalized), sharedVolumes(app)) ?: return@withContext null
             normalize(shared.path)
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
     private fun resolveMediaUri(context: Context, documentUri: Uri): Uri? {
@@ -89,7 +94,14 @@ object RuntimeModuleSettingPathResolver {
             null
         } finally {
             if (acquiredReadGrant) {
-                resolver.releasePersistableUriPermission(documentUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    resolver.releasePersistableUriPermission(documentUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: RuntimeException) {
+                    // A provider may revoke the temporary grant while it is being released.
+                    // The path result must remain governed by the conversion above.
+                }
             }
         }
     }
@@ -145,8 +157,6 @@ object RuntimeModuleSettingPathResolver {
         }
     }
 
-    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private const val MEDIA_DOCUMENTS_AUTHORITY = "com.android.providers.media.documents"
-    private const val DOCUMENTS_ALIAS = "/storage/home"
     private const val PATH_TIMEOUT_MS = 5_000L
 }

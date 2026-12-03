@@ -110,7 +110,7 @@ class RuntimeModuleSettingPathResolverDeviceTest {
     private val mediaAuthority = "com.android.providers.media.documents"
     private val storageAuthority = "com.android.externalstorage.documents"
     @Test fun sameImageThroughMediaAndStorageDocuments() = runBlocking {
-        check(Build.VERSION.SDK_INT >= 29 && context.packageName == "com.tyranor.next.ethornelltest")
+        check(Build.VERSION.SDK_INT >= 29 && context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
         val album = "RuntimeProbe-" + UUID.randomUUID().toString().take(8)
         val name = "$album.png"
         val relative = "Pictures/$album"

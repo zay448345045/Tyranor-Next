@@ -29,25 +29,24 @@ data class RuntimeModuleSettingCardSpec(
 )
 
 sealed interface RuntimeModuleSettingsEntry {
-    val key: String
-
-    data class Item(val spec: RuntimeModuleSettingItemSpec) : RuntimeModuleSettingsEntry {
-        // Keep the original stable key for flat v1 settings entries.
-        override val key: String get() = spec.key
-    }
-
-    data class Card(val spec: RuntimeModuleSettingCardSpec) : RuntimeModuleSettingsEntry {
-        override val key: String get() = "card:${spec.key}"
-    }
+    data class Item(val spec: RuntimeModuleSettingItemSpec) : RuntimeModuleSettingsEntry
+    data class Card(val spec: RuntimeModuleSettingCardSpec) : RuntimeModuleSettingsEntry
 }
 
 /** A validated v1 settings declaration; its fingerprint is stable across JSON key ordering. */
 data class RuntimeModuleSettingsSpec(
     val version: Int,
-    val items: List<RuntimeModuleSettingItemSpec>,
+    val entries: List<RuntimeModuleSettingsEntry>,
     val fingerprint: String,
-    val entries: List<RuntimeModuleSettingsEntry> = items.map { RuntimeModuleSettingsEntry.Item(it) },
 ) {
+    /** Flat v1 payload fields, derived from the display entries to keep one source of truth. */
+    val items: List<RuntimeModuleSettingItemSpec> = entries.flatMap { entry ->
+        when (entry) {
+            is RuntimeModuleSettingsEntry.Item -> listOf(entry.spec)
+            is RuntimeModuleSettingsEntry.Card -> entry.spec.items
+        }
+    }
+
     /** Resolve only currently declared keys; malformed/stale overrides use the declared default. */
     fun resolve(overrides: JSONObject): RuntimeModuleEffectiveSettings {
         val values = LinkedHashMap<String, Any>(items.size)
@@ -147,7 +146,7 @@ internal object RuntimeModuleSettingsParser {
                 }
             }
         }
-        val spec = RuntimeModuleSettingsSpec(1, items, fingerprint("settings", "1", canonical.toString()), entries)
+        val spec = RuntimeModuleSettingsSpec(1, entries, fingerprint("settings", "1", canonical.toString()))
         return spec to null
     }
 

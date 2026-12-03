@@ -39,8 +39,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.*
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
@@ -51,6 +68,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.engine.runtime.ISOLATED_RUNTIME_MODULE_PACKAGE
 import com.tyranor.next.core.engine.runtime.RuntimeModuleDiscoveryResult
 import com.tyranor.next.core.engine.runtime.RuntimeModuleRegistry
 import com.tyranor.next.core.engine.runtime.RuntimeModuleSettingItemSpec
@@ -80,7 +98,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -132,6 +152,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
         createSharedFixture()
         val picker = DocumentPicker()
         val file = pathItem("config_file", Type.FILE)
+        val pickFileLabel = context.getString(R.string.runtime_settings_choose_file)
         val selected = mutableStateListOf<Pair<String, String>>()
         val completedRequests = mutableStateListOf<Boolean>()
         var currentFingerprint by mutableStateOf(FINGERPRINT)
@@ -143,7 +164,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                 TyranorNextTheme {
                     val actions = rememberRuntimeModuleSettingPathPicker(
                         gameUri = "content://runtime-test/stale-game",
-                        packageName = "com.tyranor.runtime.example",
+                        packageName = MODULE_PACKAGE,
                         settingsReady = {
                             settingsReady.also { if (!it) resolvedWhileWaiting.set(true) }
                         },
@@ -158,16 +179,17 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                             ) && RuntimeModuleSettingsParser.isValidValue(file, path)
                         completedRequests += accepted
                         if (accepted) selected += key to path
-                        accepted
+                        if (accepted) RuntimeModulePathSelectionResult.APPLIED
+                        else RuntimeModulePathSelectionResult.DESCRIPTION_CHANGED
                     }
                     Column {
-                        Button(onClick = { actions.pick(file) }) { Text("Pick file") }
+                        Button(onClick = { actions.pick(file) }) { Text(stringResource(R.string.runtime_settings_choose_file)) }
                     }
                 }
             }
         }
 
-        compose.onNodeWithText("Pick file").performClick()
+        compose.onNodeWithText(pickFileLabel).performClick()
         compose.waitUntil(5_000) { picker.requests.size == 1 }
         val request = picker.requests.single()
         assertTrue(request.contract is ActivityResultContracts.OpenDocument)
@@ -190,7 +212,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
 
     @Test(timeout = 60_000)
     fun fileAndFolderSelectionsSaveThroughRuntimeSettingsScreen() = runBlocking {
-        assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_PACKAGE)
+        assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
         assumeTrue(
             "Pass runtime_module_test=true to opt into the real example-module test",
             InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true",
@@ -398,7 +420,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
         )
     }
 
-    private val module = "com.tyranor.runtime.example"
+    private val module = MODULE_PACKAGE
     private enum class Action { SAVE, BACK, BOOK_CLOSE }
 
     @Test fun saveIsBlockedUntilPathResolutionCompletes() = probe(Action.SAVE)
@@ -407,7 +429,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
 
     private fun probe(action: Action) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(context.packageName == "com.tyranor.next.ethornelltest")
+        check(context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
         check(InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true")
         val localized = AppLocaleController.wrap(context)
         val enableBefore = module in AppSettingsStore.getEnabledRuntimeModules(context)
@@ -460,9 +482,8 @@ class RuntimeModuleSettingPathPickerDeviceTest {
         var visible by mutableStateOf(true)
         lateinit var back: OnBackPressedDispatcher
         val chapter = localized.getString(R.string.settings_engine_settings)
-        val saveMatcher = hasContentDescription("保存设置") or hasContentDescription("Save settings") or
-            hasContentDescription(localized.getString(R.string.runtime_settings_save))
-        val closeMatcher = (hasText("关闭") or hasText("Close") or hasText(localized.getString(R.string.common_close))) and hasClickAction()
+        val saveMatcher = hasContentDescription(localized.getString(R.string.runtime_settings_save))
+        val closeMatcher = hasText(localized.getString(R.string.common_close)) and hasClickAction()
         try {
             AppSettingsStore.setRuntimeModuleEnabled(context, module, true)
             RuntimeModuleRegistry.refresh(context)
@@ -541,7 +562,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                             saved.optString("config_file") == picked.absolutePath && saved.optString("data_folder") == downloads.absolutePath
                         }
                     }
-                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "FIXED first save after resolution includes chosen file and folder")
+                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: first save includes the selected file and folder")
                 }
                 Action.BACK -> {
                     compose.runOnIdle { back.onBackPressed() }
@@ -549,7 +570,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                     assertFalse("Back exited during resolution", exited.get())
                     release.countDown()
                     waitFor(hasText(picked.absolutePath))
-                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "FIXED ordinary back kept editor open and selected path appeared")
+                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: back kept the editor open while resolving")
                 }
                 Action.BOOK_CLOSE -> {
                     compose.onNode(closeMatcher).assertIsNotEnabled()
@@ -558,7 +579,7 @@ class RuntimeModuleSettingPathPickerDeviceTest {
                     compose.onNode(closeMatcher).assertIsNotEnabled()
                     release.countDown()
                     waitFor(closeMatcher and isEnabled())
-                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "FIXED book remained open while resolving, then enabled close")
+                    Log.i("RuntimeModuleSettingPathPickerDeviceTest", "Path picker probe: book stayed open while resolving, then enabled close")
                 }
             }
         } finally {
@@ -595,7 +616,6 @@ class RuntimeModuleSettingPathPickerDeviceTest {
 
     private companion object {
         const val MODULE_PACKAGE = "com.tyranor.runtime.example"
-        const val ISOLATED_PACKAGE = "com.tyranor.next.ethornelltest"
         const val FINGERPRINT = "runtime-path-picker-device-test"
         const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     }

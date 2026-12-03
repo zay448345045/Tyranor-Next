@@ -1,5 +1,6 @@
 package com.tyranor.next.ui.runtime
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +25,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -36,6 +39,7 @@ import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.runtime.RuntimeModuleDescriptor
 import com.tyranor.next.core.engine.runtime.RuntimeModuleDiscoveryResult
+import com.tyranor.next.core.engine.runtime.RuntimeModuleFileImportSpec
 import com.tyranor.next.core.engine.runtime.RuntimeModuleRegistry
 import com.tyranor.next.core.engine.runtime.RuntimeModuleSettingItemSpec
 import com.tyranor.next.core.engine.runtime.RuntimeModuleSettingsEntry
@@ -44,13 +48,16 @@ import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.storage.GameLibraryFacade
 import com.tyranor.next.core.settings.PerGameSettingsStore
 import com.tyranor.next.theme.AppComponentCornerRadius
+import com.tyranor.next.theme.CurrentBookPaperPalette
 import com.tyranor.next.theme.DialogItemSurface
 import com.tyranor.next.theme.LocalAppDialogContent
+import com.tyranor.next.theme.LocalShelfBookLeaf
 import com.tyranor.next.theme.MiuixSettingsTheme
 import com.tyranor.next.theme.PageTextColor
 import com.tyranor.next.theme.TextColor
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.AppAlertDialog
+import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSectionCard
 import com.tyranor.next.ui.common.AppSectionNote
@@ -81,7 +88,11 @@ import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
 import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import android.widget.Toast
+
+private fun RuntimeModuleSettingsEntry.lazyListKey(): String = when (this) {
+    is RuntimeModuleSettingsEntry.Item -> spec.key
+    is RuntimeModuleSettingsEntry.Card -> "card:${spec.key}"
+}
 
 /** Dynamic, per-game settings declared by a bound third-party runtime module. */
 @Composable
@@ -168,14 +179,16 @@ private fun RuntimeModuleSettingsView(
         val item = currentSettings?.items?.firstOrNull { it.key == key }
         val dirtyDraft = baselineJson != null && draftJson != baselineJson
         val conflict = dirtyDraft && draftFingerprint != null && draftFingerprint != currentSettings?.fingerprint
-        if (item == null || !bindingValid || !descriptorConfirmed || loadError || conflict ||
-            !isRuntimeModuleSettingPathRequestCompatible(fingerprint, type, currentSettings.fingerprint, item.type) ||
-            !RuntimeModuleSettingsParser.isValidValue(item, path)
-        ) {
-            false
-        } else {
-            changeOverride(item, path, draftJson, fingerprint)
-            true
+        when {
+            !bindingValid || !descriptorConfirmed || loadError -> RuntimeModulePathSelectionResult.BINDING_CHANGED
+            item == null || currentSettings == null || conflict ||
+                !isRuntimeModuleSettingPathRequestCompatible(fingerprint, type, currentSettings.fingerprint, item.type) ->
+                RuntimeModulePathSelectionResult.DESCRIPTION_CHANGED
+            !RuntimeModuleSettingsParser.isValidValue(item, path) -> RuntimeModulePathSelectionResult.INVALID_PATH
+            else -> {
+                changeOverride(item, path, draftJson, fingerprint)
+                RuntimeModulePathSelectionResult.APPLIED
+            }
         }
     }
 
@@ -241,7 +254,7 @@ private fun RuntimeModuleSettingsView(
     }
 
     if (!inBook) BackHandler(enabled = dirty || pathPicker.busy) {
-        if (!pathPicker.busy) showUnsavedDialog = true
+        if (pathPicker.busy) pathPicker.invalidatePendingRequest() else showUnsavedDialog = true
     }
     LaunchedEffect(backRequested, dirty, pathPicker.busy) {
         if (backRequested && !dirty && !pathPicker.busy) {
@@ -340,7 +353,7 @@ private fun RuntimeModuleSettingsView(
 
     @Composable
     fun RuntimeSettingsList(
-        pickFiles: ((com.tyranor.next.core.engine.runtime.RuntimeModuleFileImportSpec) -> Unit)?,
+        pickFiles: ((RuntimeModuleFileImportSpec) -> Unit)?,
         modifier: Modifier,
         contentPadding: PaddingValues,
     ) {
@@ -411,7 +424,7 @@ private fun RuntimeModuleSettingsView(
                         overridden = draft.has(item.key),
                         resolvingPath = pathPicker.resolvingKey == item.key,
                         enabled = !saveRunning && bindingValid && descriptorConfirmed &&
-                            (!item.type.isPathSetting || (pathPickerReady && !loadError && !pathPicker.busy)),
+                            (!item.type.isPathSetting || (pathPickerReady && !loadError && !pathPicker.busy && pathPicker.canPick)),
                         onChange = { value -> changeOverride(item, value) },
                         onEdit = {
                             if (item.type.isPathSetting) {
@@ -425,9 +438,7 @@ private fun RuntimeModuleSettingsView(
                         onRestore = { changeOverride(item, null) },
                     )
                 }
-                items(settings.entries, key = { entry ->
-                    if (entry is RuntimeModuleSettingsEntry.Item && entry.spec.type.isPathSetting) "path:${entry.key}" else entry.key
-                }) { entry ->
+                items(settings.entries, key = { it.lazyListKey() }) { entry ->
                     AppSectionCard(
                         modifier = Modifier.then(listItemMotion()).pressSquishGroup(),
                         title = (entry as? RuntimeModuleSettingsEntry.Card)?.spec?.title,
@@ -445,10 +456,10 @@ private fun RuntimeModuleSettingsView(
             if (bindingValid && descriptorConfirmed && !loadError) {
                 items(module?.fileImports.orEmpty(), key = { "runtime_file_import:${it.key}" }) { item ->
                     val enabled = pickFiles != null && !loading && !saveRunning
-                    com.tyranor.next.ui.common.AppSectionCard(
+                    AppSectionCard(
                         modifier = Modifier.pressSquishGroup().then(listItemMotion()),
                     ) {
-                        com.tyranor.next.ui.common.AppNavItem(
+                        AppNavItem(
                             title = item.title,
                             summary = stringResource(R.string.runtime_file_import_destination, item.displayPath),
                             drawSurface = false,
@@ -465,15 +476,17 @@ private fun RuntimeModuleSettingsView(
     if (inBook) {
         AppAlertDialog(
             onDismissRequest = {
-                if (!saveRunning && !pathPicker.busy) {
+                if (!saveRunning && pathPicker.busy) {
+                    pathPicker.invalidatePendingRequest()
+                } else if (!saveRunning) {
                     if (dirty) showUnsavedDialog = true else onDismiss()
                 }
             },
-            dismissEnabledNow = { !saveRunning && !pathPicker.busy },
+            dismissEnabledNow = { !saveRunning },
             title = { Text(stringResource(R.string.runtime_settings_title), style = MaterialTheme.typography.titleMedium) },
             text = {
                 ShelfBookLeafBackHandler(enabled = dirty || pathPicker.busy) {
-                    if (!pathPicker.busy) showUnsavedDialog = true
+                    if (pathPicker.busy) pathPicker.invalidatePendingRequest() else showUnsavedDialog = true
                 }
                 MiuixSettingsTheme {
                     RuntimeSettingsList(
@@ -487,8 +500,12 @@ private fun RuntimeModuleSettingsView(
             dismissButton = {
                 val exit = LocalDialogExit.current
                 CompositionLocalProvider(LocalDialogExit provides null) {
-                    DialogTextButton(text = stringResource(R.string.common_close), enabled = !saveRunning && !pathPicker.busy) {
-                        if (saveRunning || pathPicker.busy) return@DialogTextButton
+                    DialogTextButton(text = stringResource(R.string.common_close), enabled = !saveRunning) {
+                        if (saveRunning) return@DialogTextButton
+                        if (pathPicker.busy) {
+                            pathPicker.invalidatePendingRequest()
+                            return@DialogTextButton
+                        }
                         if (dirty) {
                             showUnsavedDialog = true
                         } else if (exit != null) {
@@ -512,16 +529,16 @@ private fun RuntimeModuleSettingsView(
             ProvideEntrance {
                 MiuixScaffold(
                     modifier = Modifier.fillMaxSize().skipEntranceOnDrag(),
-                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets(0.dp),
                     topBar = {
                         AppSecondaryTopBar(
                             title = game.title,
-                            background = androidx.compose.ui.graphics.Color.Transparent,
+                            background = Color.Transparent,
                             contentColor = PageTextColor,
                             trailing = {
                                 if (canSave) TopBarIcon(
-                                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_save),
+                                    painter = painterResource(R.drawable.ic_save),
                                     contentDescription = stringResource(R.string.runtime_settings_save),
                                     tint = MiuixTheme.colorScheme.primary,
                                     onClick = ::saveNow,
@@ -612,7 +629,7 @@ private fun RuntimeSettingRow(
     onRestore: () -> Unit,
 ) {
     key(item.key) {
-        val inBook = com.tyranor.next.theme.LocalShelfBookLeaf.current
+        val inBook = LocalShelfBookLeaf.current
         val bodyPad = if (inBook) Modifier.fillMaxWidth().padding(vertical = 4.dp) else Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
         Column(bodyPad) {
             when (item.type) {
@@ -649,7 +666,7 @@ private fun RuntimeSettingRow(
                             enabled = enabled,
                         ) { picked -> picked.toIntOrNull()?.takeIf { it != current }?.let(onChange) }
                     } else {
-                        com.tyranor.next.ui.common.AppNavItem(
+                        AppNavItem(
                             title = item.title,
                             summary = value.toString(),
                             drawSurface = false,
@@ -669,7 +686,7 @@ private fun RuntimeSettingRow(
                     } else if (value == "" && item.type == RuntimeModuleSettingItemSpec.Type.FOLDER) {
                         stringResource(R.string.runtime_settings_choose_folder)
                     } else value.toString()
-                    com.tyranor.next.ui.common.AppNavItem(
+                    AppNavItem(
                         title = item.title,
                         summary = summary,
                         drawSurface = false,
@@ -693,13 +710,13 @@ private fun RuntimeSettingRow(
 
 @Composable
 private fun StatusCard(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
-    val inBook = com.tyranor.next.theme.LocalShelfBookLeaf.current
-    com.tyranor.next.ui.common.AppSectionCard {
+    val inBook = LocalShelfBookLeaf.current
+    AppSectionCard {
         Column(Modifier.fillMaxWidth().padding(if (inBook) 4.dp else 16.dp)) {
             Text(
                 text,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (inBook) com.tyranor.next.theme.CurrentBookPaperPalette.ink else TextColor,
+                color = if (inBook) CurrentBookPaperPalette.ink else TextColor,
             )
             if (action != null && onAction != null) NoRippleTextButton(text = action, onClick = onAction)
         }

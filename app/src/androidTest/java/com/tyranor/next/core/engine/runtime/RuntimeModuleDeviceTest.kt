@@ -121,7 +121,7 @@ class RuntimeModuleDeviceTest {
 
     private fun withFixture(action: suspend (Context, ScanGame, ScanGame) -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(context.packageName == "com.tyranor.next.ethornelltest") { "Isolated application required" }
+        check(context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE) { "Isolated application required" }
         check(InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true") { "Explicit opt-in required" }
         check(Environment.isExternalStorageManager()) { "Grant file access to the isolated test application" }
         val originalEnabled = MODULE in AppSettingsStore.getEnabledRuntimeModules(context)

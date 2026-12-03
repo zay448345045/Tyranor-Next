@@ -267,7 +267,8 @@ class RuntimeModuleCapabilitiesTest {
         fun spec(default: Boolean) = RuntimeModuleManifestParser.parse(
             """{"settings":{"version":1,"items":[{"key":"flag","type":"boolean","title":"Flag","default":$default}]}}""",
         )!!.settings!!
-        // Fingerprint produced by the original flat v1 parser with the repository's JVM org.json.
+        // Recompute this golden value if org.json changes its canonical JSONObject serialization.
+        // It also anchors compatibility with the original flat v1 parser.
         assertEquals("aa606c11cacc0ea7522e29fdd4b43a4a19ea37306e2359d3db4e2e2195d58c10", spec(false).fingerprint)
         assertTrue(spec(false).fingerprint != spec(true).fingerprint)
     }
