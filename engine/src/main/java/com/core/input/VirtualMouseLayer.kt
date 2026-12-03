@@ -1,4 +1,4 @@
-package com.core.rpgmaker
+package com.core.input
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -7,30 +7,33 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import java.util.Locale
 
 /**
- * WebView 虚拟鼠标层（RPG Maker MV/MZ 专用，见 issue #25）。
+ * 通用虚拟鼠标层（触摸驱动的浮动光标 + 手势，原 RPG Maker/Tyrano 实现在 issue #25 引入）。
  *
- * 手势语义（通用虚拟鼠标范式）：
+ * 手势语义：
  *  - 手柄：可拖动悬浮圆钮，单击切换光标模式，位置持久化。
  *  - 光标模式：
  *      单指拖动        → 相对移动光标（Wine 式，hover 跟随）
  *      单指快速点按    → 左键点击
- *      双指上下滑动    → 滚轮（作用于光标处窗口）
+ *      双指上下滑动    → 滚轮
  *      单指长按 350ms  → 右键点击
  *      双指快速点按    → 右键点击
- *  - 光标关闭时除手柄区域一律放行 WebView（触屏零干扰）。
+ *  - 光标关闭时除手柄区域一律放行（触屏零干扰）。
  *
- * 合成事件经 [dispatchJs] 调用注入的 `window.__tnMouse`（坐标为 CSS 像素），
- * move/wheel 按 ~16ms 批量刷新以降低 IPC 频率。
+ * 事件经 [VirtualMouseSink] 出口派发（视图像素；move/wheel 按 ~16ms 批量刷新）。
+ * 真实鼠标（[InputDevice.SOURCE_MOUSE]）一律放行给宿主，不与虚拟光标争抢。
  */
-class VirtualMouseLayer(
+class VirtualMouseLayer @JvmOverloads constructor(
     context: Context,
-    private val dispatchJs: (String) -> Unit,
+    private val sink: VirtualMouseSink,
+    prefsName: String = PREFS_NAME,
+    private val defaultHandleNx: Float = 0.055f,
+    private val defaultHandleNy: Float = 0.48f,
 ) : View(context) {
 
     private companion object {
@@ -41,9 +44,10 @@ class VirtualMouseLayer(
         const val FLUSH_INTERVAL_MS = 16L
         const val HANDLE_RADIUS_DP = 23f
         const val CURSOR_SCALE_DP = 1.2f
-        const val PREFS = "tyrano_virtual_mouse"
+        const val PREFS_NAME = "tyrano_virtual_mouse"
         const val KEY_HANDLE_X = "handle_nx"
         const val KEY_HANDLE_Y = "handle_ny"
+        const val TAG = "VirtualMouse"
 
         // 手势状态机
         const val STATE_IDLE = 0      // 无手势
@@ -57,7 +61,7 @@ class VirtualMouseLayer(
 
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     /** 手柄圆钮半径（px） */
     private val handleR = HANDLE_RADIUS_DP * density
@@ -76,6 +80,7 @@ class VirtualMouseLayer(
     private var p1x = 0f; private var p1y = 0f
     private var p2x = 0f; private var p2y = 0f
     private var lastCx = 0f; private var lastCy = 0f // 双指质心
+    private var wheelStartX = 0f; private var wheelStartY = 0f // 双指滚轮起始质心（判定 moved）
     private var sx = 0f; private var sy = 0f
     private var moved = false
     private var handleDrag = false
@@ -83,9 +88,9 @@ class VirtualMouseLayer(
     private var downAt = 0L
     private var twoFingerAt = 0L
 
-    // ---- 合成事件批量刷新 ----
-    private var pendingCssX = Float.NaN
-    private var pendingCssY = 0f
+    // ---- 合成事件批量刷新（视图像素） ----
+    private var pendingX = Float.NaN
+    private var pendingY = 0f
     private var pendingWheelDelta = 0f
     private var flushPosted = false
 
@@ -118,7 +123,7 @@ class VirtualMouseLayer(
         if (state == STATE_PENDING && !moved) {
             state = STATE_CONSUMED
             invalidate()
-            js("rclick", cnx * width / density, cny * height / density)
+            sink.rightClick(cursorX(), cursorY())
         }
     }
     private val flushRunnable = Runnable {
@@ -126,7 +131,37 @@ class VirtualMouseLayer(
         flushNow()
     }
 
-    /** 清除手势状态、取消延迟任务、释放 JS 按压；reset / onSizeChanged 共用。 */
+    /** 光标模式是否开启（手柄的开启/关闭状态）。 */
+    val isActive: Boolean get() = active
+
+    /** 切换光标模式；宿主菜单可调用。 */
+    fun setActive(on: Boolean) {
+        if (active == on) return
+        active = on
+        android.util.Log.i(TAG, "virtual mouse " + if (on) "ON" else "OFF")
+        if (on) {
+            // 未布局（width/height 为 0）时不要发送 (0,0)：等 onSizeChanged 补发居中位置。
+            if (width > 0 && height > 0) {
+                pendingX = cursorX()
+                pendingY = cursorY()
+                flushNow()
+            }
+        } else {
+            // 关闭时先取消进行中的手势与长按任务，再按出口契约释放按压：
+            // 否则按下后 350ms 内关闭，长按回调不检查 active，仍会补发一次右键。
+            cancelGesture()
+            sink.cancel()
+        }
+        invalidate()
+    }
+
+    fun toggleActive() = setActive(!active)
+
+    private fun cursorX(): Float = cnx * width
+
+    private fun cursorY(): Float = cny * height
+
+    /** 清除手势状态与延迟任务；不调用 sink，需要释放按压的调用方自行补 sink.cancel()。 */
     private fun cancelGesture() {
         removeCallbacks(longPressRunnable)
         removeCallbacks(flushRunnable)
@@ -134,15 +169,23 @@ class VirtualMouseLayer(
         state = STATE_IDLE
         pid1 = -1
         pid2 = -1
-        pendingCssX = Float.NaN
+        pendingX = Float.NaN
         pendingWheelDelta = 0f
     }
 
     /** 页面重载 / 退后台时复位手势，但保留光标开关与位置。 */
     fun reset() {
         cancelGesture()
-        js("cancel")
+        sink.cancel()
         invalidate()
+    }
+
+    /** 重新向出口同步一次当前光标位置（surface 重建 / 后台恢复后使用）。 */
+    fun syncCursor() {
+        if (!active || width <= 0 || height <= 0) return
+        pendingX = cursorX()
+        pendingY = cursorY()
+        flushNow()
     }
 
     // ============================================================ 绘制
@@ -151,27 +194,37 @@ class VirtualMouseLayer(
         super.onSizeChanged(w, h, ow, oh)
         if (w <= 0 || h <= 0) return
         if (hx < 0f) {
-            hx = prefs.getFloat(KEY_HANDLE_X, 0.055f) * w
-            // 默认 0.48：避开触屏手柄左上开关区（~0-36%）与左下摇杆区（~60%+）
-            hy = prefs.getFloat(KEY_HANDLE_Y, 0.48f) * h
+            hx = prefs.getFloat(KEY_HANDLE_X, defaultHandleNx) * w
+            // 默认位置由宿主指定：Web 宿主沿用 0.055/0.48；Ethornell 避开虚拟按键 FAB。
+            hy = prefs.getFloat(KEY_HANDLE_Y, defaultHandleNy) * h
         }
-        hx = hx.coerceIn(handleR, w - handleR)
-        hy = hy.coerceIn(handleR, h - handleR)
-        // 屏幕旋转后尺寸变化：将 handle 坐标归一化再按新尺寸计算，
-        // 保持手柄在屏幕上的相对位置；然后清除残留手势、重置光标到中心。
+        // 极窄布局（宽/高小于手柄直径）时保证 coerceIn 的区间有效。
+        val maxX = (w - handleR).coerceAtLeast(handleR)
+        val maxY = (h - handleR).coerceAtLeast(handleR)
         if (ow > 0 && oh > 0 && (w != ow || h != oh)) {
-            hx = (hx / ow * w).coerceIn(handleR, w - handleR)
-            hy = (hy / oh * h).coerceIn(handleR, h - handleR)
+            // 屏幕旋转后尺寸变化：先按旧尺寸归一化，再按新尺寸夹取，保持相对位置。
+            hx = (hx / ow * w).coerceIn(handleR, maxX)
+            hy = (hy / oh * h).coerceIn(handleR, maxY)
             cancelGesture()
             cnx = 0.5f
             cny = 0.5f
             if (active) {
-                pendingCssX = cnx * w / density
-                pendingCssY = cny * h / density
+                pendingX = cursorX()
+                pendingY = cursorY()
                 flushNow()
             }
-            invalidate()
+        } else {
+            hx = hx.coerceIn(handleR, maxX)
+            hy = hy.coerceIn(handleR, maxY)
+            // 首次布局（ow/oh 为 0）：setActive(true) 可能发生在 width=0 时被跳过，
+            // 这里补发一次光标位置，避免 native 侧停留在 (0,0)。
+            if (active && pendingX.isNaN()) {
+                pendingX = cursorX()
+                pendingY = cursorY()
+                flushNow()
+            }
         }
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -220,6 +273,8 @@ class VirtualMouseLayer(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // 真实鼠标交给宿主自己的鼠标通道，虚拟光标不参与。
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (pid1 != -1) return false
@@ -239,7 +294,7 @@ class VirtualMouseLayer(
                 }
                 if (!active) {
                     pid1 = -1
-                    return false // 放行给 WebView：触屏模式零干扰
+                    return false // 放行给宿主：触屏模式零干扰
                 }
                 parent?.requestDisallowInterceptTouchEvent(true)
                 state = STATE_PENDING
@@ -257,6 +312,8 @@ class VirtualMouseLayer(
                         updatePointer(event, pid2)
                         lastCx = (p1x + p2x) / 2f
                         lastCy = (p1y + p2y) / 2f
+                        wheelStartX = lastCx
+                        wheelStartY = lastCy
                         twoFingerAt = System.currentTimeMillis()
                         state = STATE_WHEEL
                         invalidate()
@@ -289,8 +346,8 @@ class VirtualMouseLayer(
                     STATE_DRAG -> {
                         cnx = (cnx + (p1x - lastCx) * CURSOR_SENS / width).coerceIn(0f, 1f)
                         cny = (cny + (p1y - lastCy) * CURSOR_SENS / height).coerceIn(0f, 1f)
-                        pendingCssX = cnx * width / density
-                        pendingCssY = cny * height / density
+                        pendingX = cursorX()
+                        pendingY = cursorY()
                         scheduleFlush()
                         invalidate()
                     }
@@ -298,8 +355,13 @@ class VirtualMouseLayer(
                         val cxNow = (p1x + p2x) / 2f
                         val cyNow = (p1y + p2y) / 2f
                         val dy = cyNow - lastCy
-                        if (Math.hypot((cxNow - lastCx).toDouble(), dy.toDouble()) > touchSlop) moved = true
-                        pendingWheelDelta += -dy * WHEEL_SENS / density
+                        // 用相对起始质心的累计位移判定拖动，避免慢速/高刷下逐帧位移小于 slop
+                        // 被误判为双指点按。
+                        if (!moved && Math.hypot((cxNow - wheelStartX).toDouble(), (cyNow - wheelStartY).toDouble()) > touchSlop) {
+                            moved = true
+                        }
+                        // 未越过 slop 前不累加滚轮，避免双指抖动被当成滚轮档位。
+                        if (moved) pendingWheelDelta += -dy * WHEEL_SENS
                         scheduleFlush()
                     }
                 }
@@ -310,48 +372,53 @@ class VirtualMouseLayer(
 
             MotionEvent.ACTION_POINTER_UP -> {
                 val upId = event.getPointerId(event.actionIndex)
-                if (state == STATE_WHEEL && (upId == pid1 || upId == pid2)) {
-                    flushNow()
-                    // 双指快速点按（几乎未移动）= 右键
-                    if (!moved && System.currentTimeMillis() - twoFingerAt < TWO_FINGER_TAP_MS) {
-                        js("rclick", cnx * width / density, cny * height / density)
+                when {
+                    state == STATE_WHEEL && (upId == pid1 || upId == pid2) -> {
+                        flushNow()
+                        // 双指快速点按（几乎未移动）= 右键
+                        if (!moved && System.currentTimeMillis() - twoFingerAt < TWO_FINGER_TAP_MS) {
+                            sink.rightClick(cursorX(), cursorY())
+                        }
+                        state = STATE_COOLDOWN
+                        if (upId == pid2) pid2 = -1 else pid1 = pid2.also { pid2 = -1 }
                     }
-                    state = STATE_COOLDOWN
-                    if (upId == pid2) pid2 = -1 else pid1 = pid2.also { pid2 = -1 }
+                    state == STATE_COOLDOWN && (upId == pid1 || upId == pid2) -> {
+                        // 收尾阶段：逐指清除，最后的 ACTION_UP 统一复位。
+                        if (upId == pid1) pid1 = -1 else pid2 = -1
+                    }
+                    upId == pid1 -> finishSinglePointerGesture()
+                    upId == pid2 -> pid2 = -1
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val upId = event.getPointerId(event.actionIndex)
-                // 只处理被跟踪手指的抬起；未跟踪手指（第三指等）忽略
-                if (event.actionMasked == MotionEvent.ACTION_CANCEL ||
-                    upId == pid1 || upId == pid2
-                ) {
-                    removeCallbacks(longPressRunnable)
-                    val quick = !moved && state == STATE_PENDING &&
+                val tracked = upId == pid1 || upId == pid2
+                removeCallbacks(longPressRunnable)
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val quick = tracked && !moved && state == STATE_PENDING &&
                         System.currentTimeMillis() - downAt < LONG_PRESS_MS
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        if (state == STATE_HANDLE && !handleDrag) {
-                            setActive(!active)
-                        } else if (quick && active) {
-                            flushNow()
-                            js("click", cnx * width / density, cny * height / density)
-                        } else if (active) {
-                            flushNow() // 拖动/滚轮收尾：立即派发剩余增量，不等 16ms 队列
-                        }
+                    if (tracked && state == STATE_HANDLE && !handleDrag) {
+                        setActive(!active)
+                    } else if (quick && active) {
+                        flushNow()
+                        sink.click(cursorX(), cursorY())
+                    } else if (tracked && active) {
+                        flushNow() // 拖动/滚轮收尾：立即派发剩余增量，不等 16ms 队列
                     }
-                    if (state == STATE_HANDLE && handleDrag) {
+                    if (tracked && state == STATE_HANDLE && handleDrag) {
                         prefs.edit()
                             .putFloat(KEY_HANDLE_X, hx / width)
                             .putFloat(KEY_HANDLE_Y, hy / height)
                             .apply()
                     }
-                    state = STATE_IDLE
-                    pid1 = -1
-                    pid2 = -1
-                    invalidate()
                 }
+                // ACTION_UP 必然是最后一个指针抬起，ACTION_CANCEL 表示系统取消：
+                // 两种情况都无条件复位，避免未跟踪指针（第三指等）导致 pid1 永久残留、
+                // 后续触摸被整体放行；CANCEL 同时清掉待刷新 move/wheel。
+                cancelGesture()
+                invalidate()
                 return true
             }
         }
@@ -365,26 +432,27 @@ class VirtualMouseLayer(
         else if (id == pid2) { p2x = event.getX(idx); p2y = event.getY(idx) }
     }
 
+    /** 单指/手柄手势中途抬起主指：收尾位移、保存手柄位置并复位状态。 */
+    private fun finishSinglePointerGesture() {
+        removeCallbacks(longPressRunnable)
+        if (state == STATE_DRAG) flushNow()
+        if (state == STATE_HANDLE && handleDrag) {
+            prefs.edit()
+                .putFloat(KEY_HANDLE_X, hx / width)
+                .putFloat(KEY_HANDLE_Y, hy / height)
+                .apply()
+        }
+        cancelGesture()
+        invalidate()
+    }
+
     override fun onDetachedFromWindow() {
         removeCallbacks(longPressRunnable)
         removeCallbacks(flushRunnable)
         super.onDetachedFromWindow()
     }
 
-    private fun setActive(on: Boolean) {
-        active = on
-        android.util.Log.i("TyranoMouse", "virtual mouse " + if (on) "ON" else "OFF")
-        if (on) {
-            pendingCssX = cnx * width / density
-            pendingCssY = cny * height / density
-            flushNow()
-        } else {
-            pendingCssX = Float.NaN
-        }
-        invalidate()
-    }
-
-    // ============================================================ JS 派发
+    // ============================================================ 事件派发
 
     private fun scheduleFlush() {
         if (flushPosted) return
@@ -393,29 +461,14 @@ class VirtualMouseLayer(
     }
 
     private fun flushNow() {
-        if (!java.lang.Float.isNaN(pendingCssX)) {
-            js("move", pendingCssX, pendingCssY)
-            pendingCssX = Float.NaN
+        if (!java.lang.Float.isNaN(pendingX)) {
+            sink.move(pendingX, pendingY)
+            pendingX = Float.NaN
         }
         if (pendingWheelDelta != 0f) {
-            js("wheel", pendingWheelDelta, cnx * width / density, cny * height / density)
+            sink.wheel(pendingWheelDelta, cursorX(), cursorY())
             pendingWheelDelta = 0f
         }
-    }
-
-    /** 派发 `window.__tnMouse.<op>(args...)`；NaN/Inf 防御。 */
-    private fun js(op: String, vararg args: Float) {
-        val sb = StringBuilder("window.__tnMouse&&window.__tnMouse.").append(op).append('(')
-        args.forEachIndexed { i, v ->
-            if (i > 0) sb.append(',')
-            val f = if (v.isNaN() || v.isInfinite()) 0f else v
-            sb.append(String.format(Locale.US, "%.1f", f))
-        }
-        sb.append(')')
-        if (op != "move") {
-            android.util.Log.d("TyranoMouse", "dispatch ${sb.substring(sb.indexOf('.') + 1)}")
-        }
-        dispatchJs(sb.toString())
     }
 
     private fun inHandle(x: Float, y: Float): Boolean =

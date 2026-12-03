@@ -83,6 +83,12 @@ while paused is dropped and is not replayed on resume. Android/canonical keycode
 explicitly mapped to Windows descriptors. Back opens a host menu with reachable
 right-click, backlog, and a separate exit confirmation; exit then requests the
 runtime's game-close semantics rather than killing it.
+The same menu toggles an optional virtual mouse layer (default hidden; prefs
+`ethornell_virtual_mouse`): single-finger drag moves the cursor relatively, tap is
+left click, a 350 ms long press or a two-finger quick tap is right click, and a
+two-finger vertical drag scrolls (40 dp per notch, remainder kept). Real mouse
+input always passes through; closing the layer restores direct touch outside the
+floating handle.
 Only once Closed and native destroy ACK have completed (or initialization failed
 and cleanup completed without a runtime), the host clears its registry, finishes
 the task and terminates its pre-verified own process. This prevents an Android-cached

@@ -14,6 +14,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.core.input.VirtualMouseLayer
+import com.core.input.WebVirtualMouseSink
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -252,9 +254,12 @@ class TyranoActivity : Activity() {
         root.addView(browser)
         // 虚拟鼠标层（issue #25）：仅 RPG Maker MV/MZ 需要，叠在 WebView 之上
         if (webGameType == WebGameType.RPG_MV || webGameType == WebGameType.RPG_MZ) {
-            val layer = VirtualMouseLayer(this) { js ->
-                webView?.let { v -> runCatching { v.evaluateJavascript(js, null) } }
-            }
+            val layer = VirtualMouseLayer(
+                this,
+                WebVirtualMouseSink(resources.displayMetrics.density) { js ->
+                    webView?.let { v -> runCatching { v.evaluateJavascript(js, null) } }
+                },
+            )
             virtualMouseLayer = layer
             root.addView(layer, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

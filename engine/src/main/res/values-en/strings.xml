@@ -4,6 +4,8 @@
     <string name="engine_ethornell_failed">Ethornell failed. Check game resources, fonts and the currently supported features.</string>
     <string name="engine_ethornell_game_menu">Open game menu (right click)</string>
     <string name="engine_ethornell_backlog">Backlog (scroll up)</string>
+    <string name="engine_ethornell_virtual_mouse_on">Enable virtual mouse</string>
+    <string name="engine_ethornell_virtual_mouse_off">Disable virtual mouse</string>
     <string name="engine_ethornell_host_request">Game confirmation</string>
     <string name="engine_ethornell_dialog_unavailable">Unable to load input dialog</string>
     <string name="engine_ethornell_dialog_unavailable_detail">The input request from the game is unavailable, so this input can only be cancelled.</string>

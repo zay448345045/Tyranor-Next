@@ -307,3 +307,15 @@ failed identity_sha256=<64hex> token=<session token>
 BGI 游戏目录存档回归使用 `EthornellSaveDeviceTest`（旧私有数据迁入共享存储、ZIP、回滚、限额与门禁）、`EthornellDispatchDeviceTest`、`EthornellStartupActivityTest`，以及 `EthornellDeviceTest#vmWritesAndReopensGameLocalSaveOnSharedStorage`（真实 VM 在外部存储的游戏 `savedata` 写入和重开读取）。该 VM 用例与启动 Activity 用例要求隔离包 `com.tyranor.next.startuptest` 及 `-e startup_test true`。在隔离包的新安装或清理数据后执行；保留的播放器任务会按设计阻止存档管理。设备结果不能代替商业游戏槽位兼容性验收。
 
 公共共享存储的 BGI 写入锁回归包括 `EthornellDeviceTest#publicSharedStorageSupportsExclusiveOpenFileDescriptionLocks`（独立文件描述符互斥与关闭释放）和 `EthornellDeviceTest#vmWritesAndReopensGameLocalSaveOnPublicSharedStorage`（Download 中真实 VM 写入与重开）。二者使用隔离包和 `startup_test=true`，并需为隔离包允许“所有文件访问”；仅创建和删除 UUID 命名的自有夹具。应用专属 `externalFilesDir` 不能替代此公共目录用例，因为两者可能支持不同的锁操作。
+
+## 虚拟鼠标层合成手势
+
+`com.core.input.VirtualMouseLayerMultiTouchTest` 用合成 `MotionEvent` 覆盖单指拖动/点按、长按右键、双指滚动/快速点按、三指后恢复、`ACTION_CANCEL` 清理（move/wheel）、16ms 节流、慢速累计滚动、reset、syncCursor、真实鼠标放行与关闭取消。长按、取消与节流用例通过 `ActivityScenario` + `ComponentActivity` 提供真实窗口（未 attach 的 View 上 `postDelayed` 只入队不调度）。不依赖游戏样本与触摸硬件，使用默认 debug 包：
+
+```bash
+adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s <serial> install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s <serial> shell am instrument -w \
+  -e class com.core.input.VirtualMouseLayerMultiTouchTest \
+  com.tyranor.next.test/androidx.test.runner.AndroidJUnitRunner
+```

@@ -17,6 +17,7 @@ import java.util.function.BooleanSupplier;
 public class EthornellSessionTest {
     private static class Fake implements EthornellSession.Backend {
         final List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        final List<EthornellSession.Input> inputs = Collections.synchronizedList(new ArrayList<>());
         final List<String> answers = Collections.synchronizedList(new ArrayList<>());
         final Queue<EthornellSession.Event> events = new ConcurrentLinkedQueue<>();
         final Set<Long> retried = Collections.synchronizedSet(new HashSet<>());
@@ -34,7 +35,7 @@ public class EthornellSessionTest {
         @Override public void attach(long h, Object s, int w, int height, long g) { calls.add("attach:" + g); }
         @Override public void detach(long h, long g) { calls.add("detach:" + g); }
         @Override public void pause(long h, int mask) { calls.add("pause:" + mask); }
-        @Override public void input(long h, EthornellSession.Input i) { calls.add("input:" + i.kind + ":" + i.code); }
+        @Override public void input(long h, EthornellSession.Input i) { calls.add("input:" + i.kind + ":" + i.code); inputs.add(i); }
         @Override public void step(long h, long now) {
             calls.add("step:" + now);
             if (enteredStep != null) enteredStep.countDown();
@@ -117,6 +118,23 @@ public class EthornellSessionTest {
         assertTrue(backend.calls.contains("pause:5"));
         assertEquals("pause:4", backend.calls.stream().filter(s -> s.startsWith("pause:")).reduce((a,b) -> b).orElse(""));
         assertTrue(backend.calls.contains("input:7:0"));
+        session.close(); await(backend.closed); assertEquals(0, fatals.get());
+    }
+    @Test public void focusPauseDropsMoveUntilCleared() {
+        Fake backend = new Fake(); AtomicInteger fatals = new AtomicInteger();
+        EthornellSession session = start(backend, fatals); await(backend.ready);
+        session.attach(new Object(), 800, 600, 1); resume(session);
+        session.pause(EthornellSession.PAUSE_FOCUS, true);
+        session.input(new EthornellSession.Input(1, 0, 10, 20, 0));
+        session.pause(EthornellSession.PAUSE_FOCUS, false);
+        session.input(new EthornellSession.Input(1, 0, 30, 40, 0));
+        drainPolls(session, backend);
+        long moves = backend.calls.stream().filter(s -> s.equals("input:1:0")).count();
+        assertEquals("焦点暂停期间的 MOVE 应被丢弃，解除后应到达", 1, moves);
+        EthornellSession.Input delivered = backend.inputs.stream()
+                .filter(i -> i.kind == 1).findFirst().orElseThrow(() -> new AssertionError("未交付 MOVE"));
+        assertEquals("交付的应是恢复后的 MOVE x", 30f, delivered.x, 0.01f);
+        assertEquals("交付的应是恢复后的 MOVE y", 40f, delivered.y, 0.01f);
         session.close(); await(backend.closed); assertEquals(0, fatals.get());
     }
     @Test public void staleGenerationNeverReattachesAndDestroyIsIdempotent() {

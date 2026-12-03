@@ -4,6 +4,8 @@
     <string name="engine_ethornell_failed">Ethornell 运行失败；请检查游戏资源、字体与当前支持范围</string>
     <string name="engine_ethornell_game_menu">打开游戏菜单（右键）</string>
     <string name="engine_ethornell_backlog">回看（向上滚动）</string>
+    <string name="engine_ethornell_virtual_mouse_on">开启虚拟鼠标</string>
+    <string name="engine_ethornell_virtual_mouse_off">关闭虚拟鼠标</string>
     <string name="engine_ethornell_host_request">游戏确认</string>
     <string name="engine_ethornell_dialog_unavailable">无法加载输入对话框</string>
     <string name="engine_ethornell_dialog_unavailable_detail">游戏传来的输入内容不可用，只能取消本次输入。</string>
