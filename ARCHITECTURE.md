@@ -104,7 +104,8 @@ CMVS 运行库通过 JNI 请求 `CmvsActivity` 打开、读取或关闭存档备
 
 ### 第三方 APK 运行时模块
 
-`core/engine/runtime` 是独立于 JoiPlay 外置模块注册表与模拟器注册表的子系统，发现时读取 `ExternalEngineModuleRegistry.isRegisteredPackage` 排除内置登记的包，设置中的路径字段复用 `GamePathUtils` 解析本地路径；不进入 `engine/`、不走 JNI、不经过 `EnginePluginBootstrap`。数据流如下：
+`core/engine/runtime` 是独立于 JoiPlay 外置模块注册表与模拟器注册表的子系统，发现时读取 `ExternalEngineModuleRegistry.isRegisteredPackage` 排除内置登记的包，设置中的路径字段复用 `GamePathUtils` 解析本地路径；`home:` 文档路径映射还直接读取 engine 模块中的 Kotlin helper `bridge.PrimaryStorageRoot`。
+模块实现留在 app 的 core 层，不进入 `engine/` 宿主、不走 JNI、不经过 `EnginePluginBootstrap`。数据流如下：
 
 1. `RuntimeModuleDiscovery` 通过 Manifest `<queries>` 声明的 `com.tyranor.runtime.action.LAUNCH` 查询可见应用，只保留 `com.tyranor.runtime.` 前缀，并排除内置注册表已登记的包（当前为 Ren'Py 8.6 运行时）；每个包选择一个入口 Activity，并容错读取 `com.tyranor.runtime.MANIFEST` 指向的 `res/raw` JSON（`RuntimeModuleDescriptor` / `RuntimeModuleScanSpec`）。不申请 `QUERY_ALL_PACKAGES`，不校验签名或版本。
 2. `RuntimeModuleRegistry` 保存发现快照与 `AppSettingsStore.KEY_RUNTIME_MODULE_ENABLED`（StringSet，默认空集），经 `StateFlow` 提供给 `ui/runtime/EngineModuleManagementScreen`；刷新、启用/禁用与扫描索引构建在同一互斥区内串行。新模块默认关闭，启用只写开关。

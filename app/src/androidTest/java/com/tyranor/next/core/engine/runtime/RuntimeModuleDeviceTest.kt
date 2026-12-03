@@ -109,7 +109,7 @@ class RuntimeModuleDeviceTest {
         assertEquals("Fixture", received.getString("player_name"))
         assertEquals(filePath, received.getString("config_file"))
         assertEquals(folderPath, received.getString("data_folder"))
-        assertFalse(received.has("display"))
+        assertFalse(received.has("paths"))
         val finishLabel = moduleResources.getString(moduleResources.getIdentifier("finish", "string", MODULE))
         clickText(finishLabel)
         assertTrue(SaveSyncRuntime.pendingExternalExitConfirmations(context).any { it.uri == game.uri })
