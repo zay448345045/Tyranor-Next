@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.key
@@ -182,7 +183,12 @@ fun MainScreen(
   val requestedIndex = coachPage?.coerceIn(tabItems.indices) ?: selectedIndex
   val activeIndex = if (!homePageEnabled && requestedIndex == 0) 1 else requestedIndex
   val libraryViewModel: MainLibraryViewModel = viewModel()
-  val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+  // 只持有 State 对象、不在这里读值：库数据每次更新（扫描 / 封面 / 搜索）都只让真正读它的页面
+  // （首页、游戏页、引擎页的存储概览）重组，不会把 MainScreen 与五个常驻标签页的调用点整片重跑
+  // （冷启动第 2 帧约 40ms 的 recompose 尖刺就来自这里）。
+  val libraryState = libraryViewModel.uiState.collectAsStateWithLifecycle()
+  // 引擎页存储概览只在它自己那一项里读这个值：库变化不会让隐藏的引擎页整页重组。
+  val gameCount: () -> Int = remember(libraryState) { { libraryState.value.games.size } }
   val interactScope = rememberCoroutineScope()
   var pendingSaveSync by remember { mutableStateOf<Job?>(null) }
   var pendingModuleReconcile by remember { mutableStateOf<Job?>(null) }
@@ -249,26 +255,12 @@ fun MainScreen(
   BackHandler { hostActivity?.leaveMainScreen() }
   // 页面区里的抽屉与弹窗（AppAlertDialog）升起时，页面区只褪色、不再上下翻折
   val overlayBackdrop = rememberSheetBackdrop()
-  val cleanupError = libraryState.cleanupError
-  if (cleanupError != null || libraryState.copyCleanupPending) {
-    val cleanupMessage = if (cleanupError != null) {
-      stringResource(R.string.settings_systemnnn_copy_cleanup_schedule_failed, libraryState.cleanupGameTitle.orEmpty(),
-        stringResource(cleanupError.syncErrorResource()))
-    } else {
-      stringResource(R.string.settings_systemnnn_copy_cleanup_pending)
-    }
-    CompositionLocalProvider(LocalSheetBackdrop provides overlayBackdrop) {
-      AppAlertDialog(
-        onDismissRequest = libraryViewModel::dismissCleanupError,
-        title = { Text(stringResource(R.string.save_operation_failed), style = MaterialTheme.typography.titleMedium) },
-        text = { Text(cleanupMessage, style = MaterialTheme.typography.bodyMedium) },
-        textScrollEnabled = true,
-        confirmButton = {
-          DialogTextButton(stringResource(R.string.common_confirm), onClick = libraryViewModel::dismissCleanupError)
-        },
-      )
-    }
-  }
+  // 清理提示放在独立作用域里读库状态：它自己的开关变化不牵动本页与五个常驻页面。
+  LibraryCleanupDialog(
+    state = libraryState,
+    overlay = overlayBackdrop,
+    onDismiss = libraryViewModel::dismissCleanupError,
+  )
   // 首页样式：Web 首页参与绘制期间底栏改用仅背景采样源（见 webHomeInvolved）
   val homeStyle by AppSettingsStore.homeStyleState.collectSettingAsState()
   // 液态玻璃两档共用同一套宿主准备（录制采样层、转场重定向、底部留白）
@@ -477,6 +469,7 @@ fun MainScreen(
             tabEntrances = tabEntrances,
             homePageEnabled = homePageEnabled,
             libraryState = libraryState,
+            gameCount = gameCount,
             libraryViewModel = libraryViewModel,
             onCoachAnchorChanged = onCoachAnchorChanged,
             overlay = overlayBackdrop,
@@ -494,6 +487,7 @@ fun MainScreen(
           tabEntrances = tabEntrances,
           homePageEnabled = homePageEnabled,
           libraryState = libraryState,
+          gameCount = gameCount,
           libraryViewModel = libraryViewModel,
           onCoachAnchorChanged = onCoachAnchorChanged,
           overlay = overlayBackdrop,
@@ -599,6 +593,38 @@ fun MainScreen(
 }
 
 /**
+ * 库清理失败 / 待执行提示。单独成作用域读取库状态：提示的开关只在需要时重组这一块，
+ * 不让高频的库更新（扫描进度、封面回填、搜索命中）把 [MainScreen] 与五个常驻标签页整片重跑。
+ */
+@Composable
+private fun LibraryCleanupDialog(
+  state: State<MainLibraryUiState>,
+  overlay: SheetBackdrop,
+  onDismiss: () -> Unit,
+) {
+  val libraryState = state.value
+  val cleanupError = libraryState.cleanupError
+  if (cleanupError == null && !libraryState.copyCleanupPending) return
+  val cleanupMessage = if (cleanupError != null) {
+    stringResource(R.string.settings_systemnnn_copy_cleanup_schedule_failed, libraryState.cleanupGameTitle.orEmpty(),
+      stringResource(cleanupError.syncErrorResource()))
+  } else {
+    stringResource(R.string.settings_systemnnn_copy_cleanup_pending)
+  }
+  CompositionLocalProvider(LocalSheetBackdrop provides overlay) {
+    AppAlertDialog(
+      onDismissRequest = onDismiss,
+      title = { Text(stringResource(R.string.save_operation_failed), style = MaterialTheme.typography.titleMedium) },
+      text = { Text(cleanupMessage, style = MaterialTheme.typography.bodyMedium) },
+      textScrollEnabled = true,
+      confirmButton = {
+        DialogTextButton(stringResource(R.string.common_confirm), onClick = onDismiss)
+      },
+    )
+  }
+}
+
+/**
  * 主界面可见页常驻组合（默认五页；应用设置关闭首页后为四页）：隐藏页只保留已测量节点且 alpha=0，
  * 切换时不再重建游戏网格/Miuix 设置页；
  * 中间 Tab 的 alpha 在任意状态均为 0，跨页时只显示起点和终点的直接水平动画。
@@ -623,7 +649,8 @@ private fun ColumnScope.MainTabPages(
   tabMotion: List<MainTabMotion>,
   tabEntrances: List<EntranceState>,
   homePageEnabled: Boolean,
-  libraryState: MainLibraryUiState,
+  libraryState: State<MainLibraryUiState>,
+  gameCount: () -> Int,
   libraryViewModel: MainLibraryViewModel,
   onCoachAnchorChanged: (Int, Rect) -> Unit,
   overlay: SheetBackdrop,
@@ -658,7 +685,7 @@ private fun ColumnScope.MainTabPages(
               when (page) {
                 0 -> HomeScreen(
                   modifier = Modifier.fillMaxSize(),
-                  libraryState = libraryState,
+                  libraryState = libraryState.value,
                   onGameUpdated = libraryViewModel::replaceGame,
                   onGameCoverUpdated = libraryViewModel::applyCoverUpdate,
                   onGameRenamed = libraryViewModel::renameGame,
@@ -672,7 +699,7 @@ private fun ColumnScope.MainTabPages(
                 )
                 1 -> GameScreen(
                   modifier = Modifier.fillMaxSize(),
-                  libraryState = libraryState,
+                  libraryState = libraryState.value,
                   onGameUpdated = libraryViewModel::replaceGame,
                   onGameCoverUpdated = libraryViewModel::applyCoverUpdate,
                   onGameRenamed = libraryViewModel::renameGame,
@@ -692,7 +719,7 @@ private fun ColumnScope.MainTabPages(
                   onCoachAnchorChanged = { onCoachAnchorChanged(CoachAnchor.ENGINE, it) },
                   reportCoachAnchor = pageActive,
                   isSelected = selected,
-                  gameCount = libraryState.games.size,
+                  gameCount = gameCount,
                 )
                 3 -> ToolsScreen(Modifier.fillMaxSize())
                 4 -> SettingsScreen(

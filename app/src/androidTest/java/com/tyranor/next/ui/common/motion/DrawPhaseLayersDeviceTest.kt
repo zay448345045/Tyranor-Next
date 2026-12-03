@@ -126,7 +126,7 @@ class DrawPhaseLayersDeviceTest {
         val initial = draws.get()
         compose.runOnIdle { source = replacement }
         assertStripe(0.5f, 0.75f, Color.Red)
-        assertEquals(initial, draws.get())
+        assertTrue(draws.get() > initial)
         val reads = newReads.get()
         compose.runOnIdle { oldOffset = 0.25f }
         compose.runOnIdle { assertEquals("Old state must no longer wake the node", reads, newReads.get()) }
@@ -186,13 +186,15 @@ class DrawPhaseLayersDeviceTest {
             }
         }
         assertStripe(0.5f, 0.75f, Color.Red)
+        val layerDraws = draws.get()
+        assertTrue(layerDraws > initialDraws)
         val boundReads = reads.get()
         compose.runOnIdle { oldOffset = 0.75f }
         compose.runOnIdle { assertEquals(boundReads, reads.get()) }
         compose.runOnIdle { newOffset = 0.25f }
         assertStripe(0.25f, 0.5f, Color.Red)
         assertTrue(reads.get() > boundReads)
-        assertEquals(initialDraws, draws.get())
+        assertEquals(layerDraws, draws.get())
         compose.runOnIdle {
             Snapshot.withMutableSnapshot {
                 second.update(node)
@@ -203,6 +205,41 @@ class DrawPhaseLayersDeviceTest {
         val unboundReads = reads.get()
         compose.runOnIdle { newOffset = 0.75f }
         compose.runOnIdle { assertEquals(unboundReads, reads.get()) }
+    }
+
+    @Test
+    fun crossingIdentityReRecordsContentAndLayerOnlyUpdatesDoNot() {
+        MotionDeviceAcceptance.require(enhanced = null)
+        var offset by mutableFloatStateOf(0f)
+        val draws = AtomicInteger()
+        val source = LayerSource { p, _ -> p.translationX = offset * p.width }
+        compose.setContent {
+            Box(Modifier.size(96.dp, 32.dp).testTag("page").background(Color.Black)
+                .drawPhaseLayers(Unit, source).drawBehind {
+                    draws.incrementAndGet()
+                    drawRect(Color.Red, size = Size(size.width / 4f, size.height))
+                })
+        }
+
+        assertStripe(0f, 0.25f, Color.Red)
+        val directDraws = draws.get()
+        compose.runOnIdle { offset = 0.5f }
+        assertStripe(0.5f, 0.75f, Color.Red)
+        val layerDraws = draws.get()
+        assertTrue(layerDraws > directDraws)
+
+        compose.runOnIdle { offset = 0.25f }
+        assertStripe(0.25f, 0.5f, Color.Red)
+        assertEquals(layerDraws, draws.get())
+
+        compose.runOnIdle { offset = 0f }
+        assertStripe(0f, 0.25f, Color.Red)
+        val settledDraws = draws.get()
+        assertTrue(settledDraws > layerDraws)
+
+        compose.runOnIdle { offset = 0.5f }
+        assertStripe(0.5f, 0.75f, Color.Red)
+        assertTrue(draws.get() > settledDraws)
     }
 
     private fun assertStripe(left: Float, right: Float, color: Color) {

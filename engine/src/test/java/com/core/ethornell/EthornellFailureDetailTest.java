@@ -36,11 +36,25 @@ public class EthornellFailureDetailTest {
                 assertEquals("status=-9 detail=" + detail + " origin=" + origin,
                         EthornellFailureDetail.safe(new IllegalStateException("Ethornell status -9: " + detail + " origin=" + origin)));
         }
+        for (int capability = 0; capability <= 20; capability++) {
+            String detail = "unsupported host/game capability stop=15 pc=1234 offset=5678 group=128 id=60 cause=1 origin=1 capability=" + capability;
+            assertEquals("status=-10 detail=" + detail,
+                    EthornellFailureDetail.safe(new IllegalStateException("Ethornell status -10: " + detail)));
+        }
+        String save = "unsupported host/game capability stop=15 pc=1234 offset=5678 group=128 id=60 cause=1 origin=1 capability=8 stage=317 errno=5";
+        assertEquals("status=-10 detail=" + save,
+                EthornellFailureDetail.safe(new IllegalStateException("Ethornell status -10: " + save)));
         for (String invalid : new String[]{"stop=16 pc=1 offset=2 group=3 id=4", "stop=15 pc=-1 offset=2 group=3 id=4",
                 "stop=15 pc=18446744073709551616 offset=2 group=3 id=4", "stop=15 pc=1 offset=2 group=256 id=4",
                 "stop=15 pc=1 offset=2 group=3 id=65536", "stop=15 pc=1 offset=2 group=3 id=4 /private/game",
                 "stop=15 pc=1 offset=2 group=3 id=4 cause=9", "stop=15 pc=1 offset=2 group=3 id=4 cause=-1",
                 "stop=15 pc=1 offset=2 group=3 id=4 cause=1 origin=6", "stop=15 pc=1 offset=2 group=3 id=4 origin=1",
+                "stop=15 pc=1 offset=2 group=3 id=4 cause=1 origin=1 capability=21",
+                "stop=15 pc=1 offset=2 group=3 id=4 cause=1 origin=1 capability=-1",
+                "stop=15 pc=1 offset=2 group=3 id=4 cause=1 origin=1 capability=8 stage=401 errno=5",
+                "stop=15 pc=1 offset=2 group=3 id=4 cause=1 origin=1 capability=8 stage=317 errno=65536",
+                "stop=15 pc=1 offset=2 group=3 id=4 cause=1 origin=1 capability=8 stage=-1 errno=5",
+                "stop=15 pc=1 offset=2 group=3 id=4 cause=1 capability=1",
                 "stop=15 pc=1 offset=2 group=3 id=4 cause=1 /private/game",
                 "stop=15 pc=dialogue offset=2 group=3 id=4"})
             assertEquals("status=-9 detail_state=rejected_vm_fields", EthornellFailureDetail.safe(new IllegalStateException("Ethornell status -9: runtime resource/VM operation failed " + invalid)));

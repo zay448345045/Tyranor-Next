@@ -25,8 +25,8 @@ class LaunchFileCandidatesTest {
         launchFile = launchFile,
     )
 
-    private fun entries(vararg names: String): List<LaunchFileCandidates.Entry> =
-        names.map { LaunchFileCandidates.Entry(it, 0L) }
+    private fun entries(vararg names: String): List<LaunchFileEntry> =
+        names.map { LaunchFileEntry(it, 0L) }
 
     @Test
     fun krkrNamesKeepsXp3BeforeExeAndSkipsOtherFiles() {
@@ -147,10 +147,11 @@ class LaunchFileCandidatesTest {
     fun windowsCurrentNameKeepsManualEvenIfExcludedFromAutoCandidates() {
         val candidates = YurisLaunchFiles.candidatesOf(
             listOf(
-                YurisLaunchFiles.ExeCandidate("settings.exe", 100),
-                YurisLaunchFiles.ExeCandidate("game.exe", 5000),
+                LaunchFileEntry("settings.exe", 100),
+                LaunchFileEntry("game.exe", 5000),
             ),
             dirName = "Game",
+            engine = EngineType.PC,
         )
 
         assertEquals(
@@ -161,7 +162,7 @@ class LaunchFileCandidatesTest {
 
     @Test
     fun windowsCurrentNameMatchesListNameIgnoringCase() {
-        val candidates = listOf(YurisLaunchFiles.ExeCandidate("Game.exe", 5000))
+        val candidates = listOf(LaunchFileEntry("Game.exe", 5000))
 
         assertEquals(
             "Game.exe",
@@ -172,7 +173,7 @@ class LaunchFileCandidatesTest {
     @Test
     fun windowsCurrentNameKeepsSubdirectoryManualPath() {
         // 手动指向 bin/game.exe 时不得回显根目录 game.exe（确认会改写启动项）
-        val candidates = listOf(YurisLaunchFiles.ExeCandidate("game.exe", 5000))
+        val candidates = listOf(LaunchFileEntry("game.exe", 5000))
 
         assertEquals(
             "bin/game.exe",
@@ -183,8 +184,8 @@ class LaunchFileCandidatesTest {
     @Test
     fun windowsCurrentNameFallsBackToFirstCandidate() {
         val candidates = listOf(
-            YurisLaunchFiles.ExeCandidate("game.exe", 5000),
-            YurisLaunchFiles.ExeCandidate("tool.exe", 100),
+            LaunchFileEntry("game.exe", 5000),
+            LaunchFileEntry("tool.exe", 100),
         )
 
         assertEquals("game.exe", LaunchFileCandidates.windowsCurrentName(candidates, null, allowBin = false))
@@ -196,11 +197,11 @@ class LaunchFileCandidatesTest {
 
     @Test
     fun windowsCurrentNameSupportsBinOnlyForCatSystem2() {
-        val entries = listOf(YurisLaunchFiles.ExeCandidate("game.bin", 900))
+        val entries = listOf(LaunchFileEntry("game.bin", 900))
 
         assertNull(
             LaunchFileCandidates.windowsCurrentName(
-                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", allowBin = false),
+                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", engine = EngineType.PC),
                 "game.bin",
                 allowBin = false,
             ),
@@ -208,7 +209,7 @@ class LaunchFileCandidatesTest {
         assertEquals(
             "game.bin",
             LaunchFileCandidates.windowsCurrentName(
-                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", allowBin = true),
+                YurisLaunchFiles.candidatesOf(entries, dirName = "Game", engine = EngineType.CATSYSTEM2),
                 "game.bin",
                 allowBin = true,
             ),

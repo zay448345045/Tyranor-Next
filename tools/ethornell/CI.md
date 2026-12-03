@@ -62,7 +62,7 @@ python3 tools/ethornell/verify_provenance.py \
 
 `--local-static` 必须提供 NDK 并执行真实 ELF 检查，不能仅凭 manifest 哈希返回“native 通过”。该模式不调用原 CLI 的 `--source-root`，而是复用 `verify_native.py` 的 ELF/符号/16KB/API/依赖检查原语；没有拿 App checkout 冒充引擎。`ok=true` 仅指本次静态范围通过，**永远 `release_ready=false`**，即使 manifest 自称 `dirty=false` 也不改变这个结论。此字段是验证器原有的「严格来源 + ELF」审计结论，不代表当前自动发布资格；自动发布以静态命令成功退出为准，不改写该字段或伪造来源已验证。manifest、真实 dirty 状态、库/头文件哈希和格式检查仍保留。
 
-当前随包库由 `2ccc6c7` 和 4 份本地补丁构建，provenance 记录实际产物哈希与 `dirty=true`。自动发布使用 `--local-static`，可选 strict 审计要求已发布的干净源码。补丁范围见 [补丁说明](patches/README.md)。
+当前随包库由 `d9a742f` 和 6 份本地补丁构建，provenance 记录实际产物哈希与 `dirty=true`。自动发布使用 `--local-static`，可选 strict 审计要求已发布的干净源码。补丁范围见 [补丁说明](patches/README.md)。
 
 若需要检查工作区外的开发产物，可显式 `--library /path/to/libethornell.so`、`--provenance /path/to/libethornell.provenance.json`；vendored header 默认仍来自 App 的正式头文件。CI 不配置这些开发机路径。
 
@@ -89,7 +89,7 @@ python3 tools/ethornell/verify_provenance.py \
 - 对 inventory 中所有 Rust 文件扫描 `include_bytes!` / `include_str!` / `include!`；普通/原始字面量路径均需解析到同一根目录内、清单中已独立核验的 regular 文件。shader、任意 `.bin` 等非源码扩展名也要纳入，不能仅按 `.rs` 等后缀白名单收集。
 - 引用排除目录/商业资产扩展名、根目录外文件、绝对路径、未 tracked/缺文件或动态 `concat!` / `env!` 路径直接失败，不从构建机借文件，不接受 manifest 自行加白名单。扫描是保守限制语法而非 Rust 宏解释器；注释中的类似文本可能导致需人工审查的误拒绝。
 
-当前外部脚本已经使用上述排除规则，但观察时**尚未声明 policy 字段**；需要 runtime owner 修改其脚本并重建生成，不由 App gate 代填。任意 `build.rs` 文件 I/O、Rust 宏展开生成的依赖、`OUT_DIR` 生成输入和外部 Cargo 依赖源码闭环无法靠这套静态 inventory 证明，明确列为 `not_verified`。含这些用法时，完整可复现验收仍需独立构建输入捕获/隔离重建；这不是无条件自动证明输入闭环。
+当前 builder 已声明 `source_inventory_policy=cargo-workspace-build-inputs-v1`，不再属于缺字段的旧观察；该声明不替代 strict 对 clean checkout、独立 inventory 与哈希的核对，也不证明构建可复现。任意 `build.rs` 文件 I/O、Rust 宏展开生成的依赖、`OUT_DIR` 生成输入和外部 Cargo 依赖源码闭环无法靠这套静态 inventory 证明，明确列为 `not_verified`。含这些用法时，完整可复现验收仍需独立构建输入捕获/隔离重建；这不是无条件自动证明输入闭环。
 
 本地已有精确干净引擎 checkout 时可用 `--source-root /path/to/ethornell-rs` 代替 `--fetch-source`，仍验证上述 root/origin/revision/inventory，拒绝 App 根目录。**仅 `--source-root` 且不传 NDK 是来源一致性检查，绝不是 ELF 验收**；报告没有 `native`、`release_ready=false`。自动发布 workflow 始终传 NDK 并使用 `--local-static`；联网来源获取仅用于可选 strict 审计。
 

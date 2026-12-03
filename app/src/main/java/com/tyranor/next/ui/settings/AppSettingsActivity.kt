@@ -251,9 +251,8 @@ internal fun AppSettingsScreen() {
         }
     }
 
-    // 进场分帧组合：第一帧只组合骨架与最上面几项，其余每帧补一组（见 StagedCompose）
-    // 分组数与最大 stagedItem 序号一致（新增设置卡片时必须同步递增，否则布局阶段越界崩溃）
-    val staged = rememberStagedCompose(last = 9)
+    // 侧推进场时首帧放行第 1–5 组，之后每帧补一组；order 超出 last 时直接放行。
+    val staged = rememberStagedCompose(last = 9, foregroundThrough = 5)
 
     MiuixSettingsTheme {
       ProvideEntrance {

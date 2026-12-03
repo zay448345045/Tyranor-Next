@@ -1614,7 +1614,7 @@
     <string name="ethornell_font_default">Use engine font fallback</string>
     <string name="ethornell_settings_note">Encoding affects graphics text only, not resource names. Restart the game after changes. Saves are stored in the savedata folder inside the game directory.</string>
     <string name="ethornell_error_root">Cannot read the game directory. Select an accessible local directory and grant access again.</string>
-    <string name="ethornell_error_bootstrap">No supported system.arc index with an ipl._bp bootstrap was found.</string>
+    <string name="ethornell_error_bootstrap">Could not verify a valid ipl._bp bootstrap entry in system.arc or a supported language archive.</string>
     <string name="ethornell_error_font">Invalid or unreadable font. Import a TTF, TTC, OTF or OTC font again.</string>
     <string name="ethornell_error_userdata">Cannot prepare Ethornell saves in the game directory. Check write permission and available storage space.</string>
     <!-- First-launch quick start -->

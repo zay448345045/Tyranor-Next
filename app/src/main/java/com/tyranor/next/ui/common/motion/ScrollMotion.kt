@@ -21,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.round
 
 /**
  * 滚动果冻：列表 / 宫格滚得越快，里面的卡片沿滚动方向被「拉长」一点，停下时 Q 弹地回到原样（静止 = 原样）。
@@ -66,9 +67,19 @@ class ScrollJellyState internal constructor(
         }
         val velocity = abs(dy) / dt.coerceAtLeast(0.004f)
         smoothed += (velocity - smoothed) * SMOOTHING
-        live = (smoothed / maxVelocityPx).coerceIn(0f, 1f)
+        publishAmount((smoothed / maxVelocityPx).coerceIn(0f, 1f))
         // 只在没有等待者时启动一个：它按最后一次滚动事件的时间戳判停，不必每个事件都取消 / 重启协程
         if (watcher == null) watcher = scope.launch { releaseWhenIdle() }
+    }
+
+    /**
+     * 写入量化后的拉伸量：1/64 一档（短卡片上不足 0.1px），并把静止附近的极小残差归零。
+     * 只有跨过档位才写快照状态，图层属性因此只在真实变化时更新，避免滚动停下后的亚像素抖动
+     * 持续迫使整棵子树重算包围盒。
+     */
+    private fun publishAmount(value: Float) {
+        val quantized = quantizeScrollJellyAmount(value)
+        if (quantized != live) live = quantized
     }
 
     private suspend fun releaseWhenIdle() {
@@ -84,7 +95,8 @@ class ScrollJellyState internal constructor(
             initialValue = live,
             targetValue = 0f,
             animationSpec = MotionTokens.release(0.001f),
-        ) { value, _ -> live = value.coerceAtLeast(-RELEASE_UNDERSHOOT) }
+        ) { value, _ -> publishAmount(value.coerceAtLeast(-RELEASE_UNDERSHOOT)) }
+        publishAmount(0f)
         releasing = false
         watcher = null
     }
@@ -110,6 +122,20 @@ fun rememberScrollJellyState(fastScrollDpPerSecond: Float = 3200f): ScrollJellyS
 fun Modifier.scrollJellyHost(state: ScrollJellyState): Modifier =
     if (MotionMode.enhanced && ValueAnimator.areAnimatorsEnabled()) this.nestedScroll(state.connection) else this
 
+/** 果冻拉伸量的量化档数：1/64 一档（高 300dp 的卡片上单档不足 0.1px，肉眼不可见）。 */
+private const val JellyQuantizeSteps = 64f
+
+/**
+ * 量化滚动果冻的拉伸量：把静止附近的亚像素残差归零，并让激活态只按 1/64 档变化。
+ * 图层块因此只在真实跨档时更新 `scaleY/scaleX`，不再每帧触发整棵子树的包围盒重算。
+ * 非法值（NaN / ∞）按静止处理。
+ */
+internal fun quantizeScrollJellyAmount(amount: Float): Float {
+    if (!amount.isFinite()) return 0f
+    val stepped = round(amount * JellyQuantizeSteps) / JellyQuantizeSteps
+    return if (stepped == 0f) 0f else stepped
+}
+
 /** 单张卡片的最大拉伸量：高卡片按绝对量封顶，不会挤到相邻卡片。 */
 private const val MAX_STRETCH_DP = 5f
 
@@ -125,5 +151,9 @@ fun Modifier.scrollJelly(state: ScrollJellyState?, strength: Float = 0.035f): Mo
             val k = if (h > 0f) minOf(strength, MAX_STRETCH_DP.dp.toPx() / h) else strength
             scaleY = 1f + k * s
             scaleX = 1f - k * 0.5f * s
+        } else {
+            // 归零时显式放回原样：旧实现在 s == 0 时不再写入，回弹末尾的亚像素形变会一直挂在图层上。
+            if (scaleY != 1f) scaleY = 1f
+            if (scaleX != 1f) scaleX = 1f
         }
     }

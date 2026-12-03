@@ -877,7 +877,7 @@ public final class EthornellDeviceTest {
             if (profile.startsWith("render") || profile.equals("user-data-write") || profile.equals("user-data-read")) {
                 Context tests = InstrumentationRegistry.getInstrumentation().getContext();
                 String directory = profile.startsWith("render") ? "ethornell-" + profile : "ethornell-user-data/" + profile.substring("user-data-".length());
-                String expectedHash = profile.equals("render") ? "f0d1d96ef30135c95bc722414a9d9572ec3f34952fb57ad9a1bfcf6adb8c06d8"
+                String expectedHash = profile.equals("render") ? "310ea2d2ddac02953354c36ea0be9fd129a2dc3839fb0d764c16bdfbf43c5d93"
                         : profile.equals("render-close") ? "233cd2ec37af3ce195322fb439e023e67034b2edab302e2cd222a433d3171d57"
                         : profile.equals("user-data-write") ? "b64f297f3854c19360406b51143cd5e30b1b44b3e711bc21917d99f88f0fd538"
                         : "a7a5494ca1e8a6e66f00e46c35a8d5a93920457d49a92ad75c82ad20c44e842c";

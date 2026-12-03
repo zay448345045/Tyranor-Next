@@ -1220,8 +1220,8 @@ object EngineScanner {
         var seenArchiveNode: T? = null
         var seenArchiveIsRoot = false
         var uk2MesNode: T? = null
-        var ethornellSystemNode: T? = null
-        var ambiguousEthornellSystem = false
+        // null marks an ambiguous case-insensitive archive name.
+        val ethornellSystemArchives = mutableMapOf<String, T?>()
         var hasCmvsScript = false
         var cmvsStartCount = 0
         var hasCmvsStartHeader = false
@@ -1338,9 +1338,9 @@ object EngineScanner {
                 rel.isEmpty() && lower in setOf("cmvs.exe", "cmvs32.exe", "cmvs64.exe", "cvns.exe") -> {
                     hasCmvsExe = true
                 }
-                rel.isEmpty() && lower == "system.arc" -> {
-                    if (ethornellSystemNode != null) ambiguousEthornellSystem = true
-                    ethornellSystemNode = entry
+                rel.isEmpty() && EthornellArchiveProbe.isBootstrapArchiveName(lower) &&
+                    nameOf(entry).all { it.code <= 0x7f } -> {
+                    ethornellSystemArchives[lower] = if (lower in ethornellSystemArchives) null else entry
                 }
                 lower == "index.html" || lower == "index.htm" -> {
                     hasIndex = true
@@ -1465,7 +1465,7 @@ object EngineScanner {
             return Detection(EngineType.UK2, 90, LAUNCH_TARGET_GAME_DIR)
         }
         // Preserve explicit UK2 evidence; only outrank its weak generic .mes fallback.
-        if (!ambiguousEthornellSystem && ethornellSystemNode?.let { EthornellArchiveProbe.hasBootstrap(headOf(it), sizeOf(it)) } == true) {
+        if (EthornellArchiveProbe.hasBootableArchive(ethornellSystemArchives, headOf, sizeOf)) {
             return Detection(EngineType.ETHORNELL, 96, LAUNCH_TARGET_GAME_DIR)
         }
         val seenKind = seenArchiveNode?.let(seenArchiveKind)

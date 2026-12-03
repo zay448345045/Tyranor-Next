@@ -38,22 +38,44 @@ internal data class GameLibraryConditions(
         confirmedEngines?.none { it.name == engineFilter } == true
 }
 
-/** 按游戏标题、括号标签、引擎枚举顺序或最近打开时间排序。 */
+private class TitleSortRow(val game: ScanGame, val titleKey: String)
+
+private class TagSortRow(
+    val game: ScanGame,
+    val titleKey: String,
+    val tagKey: String,
+    val blankTag: Boolean,
+)
+
+private fun List<ScanGame>.withTitleKeys(): List<TitleSortRow> =
+    map { TitleSortRow(it, GameSortKeys.titleKey(it.title)) }
+
+/** 按游戏标题、括号标签、引擎枚举顺序或最近打开时间排序（稳定，键每个游戏只计算一次）。 */
 internal fun sortGames(games: List<ScanGame>, sortMode: String): List<ScanGame> = when (sortMode) {
-    GameFilterOptions.GAME_SORT_BRACKET_TAG -> games.sortedWith(
-        compareBy<ScanGame> { GameSortKeys.bracketTag(it.title).isBlank() }
-            .thenBy { GameSortKeys.tagKey(it.title) }
-            .thenBy { GameSortKeys.titleKey(it.title) },
-    )
-    GameFilterOptions.GAME_SORT_ENGINE -> games.sortedWith(
-        compareBy<ScanGame> { it.engine.ordinal }
-            .thenBy { GameSortKeys.titleKey(it.title) },
-    )
-    GameFilterOptions.GAME_SORT_RECENT -> games.sortedWith(
-        compareByDescending<ScanGame> { it.openTime }
-            .thenBy { GameSortKeys.titleKey(it.title) },
-    )
-    else -> games.sortedBy { GameSortKeys.titleKey(it.title) }
+    GameFilterOptions.GAME_SORT_BRACKET_TAG -> games
+        .map { game ->
+            val tag = GameSortKeys.bracketTag(game.title)
+            TagSortRow(
+                game = game,
+                titleKey = GameSortKeys.titleKey(game.title),
+                tagKey = GameSortKeys.tagKeyFromContent(tag),
+                blankTag = tag.isBlank(),
+            )
+        }
+        .sortedWith(compareBy({ it.blankTag }, { it.tagKey }, { it.titleKey }))
+        .map { it.game }
+    GameFilterOptions.GAME_SORT_ENGINE -> games
+        .withTitleKeys()
+        .sortedWith(compareBy({ it.game.engine.ordinal }, { it.titleKey }))
+        .map { it.game }
+    GameFilterOptions.GAME_SORT_RECENT -> games
+        .withTitleKeys()
+        .sortedWith(compareByDescending<TitleSortRow> { it.game.openTime }.thenBy { it.titleKey })
+        .map { it.game }
+    else -> games
+        .withTitleKeys()
+        .sortedBy { it.titleKey }
+        .map { it.game }
 }
 
 /** 按引擎类型和游玩状态筛选，保留输入顺序；已游玩指最近打开时间大于 0。 */
@@ -77,3 +99,15 @@ internal fun filterGames(
         engineMatched && playedMatched
     }
 }
+
+/**
+ * 等待 Room 命中集时的内存标题匹配：原始标题包含 [term]，或预计算的标题排序键包含 [termKey]。
+ * 与 Room 的 `instr(title, :term) OR instr(sort_title, :titleKey)` 口径一致；[titleKey]
+ * 由调用方按游戏预计算一次，避免每次按键为每个游戏重新小写化。
+ */
+internal inline fun matchesTitleSearch(
+    title: String,
+    term: String,
+    termKey: String,
+    titleKey: () -> String,
+): Boolean = title.contains(term) || titleKey().contains(termKey)

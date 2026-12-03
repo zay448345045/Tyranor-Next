@@ -317,6 +317,75 @@ public class EthornellSessionTest {
         assertEquals(1, Collections.frequency(backend.calls, "destroy"));
         assertEquals(0, fatals.get());
     }
+    @Test public void menuFocusClearIsFifoBeforePulse() {
+        Fake backend = new Fake(); AtomicInteger fatals = new AtomicInteger();
+        EthornellSession session = start(backend, fatals); await(backend.ready);
+        session.attach(new Object(), 800, 600, 1);
+        session.pause(EthornellSession.PAUSE_ACTIVITY, false);
+        session.pause(EthornellSession.PAUSE_AUDIO, false);
+        session.pause(EthornellSession.PAUSE_DIALOG, true);
+        session.pause(EthornellSession.PAUSE_DIALOG, false);
+        // This is the Activity pulse order: only FOCUS is cleared immediately before its edges.
+        session.pause(EthornellSession.PAUSE_FOCUS, false);
+        session.input(new EthornellSession.Input(2, 2, 400, 300, 0));
+        session.input(new EthornellSession.Input(3, 2, 400, 300, 0));
+        session.input(new EthornellSession.Input(6, 0, 400, 300, 1));
+        session.requestClose(); await(backend.requested);
+        int clearFocus = backend.calls.lastIndexOf("pause:0");
+        assertTrue(clearFocus >= 0);
+        assertEquals("pause:2", backend.calls.get(clearFocus - 1));
+        assertEquals("input:2:2", backend.calls.get(clearFocus + 1));
+        assertEquals("input:3:2", backend.calls.get(clearFocus + 2));
+        assertEquals("input:6:0", backend.calls.get(clearFocus + 3));
+        assertEquals("pause:10", backend.calls.get(clearFocus - 2));
+        session.close(); await(backend.closed); assertEquals(0, fatals.get());
+    }
+
+    @Test public void clearingFocusAlonePreservesOtherPauseBitsAndDropsMenuEdges() {
+        Fake backend = new Fake(); AtomicInteger fatals = new AtomicInteger();
+        EthornellSession session = start(backend, fatals); await(backend.ready);
+        session.attach(new Object(), 800, 600, 1);
+        session.pause(EthornellSession.PAUSE_ACTIVITY, true);
+        session.pause(EthornellSession.PAUSE_AUDIO, true);
+        session.pause(EthornellSession.PAUSE_DIALOG, true);
+        session.pause(EthornellSession.PAUSE_FOCUS, true);
+        session.pause(EthornellSession.PAUSE_FOCUS, false);
+        session.input(new EthornellSession.Input(2, 2, 400, 300, 0));
+        session.input(new EthornellSession.Input(6, 0, 400, 300, 1));
+        session.input(new EthornellSession.Input(3, 2, 400, 300, 0));
+        session.requestClose(); await(backend.requested);
+        int allPaused = backend.calls.lastIndexOf("pause:15");
+        int clearFocus = backend.calls.lastIndexOf("pause:13");
+        assertTrue(allPaused >= 0);
+        assertEquals(allPaused + 1, clearFocus);
+        assertFalse(backend.calls.contains("input:2:2"));
+        assertFalse(backend.calls.contains("input:6:0"));
+        // UP is a cleanup edge and remains deliverable while the other pause reasons stay set.
+        assertEquals(1, Collections.frequency(backend.calls, "input:3:2"));
+        session.close(); await(backend.closed); assertEquals(0, fatals.get());
+    }
+
+    @Test public void pausedDownAndWheelAreDroppedRatherThanReplayedAfterResume() {
+        Fake backend = new Fake(); AtomicInteger fatals = new AtomicInteger();
+        EthornellSession session = start(backend, fatals); await(backend.ready);
+        session.attach(new Object(), 800, 600, 1); resume(session);
+        session.pause(EthornellSession.PAUSE_FOCUS, true);
+        session.input(new EthornellSession.Input(1, 2, 400, 300, 0));
+        session.input(new EthornellSession.Input(2, 2, 400, 300, 0));
+        session.input(new EthornellSession.Input(4, 17, 0, 0, 0));
+        session.input(new EthornellSession.Input(6, 0, 400, 300, 1));
+        session.input(new EthornellSession.Input(3, 2, 400, 300, 0));
+        session.pause(EthornellSession.PAUSE_FOCUS, false);
+        session.requestClose(); await(backend.requested);
+        assertFalse(backend.calls.contains("input:1:2"));
+        assertFalse(backend.calls.contains("input:2:2"));
+        assertFalse(backend.calls.contains("input:4:17"));
+        assertFalse(backend.calls.contains("input:6:0"));
+        // UP remains an allowed cleanup edge, but must not cause dropped inputs to reappear.
+        assertEquals(1, Collections.frequency(backend.calls, "input:3:2"));
+        session.close(); await(backend.closed); assertEquals(0, fatals.get());
+    }
+
     @Test public void nonfiniteInputsAreRejectedBeforeBackendDelivery() {
         Fake backend = new Fake(); AtomicInteger fatals = new AtomicInteger();
         EthornellSession session = start(backend, fatals); await(backend.ready);

@@ -36,12 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.documentfile.provider.DocumentFile
 import com.tyranor.next.R
-import com.tyranor.next.core.engine.EngineType
-import com.tyranor.next.core.game.launch.YurisLaunchFiles
+import com.tyranor.next.core.game.manual.PcGames
 import com.tyranor.next.core.game.model.ScanGame
-import com.tyranor.next.core.game.scan.EngineScanner
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.AppNavItem
@@ -72,17 +69,17 @@ import com.tyranor.next.ui.common.motion.DelayedProgress
 internal fun PcGameAddDialog(
     onDismiss: () -> Unit,
     onAdd: (ScanGame) -> Boolean,
-    loadDirectory: (Context, Uri) -> Pair<String?, List<YurisLaunchFiles.ExeCandidate>> = ::loadPcCandidates,
+    loadDirectory: (Context, Uri) -> PcGames.Listing = PcGames::listDirectory,
 ) {
     val context = LocalContext.current
     var dirUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var scanRequest by remember { mutableIntStateOf(0) }
     var listing by remember(dirUri, scanRequest) {
-        mutableStateOf<Pair<String?, List<YurisLaunchFiles.ExeCandidate>>?>(null)
+        mutableStateOf<PcGames.Listing?>(null)
     }
-    val dirName = listing?.first
-    val candidates = listing?.second.orEmpty()
+    val dirName = listing?.dirName
+    val candidates = listing?.candidates.orEmpty()
     val loading = dirUri != null && listing == null
     var errorRes by remember { mutableStateOf<Int?>(null) }
     // 重复添加被拒绝：错误提示抖一下（失败计数器，+1 即抖）
@@ -111,7 +108,7 @@ internal fun PcGameAddDialog(
         val result = withContext(Dispatchers.IO) { loadDirectory(context, uri) }
         if (dirUri != uri || scanRequest != request) return@LaunchedEffect
         // 恢复时优先保留明确选的 exe；若它已删除，让用户重选，不能悄悄换一个启动文件。
-        if (selected == null) selected = result.second.firstOrNull()?.name
+        if (selected == null) selected = result.candidates.firstOrNull()?.name
         listing = result
     }
 
@@ -247,15 +244,7 @@ internal fun PcGameAddDialog(
             ) {
                 val uri = dirUri ?: return@DialogTextButton
                 val exe = selected ?: return@DialogTextButton
-                val game = ScanGame(
-                    title = dirName ?: exe,
-                    uri = uri.toString(),
-                    engine = EngineType.PC,
-                    launchTarget = EngineScanner.LAUNCH_TARGET_GAME_DIR,
-                    launchFile = exe,
-                )
-                val withCover = EngineScanner.applyLocalCover(context, game)
-                if (onAdd(withCover)) {
+                if (onAdd(PcGames.newGame(context, uri, dirName, exe))) {
                     // 添加成功的落点：弹窗先沉下退场再关闭
                     exitHandle.closeThen(onDismiss)
                 } else {
@@ -280,21 +269,3 @@ private const val PC_PANE_NONE = -1
 private const val PC_PANE_LOADING = 0
 private const val PC_PANE_EMPTY = 1
 private const val PC_PANE_LIST = 2
-
-
-/** 读取所选目录（SAF）的目录名与 exe 候选（过滤干扰项并排序）。 */
-private fun loadPcCandidates(
-    context: Context,
-    uri: Uri,
-): Pair<String?, List<YurisLaunchFiles.ExeCandidate>> = runCatching {
-    val tree = DocumentFile.fromTreeUri(context, uri)
-    val name = tree?.name
-    val entries = tree?.listFiles()
-        ?.filter { it.isFile }
-        ?.mapNotNull { file ->
-            val fileName = file.name ?: return@mapNotNull null
-            YurisLaunchFiles.ExeCandidate(fileName, file.length())
-        }
-        ?: emptyList()
-    name to YurisLaunchFiles.candidatesOf(entries, name.orEmpty())
-}.getOrElse { null to emptyList() }

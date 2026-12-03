@@ -1,0 +1,893 @@
+diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/file_policy.rs
+--- a/crates/ethornell-app/src/file_policy.rs
++++ b/crates/ethornell-app/src/file_policy.rs
+@@ -11,6 +11,9 @@
+ // Bounded, non-secret diagnostics. Do not embed any user path or upstream IO
+ // message: the ABI may safely expose this numeric stage and errno only.
+ fn policy_error(code: u32, error: io::Error) -> io::Error {
++    if error.to_string().starts_with("host_policy:") {
++        return error;
++    }
+     io::Error::new(error.kind(), format!("host_policy:{code}:{}", error.raw_os_error().unwrap_or(0)))
+ }
+ 
+@@ -129,8 +132,17 @@
+         normalized=format!("bgi-resource/{rest}");
+     }
+     if let Some(rest)=normalized.strip_prefix("bgi-resource/") {
++        if rest.len()>9
++            && rest.as_bytes()[8]==b'/'
++            && rest[..8].eq_ignore_ascii_case("savedata")
++        {
++            return format!("bgi-user/{}",&rest[9..]);
++        }
+         let first=rest.split('/').next().unwrap_or("");
+-        if first.eq_ignore_ascii_case("UserData") || rest.eq_ignore_ascii_case("BGI.gdb") {
++        if first.eq_ignore_ascii_case("UserData")
++            || rest.eq_ignore_ascii_case("BGI.gdb")
++            || rest.eq_ignore_ascii_case("BGIError.txt")
++        {
+             return format!("bgi-user/{rest}");
+         }
+         // `Sys80:78/79` load and save config slots as validated-root +
+@@ -827,10 +839,10 @@
+         };
+         let normalized = user_data_alias(name);
+         if normalized.starts_with("bgi-resource/") {
+-            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
++            return Err(policy_error(318, io::Error::from(io::ErrorKind::PermissionDenied)));
+         }
+         let rel = relative(normalized.strip_prefix("bgi-user/").unwrap_or(&normalized))
+-            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
++            .ok_or_else(|| policy_error(319, io::Error::from(io::ErrorKind::PermissionDenied)))?;
+         let parts = rel
+             .components()
+             .filter_map(|c| {
+@@ -842,15 +854,15 @@
+             })
+             .collect::<Vec<_>>();
+         if parts.is_empty() {
+-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++            return Err(policy_error(320, io::Error::from(io::ErrorKind::InvalidInput)));
+         }
+-        let mut dir = self.user_dir.try_clone()?;
++        let mut dir = self.user_dir.try_clone().map_err(|error| policy_error(321, error))?;
+         for part in &parts[..parts.len() - 1] {
+-            let c = case_component(&dir, part)?;
++            let c = case_component(&dir, part).map_err(|error| policy_error(322, error))?;
+             if create {
+                 let created = unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o700) };
+                 if created == 0 {
+-                    dir.sync_all()?;
++                    dir.sync_all().map_err(|error| policy_error(323, error))?;
+                 }
+             }
+             let fd = unsafe {
+@@ -861,11 +873,12 @@
+                 )
+             };
+             if fd < 0 {
+-                return Err(io::Error::last_os_error());
++                return Err(policy_error(324, io::Error::last_os_error()));
+             }
+             dir = unsafe { std::fs::File::from_raw_fd(fd) };
+         }
+-        let leaf = case_component(&dir, parts.last().unwrap())?;
++        let leaf = case_component(&dir, parts.last().unwrap())
++            .map_err(|error| policy_error(325, error))?;
+         Ok((dir, leaf))
+     }
+     pub fn create_directory(&self, name: &str) -> io::Result<()> {
+@@ -988,15 +1001,16 @@
+             os::fd::{AsRawFd, FromRawFd, OwnedFd},
+         };
+         if bytes.len() > 64 * 1024 * 1024 {
+-            return Err(io::Error::new(io::ErrorKind::InvalidData, "save too large"));
++            return Err(policy_error(310, io::Error::new(io::ErrorKind::InvalidData, "save too large")));
+         }
+-        let (dir, dest) = self.parent(name, true)?;
++        let (dir, dest) = self.parent(name, true).map_err(|error| policy_error(311, error))?;
+         static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+         let temp = CString::new(format!(
+             ".ethornell-save-{}-{}",
+             std::process::id(),
+             SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+-        ))?;
++        ))
++        .map_err(|error| policy_error(312, io::Error::new(io::ErrorKind::InvalidInput, error)))?;
+         let fd = unsafe {
+             libc::openat(
+                 dir.as_raw_fd(),
+@@ -1006,12 +1020,12 @@
+             )
+         };
+         if fd < 0 {
+-            return Err(io::Error::last_os_error());
++            return Err(policy_error(313, io::Error::last_os_error()));
+         }
+         let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+         let result = (|| {
+-            file.write_all(bytes)?;
+-            file.sync_all()?;
++            file.write_all(bytes).map_err(|error| policy_error(314, error))?;
++            file.sync_all().map_err(|error| policy_error(315, error))?;
+             if unsafe {
+                 libc::renameat(
+                     dir.as_raw_fd(),
+@@ -1021,10 +1035,9 @@
+                 )
+             } < 0
+             {
+-                return Err(io::Error::last_os_error());
++                return Err(policy_error(316, io::Error::last_os_error()));
+             }
+-            dir.sync_all()
+-                .map_err(|e| io::Error::new(e.kind(), "save committed; durability uncertain"))
++            dir.sync_all().map_err(|error| policy_error(317, error))
+         })();
+         if result.is_err() {
+             unsafe {
+@@ -1200,12 +1213,21 @@
+         p.atomic_write("UserData/slot.sud", b"save bytes").unwrap();
+         p.atomic_write("BGI.gdb", b"global data").unwrap();
+         p.atomic_write("BGI0007.cad", b"config").unwrap();
++        p.atomic_write("bgi-resource\\BGIError.txt", b"engine error log").unwrap();
++        p.atomic_write("bgi-resource\\SAVEDATA\\UserData\\virtual.sud", b"virtual save")
++            .unwrap();
+         assert_eq!(p.read_user("UserData/slot.sud").unwrap(), b"save bytes");
+         assert_eq!(p.read_user("BGI.gdb").unwrap(), b"global data");
+         assert_eq!(p.read_user("BGI0007.cad").unwrap(), b"config");
++        assert_eq!(p.read_user("BGIError.txt").unwrap(), b"engine error log");
++        assert_eq!(p.read_user("UserData/virtual.sud").unwrap(), b"virtual save");
+         assert_eq!(
+             std::fs::read(savedata.join("UserData/slot.sud")).unwrap(),
+             b"save bytes"
++        );
++        assert_eq!(
++            std::fs::read(savedata.join("UserData/virtual.sud")).unwrap(),
++            b"virtual save"
+         );
+         assert_eq!(p.read_resource("story.dat", 100).unwrap(), b"game asset");
+         assert!(p.read_resource("savedata/UserData/slot.sud", 100).is_err());
+diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src/host_runtime.rs
+--- a/crates/ethornell-app/src/host_runtime.rs
++++ b/crates/ethornell-app/src/host_runtime.rs
+@@ -116,6 +116,8 @@
+     /// Pending Sys80:3C prompts: the message and the file they wait for.
+     retries: BTreeMap<u64, (String, String)>,
+     fatal: Option<String>,
++    fatal_capability: u8,
++    fatal_policy: Option<(u32, u32)>,
+     pub(super) input_trace: bool,
+     input_trace_count: u32,
+ }
+@@ -151,10 +153,55 @@
+         if !self.enabled {
+             return;
+         }
++        self.fatal_policy = None;
++        self.fatal_capability = match capability {
++            "missing BP program; empty-program fallback denied" => 1,
++            "special folders" => 2,
++            "file chooser" => 3,
++            "resource chooser" => 4,
++            "resource list dialog" => 5,
++            "folder chooser" => 6,
++            "removable drives" => 7,
++            "save path denied or atomic write failed" => 8,
++            "bootstrap root change" => 9,
++            "delete root" => 10,
++            "process restart" => 11,
++            "uninstaller" => 12,
++            "installer shortcuts" => 13,
++            "system input/IME" => 14,
++            "installer dialog" => 15,
++            "installer" => 16,
++            "shortcuts" => 17,
++            "installer metadata" => 18,
++            "registry changes" => 19,
++            "file associations" => 20,
++            _ => 0,
++        };
+         self.fatal = Some(format!(
+             "unsupported or denied host capability: {capability}"
+         ));
+     }
++    pub(super) fn save_failed(&mut self, error: &std::io::Error) {
++        self.unsupported("save path denied or atomic write failed");
++        let detail = error.to_string();
++        let diagnostic = detail.strip_prefix("host_policy:").and_then(|fields| {
++            let (stage, errno) = fields.split_once(':')?;
++            if errno.contains(':') {
++                return None;
++            }
++            Some((
++                stage.parse::<u32>().ok()?,
++                u32::try_from(errno.parse::<i32>().ok()?).ok()?,
++            ))
++        });
++        self.fatal_policy = Some(diagnostic.unwrap_or((309, raw_errno(error))));
++    }
++    fn take_fatal(&mut self) -> Option<(String, u8, Option<(u32, u32)>)> {
++        let message = std::mem::take(&mut self.fatal);
++        let capability = std::mem::take(&mut self.fatal_capability);
++        let policy = std::mem::take(&mut self.fatal_policy);
++        message.map(|message| (message, capability, policy))
++    }
+     /// Event kind 5 names the dialog type; the host fetches the JSON payload
+     /// with `HostRuntime::request_payload` and answers with JSON text.
+     pub(super) fn request_dialog(&mut self, request: ethornell_vm::UserDialogRequest) -> u64 {
+@@ -191,9 +238,117 @@
+             text,
+         });
+         id
++    }
++}
++
++const ORIGIN_HOST_FATAL: u8 = 1;
++const ORIGIN_VM: u8 = 2;
++const ORIGIN_RASTER: u8 = 3;
++const ORIGIN_RENDERER: u8 = 4;
++const ORIGIN_OTHER: u8 = 5;
++
++fn raw_errno(error: &std::io::Error) -> u32 {
++    error
++        .raw_os_error()
++        .and_then(|value| u32::try_from(value).ok())
++        .unwrap_or(0)
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct StepDiagnostic {
++    origin: u8,
++    capability: u8,
++    policy: Option<(u32, u32)>,
++}
++
++impl StepDiagnostic {
++    fn track<T>(&mut self, origin: u8, result: Result<T>) -> Result<T> {
++        if result.is_err() {
++            self.origin = origin;
++        }
++        result
+     }
+ }
+ 
++fn step_failure(
++    error: EthornellError,
++    report: Option<&ethornell_vm::VmRunReport>,
++    opcode: Option<ethornell_vm::NativeOpcode>,
++    diagnostic: StepDiagnostic,
++) -> EthornellError {
++    let message = error.to_string();
++    let reason = report
++        .map(|r| match r.stop_reason {
++            ethornell_vm::VmStopReason::Completed => 1,
++            ethornell_vm::VmStopReason::Yielded => 2,
++            ethornell_vm::VmStopReason::SwitchedThread => 3,
++            ethornell_vm::VmStopReason::SchedulerPassEnded => 4,
++            ethornell_vm::VmStopReason::InterpreterTerminated => 5,
++            ethornell_vm::VmStopReason::WaitingForInput => 6,
++            ethornell_vm::VmStopReason::WaitingForInputOrTime => 7,
++            ethornell_vm::VmStopReason::WaitingForTime => 8,
++            ethornell_vm::VmStopReason::WaitingForProcedure => 9,
++            ethornell_vm::VmStopReason::WaitingForHost => 10,
++            ethornell_vm::VmStopReason::QuantumExhausted => 11,
++            ethornell_vm::VmStopReason::WatchdogExceeded => 12,
++            ethornell_vm::VmStopReason::UnknownOpcode => 13,
++            ethornell_vm::VmStopReason::UnknownDispatch => 14,
++            ethornell_vm::VmStopReason::Error => 15,
++        })
++        .unwrap_or(0);
++    let cause = match diagnostic.origin {
++        ORIGIN_HOST_FATAL => 1,
++        ORIGIN_VM if message.contains("VM resource budget exceeded") => 7,
++        ORIGIN_VM => report
++            .and_then(|r| {
++                r.recent_trace.iter().rev().find(|line| {
++                    line.starts_with("error:") || line.starts_with("host response failed:")
++                })
++            })
++            .map(|line| {
++                if line.contains("unsupported") {
++                    1
++                } else if line.contains("not found") || line.contains("missing") {
++                    2
++                } else if line.contains("memory access out of bounds") {
++                    3
++                } else if line.contains("stack underflow") {
++                    4
++                } else if line.contains("font") || line.contains("glyph") {
++                    5
++                } else if line.contains("audio") || line.contains("sound") {
++                    6
++                } else if line.contains("budget") || line.contains("limit") {
++                    7
++                } else {
++                    8
++                }
++            })
++            .unwrap_or(0),
++        _ => 0,
++    };
++    let capability = if diagnostic.origin == ORIGIN_HOST_FATAL {
++        diagnostic.capability
++    } else {
++        0
++    };
++    let mut context = format!(
++        "{message}; host_runtime_diag:{reason}:{}:{}:{}:{}:{cause}:{}:{capability}",
++        report.map(|r| r.pc as u64).unwrap_or(u64::MAX),
++        report
++            .and_then(|r| r.offset)
++            .map(u64::from)
++            .unwrap_or(u64::MAX),
++        opcode.map(|o| u32::from(o.group)).unwrap_or(u32::MAX),
++        opcode.map(|o| u32::from(o.id)).unwrap_or(u32::MAX),
++        diagnostic.origin,
++    );
++    if let Some((stage, errno)) = diagnostic.policy.filter(|_| diagnostic.origin == ORIGIN_HOST_FATAL) {
++        context.push_str(&format!(":{stage}:{errno}"));
++    }
++    EthornellError::Other(context)
++}
++
+ pub struct HostRuntime {
+     runtime: RuntimeEngine,
+     policy: file_policy::FilePolicy,
+@@ -653,86 +808,28 @@
+     }
+     pub fn step(&mut self, now: u64) -> Result<()> {
+         self.scope(|this| {
+-            this.step_inner(now).map_err(|error| {
+-                let report = this.runtime.last_report.as_ref();
+-                let reason = report
+-                    .map(|r| match r.stop_reason {
+-                        ethornell_vm::VmStopReason::Completed => 1,
+-                        ethornell_vm::VmStopReason::Yielded => 2,
+-                        ethornell_vm::VmStopReason::SwitchedThread => 3,
+-                        ethornell_vm::VmStopReason::SchedulerPassEnded => 4,
+-                        ethornell_vm::VmStopReason::InterpreterTerminated => 5,
+-                        ethornell_vm::VmStopReason::WaitingForInput => 6,
+-                        ethornell_vm::VmStopReason::WaitingForInputOrTime => 7,
+-                        ethornell_vm::VmStopReason::WaitingForTime => 8,
+-                        ethornell_vm::VmStopReason::WaitingForProcedure => 9,
+-                        ethornell_vm::VmStopReason::WaitingForHost => 10,
+-                        ethornell_vm::VmStopReason::QuantumExhausted => 11,
+-                        ethornell_vm::VmStopReason::WatchdogExceeded => 12,
+-                        ethornell_vm::VmStopReason::UnknownOpcode => 13,
+-                        ethornell_vm::VmStopReason::UnknownDispatch => 14,
+-                        ethornell_vm::VmStopReason::Error => 15,
+-                    })
+-                    .unwrap_or(0);
+-                let opcode = this.runtime.api.last_native_call;
+-                let cause = if error.to_string().contains("VM resource budget exceeded") {
+-                    7
+-                } else {
+-                    report
+-                        .and_then(|r| {
+-                            r.recent_trace.iter().rev().find(|line| {
+-                                line.starts_with("error:")
+-                                    || line.starts_with("host response failed:")
+-                            })
+-                        })
+-                        .map(|line| {
+-                            if line.contains("unsupported") {
+-                                1
+-                            } else if line.contains("not found") || line.contains("missing") {
+-                                2
+-                            } else if line.contains("memory access out of bounds") {
+-                                3
+-                            } else if line.contains("stack underflow") {
+-                                4
+-                            } else if line.contains("font") || line.contains("glyph") {
+-                                5
+-                            } else if line.contains("audio") || line.contains("sound") {
+-                                6
+-                            } else if line.contains("budget") || line.contains("limit") {
+-                                7
+-                            } else {
+-                                8
+-                            }
+-                        })
+-                        .unwrap_or(0)
+-                };
+-                let detail = report.and_then(|r| {
+-                    r.recent_trace.iter().rev().find(|line| {
+-                        line.starts_with("error:") || line.starts_with("host response failed:")
+-                    })
+-                });
+-                EthornellError::Other(format!(
+-                    "{error}; {}host_runtime_diag:{reason}:{}:{}:{}:{}:{cause}",
+-                    detail.map(|line| format!("{line}; ")).unwrap_or_default(),
+-                    report.map(|r| r.pc as u64).unwrap_or(u64::MAX),
+-                    report
+-                        .and_then(|r| r.offset)
+-                        .map(u64::from)
+-                        .unwrap_or(u64::MAX),
+-                    opcode.map(|o| u32::from(o.group)).unwrap_or(u32::MAX),
+-                    opcode.map(|o| u32::from(o.id)).unwrap_or(u32::MAX)
+-                ))
++            let mut diagnostic = StepDiagnostic::default();
++            this.step_inner(now, &mut diagnostic).map_err(|error| {
++                step_failure(
++                    error,
++                    this.runtime.last_report.as_ref(),
++                    this.runtime.api.last_native_call,
++                    diagnostic,
++                )
+             })
+         })
+     }
+-    fn step_inner(&mut self, now: u64) -> Result<()> {
+-        self.sync_audio()?;
++    fn step_inner(&mut self, now: u64, diagnostic: &mut StepDiagnostic) -> Result<()> {
++        diagnostic.track(ORIGIN_OTHER, self.sync_audio())?;
+         if self.closed || self.audio_suspended {
+             self.last_tick = None;
+             self.tick_remainder_ns = 0;
+             return Ok(());
+         }
+-        let Some(raw_elapsed) = admit_step(&mut self.last_tick, &mut self.tick_remainder_ns, now)?
++        let Some(raw_elapsed) = diagnostic.track(
++            ORIGIN_OTHER,
++            admit_step(&mut self.last_tick, &mut self.tick_remainder_ns, now),
++        )?
+         else {
+             return Ok(());
+         };
+@@ -741,35 +838,49 @@
+         #[cfg(feature = "console")]
+         let elapsed =
+             timing::console_engine_elapsed_ms(elapsed, self.runtime.vm.clock_jump_threshold_ms());
+-        self.runtime
+-            .vm
+-            .check_resource_budget(self.vm_budget)
+-            .map_err(|e| EthornellError::Other(e.to_string()))?;
++        diagnostic.track(
++            ORIGIN_VM,
++            self.runtime
++                .vm
++                .check_resource_budget(self.vm_budget)
++                .map_err(|e| EthornellError::Other(e.to_string())),
++        )?;
+         let audio_required = self.audio.is_some();
+-        let report = runtime_frontend::drive_runtime_frame_checked(
+-            &mut self.runtime,
+-            &mut self.input_queue,
+-            &mut self.input_script,
+-            RuntimeFramePacing,
+-            elapsed,
+-            raw_elapsed,
+-            self.audio.as_mut(),
+-            "android",
+-            audio_required,
++        let report = diagnostic.track(
++            ORIGIN_OTHER,
++            runtime_frontend::drive_runtime_frame_checked(
++                &mut self.runtime,
++                &mut self.input_queue,
++                &mut self.input_script,
++                RuntimeFramePacing,
++                elapsed,
++                raw_elapsed,
++                self.audio.as_mut(),
++                "android",
++                audio_required,
++            ),
+         )?;
+-        self.runtime
+-            .vm
+-            .check_resource_budget(self.vm_budget)
+-            .map_err(|e| EthornellError::Other(e.to_string()))?;
++        diagnostic.track(
++            ORIGIN_VM,
++            self.runtime
++                .vm
++                .check_resource_budget(self.vm_budget)
++                .map_err(|e| EthornellError::Other(e.to_string())),
++        )?;
+         if let Some(error) = snapshot::take_raster_error() {
++            diagnostic.origin = ORIGIN_RASTER;
+             return Err(EthornellError::Other(error));
+         }
+         if snapshot::take_missing_glyphs() {
++            diagnostic.origin = ORIGIN_RASTER;
+             return Err(EthornellError::Other(
+                 "font lacks required CPU bitmap/text glyphs".into(),
+             ));
+         }
+-        if let Some(message) = self.runtime.api.host.fatal.take() {
++        if let Some((message, capability, policy)) = self.runtime.api.host.take_fatal() {
++            diagnostic.origin = ORIGIN_HOST_FATAL;
++            diagnostic.capability = capability;
++            diagnostic.policy = policy;
+             return Err(EthornellError::Other(message));
+         }
+         if report
+@@ -777,6 +888,7 @@
+             .as_ref()
+             .is_some_and(|r| r.stop_reason.is_fatal())
+         {
++            diagnostic.origin = ORIGIN_VM;
+             return Err(EthornellError::Other(format!(
+                 "VM stopped: {:?}",
+                 report.last_report.as_ref().unwrap().stop_reason
+@@ -795,32 +907,38 @@
+             return Ok(());
+         }
+         if std::mem::take(&mut self.runtime.api.pending_window_close_request) {
+-            self.request_close()?;
++            diagnostic.track(ORIGIN_OTHER, self.request_close())?;
+         }
+         let Some(renderer) = self.renderer.as_mut() else {
+             return Ok(());
+         };
+-        renderer.check_gpu()?;
++        diagnostic.track(ORIGIN_RENDERER, renderer.check_gpu())?;
+         renderer.set_virtual_size(
+             self.runtime.api.screen_width.max(1) as f32,
+             self.runtime.api.screen_height.max(1) as f32,
+         );
+         self.runtime.api.performance_profile.begin();
+-        let commands = frame_presenter::prepare_frame(
+-            renderer, &mut self.runtime.api, &mut self.textures, &mut self.presenter,
++        let commands = diagnostic.track(
++            ORIGIN_RENDERER,
++            frame_presenter::prepare_frame(
++                renderer,
++                &mut self.runtime.api,
++                &mut self.textures,
++                &mut self.presenter,
++            ),
+         )?;
+         let changed = commands.is_some();
+         if let Some(commands) = commands {
+             renderer.submit(&commands);
+         }
+         self.runtime.api.performance_profile.end(changed);
+-        renderer.render()?;
++        diagnostic.track(ORIGIN_RENDERER, renderer.render())?;
+         self.runtime.api.presentation_state =
+             self.runtime
+                 .api
+                 .clock_base_ms
+                 .wrapping_add(self.runtime.api.engine_time_ms as u32) as i32;
+-        self.sync_audio()
++        diagnostic.track(ORIGIN_OTHER, self.sync_audio())
+     }
+     fn close(&mut self) {
+         if self.closed { return; }
+@@ -1080,8 +1198,169 @@
+         gate.input_gate([u32::MAX; 9]);
+         assert_eq!(gate.events[0].code, 1002);
+         assert!(gate.events[0].text.len() <= 384);
++    }
++    #[test]
++    fn unsupported_host_capabilities_use_the_fixed_numeric_protocol() {
++        let capabilities = [
++            ("missing BP program; empty-program fallback denied", 1),
++            ("special folders", 2),
++            ("file chooser", 3),
++            ("resource chooser", 4),
++            ("resource list dialog", 5),
++            ("folder chooser", 6),
++            ("removable drives", 7),
++            ("save path denied or atomic write failed", 8),
++            ("bootstrap root change", 9),
++            ("delete root", 10),
++            ("process restart", 11),
++            ("uninstaller", 12),
++            ("installer shortcuts", 13),
++            ("system input/IME", 14),
++            ("installer dialog", 15),
++            ("installer", 16),
++            ("shortcuts", 17),
++            ("installer metadata", 18),
++            ("registry changes", 19),
++            ("file associations", 20),
++        ];
++        let mut host = HostServices::default();
++        host.enabled = true;
++        for (capability, expected) in capabilities {
++            host.unsupported(capability);
++            assert_eq!(
++                host.take_fatal(),
++                Some((
++                    format!("unsupported or denied host capability: {capability}"),
++                    expected,
++                    None
++                ))
++            );
++        }
++        host.unsupported("future private capability /secret/resource.arc");
++        assert_eq!(
++            host.take_fatal(),
++            Some((
++                "unsupported or denied host capability: future private capability /secret/resource.arc".into(),
++                0,
++                None
++            ))
++        );
+     }
+     #[test]
++    fn fatal_and_capability_are_consumed_together_without_residual_state() {
++        let mut host = HostServices::default();
++        host.enabled = true;
++        host.unsupported("file chooser");
++        assert_eq!(host.take_fatal().unwrap().1, 3);
++        assert_eq!(host.take_fatal(), None);
++        assert_eq!(host.fatal_capability, 0);
++        assert_eq!(host.fatal_policy, None);
++        host.unsupported("special folders");
++        assert_eq!(host.take_fatal().unwrap().1, 2);
++        assert_eq!(host.take_fatal(), None);
++        assert_eq!(host.fatal_capability, 0);
++        assert_eq!(host.fatal_policy, None);
++    }
++    #[test]
++    fn save_failures_publish_only_numeric_policy_details() {
++        let mut host = HostServices::default();
++        host.enabled = true;
++        host.save_failed(&std::io::Error::other("host_policy:317:22"));
++        assert_eq!(
++            host.take_fatal(),
++            Some((
++                "unsupported or denied host capability: save path denied or atomic write failed".into(),
++                8,
++                Some((317, 22))
++            ))
++        );
++        host.save_failed(&std::io::Error::other("host_policy:317:22 /private/save"));
++        let (message, capability, policy) = host.take_fatal().unwrap();
++        assert_eq!(capability, 8);
++        assert_eq!(policy, Some((309, 0)));
++        assert!(!message.contains("host_policy"));
++        assert!(!message.contains("/private/save"));
++        host.save_failed(&std::io::Error::other("raw /private/save"));
++        let (message, capability, policy) = host.take_fatal().unwrap();
++        assert_eq!(capability, 8);
++        assert_eq!(policy, Some((309, 0)));
++        assert!(!message.contains("raw"));
++        assert!(!message.contains("/private/save"));
++    }
++    fn report_with_trace(trace: &str) -> ethornell_vm::VmRunReport {
++        let mut api = api();
++        let mut vm = Vm::new();
++        let program = ethornell_script::parse_bp_program(Some("diagnostic".into()), &[0x17]);
++        vm.start(&program);
++        let mut report = vm.run_loaded(&mut api, &VmRunOptions::default());
++        report.pc = 1234;
++        report.offset = Some(5678);
++        report.stop_reason = VmStopReason::Error;
++        report.recent_trace = vec![trace.into()];
++        report
++    }
++    #[test]
++    fn step_diagnostics_use_the_current_source_and_never_publish_trace_text() {
++        let report = report_with_trace(
++            "error: unsupported secret dialogue /private/resource.arc",
++        );
++        let opcode = Some(ethornell_vm::NativeOpcode { group: 128, id: 60 });
++        let host = step_failure(
++            EthornellError::Other("host failed".into()),
++            Some(&report),
++            opcode,
++            StepDiagnostic {
++                origin: ORIGIN_HOST_FATAL,
++                capability: 8,
++                policy: Some((317, 22)),
++            },
++        )
++        .to_string();
++        assert_eq!(
++            host,
++            "host failed; host_runtime_diag:15:1234:5678:128:60:1:1:8:317:22"
++        );
++
++        let vm = step_failure(
++            EthornellError::Other("VM stopped: Error".into()),
++            Some(&report),
++            opcode,
++            StepDiagnostic {
++                origin: ORIGIN_VM,
++                capability: 20,
++                policy: Some((317, 22)),
++            },
++        )
++        .to_string();
++        assert_eq!(
++            vm,
++            "VM stopped: Error; host_runtime_diag:15:1234:5678:128:60:1:2:0"
++        );
++
++        for origin in [0, ORIGIN_RASTER, ORIGIN_RENDERER, ORIGIN_OTHER] {
++            let failure = step_failure(
++                EthornellError::Other("source failed".into()),
++                Some(&report),
++                opcode,
++                StepDiagnostic {
++                    origin,
++                    capability: 20,
++                    policy: None,
++                },
++            )
++            .to_string();
++            assert_eq!(
++                failure,
++                format!(
++                    "source failed; host_runtime_diag:15:1234:5678:128:60:0:{origin}:0"
++                )
++            );
++            assert!(!failure.contains("unsupported"));
++            assert!(!failure.contains("secret dialogue"));
++            assert!(!failure.contains("/private/resource.arc"));
++        }
++    }
++    #[test]
+     fn measured_workload_has_bounded_headroom_only_on_eligible_device_profile() {
+         let low = host_vm_budget(None);
+         let small = host_vm_budget(Some(3 * 1024 * 1024 * 1024));
+@@ -1175,7 +1454,7 @@
+                         .vm
+                         .check_resource_budget(host.vm_budget)
+                         .map_err(|error| EthornellError::Other(error.to_string()))?;
+-                    if let Some(message) = host.runtime.api.host.fatal.take() {
++                    if let Some((message, _, _)) = host.runtime.api.host.take_fatal() {
+                         return Err(EthornellError::Other(format!(
+                             "restricted startup frame={frame}: {message}; {}",
+                             host.diagnostics(),
+@@ -1275,7 +1554,7 @@
+                     let report = runtime_frontend::drive_runtime_frame_checked(&mut host.runtime,&mut host.input_queue,&mut input,RuntimeFramePacing,16,16,None,"restricted-repro",false)?;
+                     host.runtime.vm.check_resource_budget(budget).map_err(|_|EthornellError::Other(format!("restricted budget failed after frame={frame} root_memory={} usage={:?} tasks={:#?}",host.runtime.vm.memory.len(),host.runtime.vm.resource_usage(),host.runtime.vm.task_memory_breakdown())))?;
+                     let usage=host.runtime.vm.resource_usage();peak_capacity=peak_capacity.max(usage.memory_capacity_bytes);peak_vms=peak_vms.max(usage.vm_count);
+-                    if let Some(message)=host.runtime.api.host.fatal.take() {return Err(EthornellError::Other(format!("restricted host failure at frame={frame}; opcode={:?}; category={}",host.runtime.api.last_native_call,if message.contains("missing BP program") {"missing_program"} else {"host_denied"})));}
++                    if let Some((message,_,_))=host.runtime.api.host.take_fatal() {return Err(EthornellError::Other(format!("restricted host failure at frame={frame}; opcode={:?}; category={}",host.runtime.api.last_native_call,if message.contains("missing BP program") {"missing_program"} else {"host_denied"})));}
+                     if let Some(report)=report.last_report.as_ref().filter(|r|r.stop_reason.is_fatal()) {
+                         let unsupported=report.recent_trace.iter().any(|t|t.contains("unsupported"));
+                         return Err(EthornellError::Other(format!("restricted VM fatal frame={frame} stop={:?} pc={} offset={:?} opcode={:?} unsupported={unsupported} local_trace={:?}",report.stop_reason,report.pc,report.offset,host.runtime.api.last_native_call,report.recent_trace.iter().rev().take(2).collect::<Vec<_>>())));
+diff --git a/crates/ethornell-app/src/lib.rs b/crates/ethornell-app/src/lib.rs
+--- a/crates/ethornell-app/src/lib.rs
++++ b/crates/ethornell-app/src/lib.rs
+@@ -23189,8 +23234,7 @@
+             self.file_exists_cache.clear();
+             self.file_size_cache.clear();
+             if !ok {
+-                self.host
+-                    .unsupported("save path denied or atomic write failed");
++                self.host.save_failed(result.as_ref().unwrap_err());
+             }
+             return ok;
+         }
+diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/lib.rs
+--- a/crates/ethornell-mobile/src/lib.rs
++++ b/crates/ethornell-mobile/src/lib.rs
+@@ -123,17 +123,38 @@
+             }
+         })
+     })
++}
++fn runtime_diagnostic(message: &str) -> Option<Vec<u64>> {
++    let (_,context)=message.rsplit_once("; host_runtime_diag:")?;
++    if context.split(':').any(|field| field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit())) {
++        return None;
++    }
++    let fields=context.split(':').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().ok()?;
++    if !matches!(fields.len(),5|6|8|10)
++        || fields[0]>15
++        || (fields[3]>255 && fields[3]!=u32::MAX as u64)
++        || (fields[4]>65535 && fields[4]!=u32::MAX as u64)
++        || (!matches!(fields.len(),5) && fields[5]>8)
++        || (matches!(fields.len(),8|10) && (fields[6]>5 || fields[7]>20))
++        || (fields.len()==10 && (fields[8]>400 || fields[9]>65535))
++    {
++        return None;
++    }
++    Some(fields)
++}
++fn unsupported_host_capability(message: &str) -> bool {
++    match runtime_diagnostic(message) {
++        Some(fields) if matches!(fields.len(),8|10) => fields[6]==1 && fields[5]==1,
++        _ => message.contains("unsupported"),
++    }
+ }
+ fn redact(message: &str) -> String {
+     let mut result=redact_class(message);
+-    if let Some((_,context))=message.split_once("; host_runtime_diag:") {
+-        let fields=context.split(':').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>();
+-        if let Ok(fields)=fields {
+-            if matches!(fields.len(),5|6) && fields[0]<=15 && (fields[3]<=255 || fields[3]==u32::MAX as u64) && (fields[4]<=65535 || fields[4]==u32::MAX as u64) && (fields.len()==5 || fields[5]<=8) {
+-                result.push_str(&format!(" stop={} pc={} offset={} group={} id={}",fields[0],fields[1],fields[2],fields[3],fields[4]));
+-                if fields.len()==6 {result.push_str(&format!(" cause={}",fields[5]));}
+-            }
+-        }
++    if let Some(fields)=runtime_diagnostic(message) {
++        result.push_str(&format!(" stop={} pc={} offset={} group={} id={}",fields[0],fields[1],fields[2],fields[3],fields[4]));
++        if fields.len()>=6 {result.push_str(&format!(" cause={}",fields[5]));}
++        if fields.len()>=8 {result.push_str(&format!(" origin={} capability={}",fields[6],fields[7]));}
++        if fields.len()==10 {result.push_str(&format!(" stage={} errno={}",fields[8],fields[9]));}
+     }
+     result
+ }
+@@ -142,7 +163,7 @@
+     // diagnostics intentionally publish a class, not unredacted engine logs.
+     if let Some(code) = policy_diagnostic(message) { return code; }
+     if let Some(reason) = gpu_diagnostic(message) { return reason; }
+-    if message.contains("unsupported") {
++    if unsupported_host_capability(message) {
+         "unsupported host/game capability".into()
+     } else if message.contains("denied") || message.contains("roots") {
+         "filesystem policy denied operation".into()
+@@ -216,7 +237,7 @@
+ fn classify(message: &str) -> i32 {
+     if policy_diagnostic(message).is_some() { return -5; }
+     if gpu_diagnostic(message).is_some() {return -7;}
+-    if message.contains("unsupported") {
++    if unsupported_host_capability(message) {
+         -10
+     } else if message.contains("denied") || message.contains("roots") {
+         -5
+@@ -557,8 +578,63 @@
+         assert!(!redact("VM secret dialogue; host_runtime_diag:15:1234:5678:/secret:60").contains("secret"));
+         assert!(!redact("VM secret; host_runtime_diag:15:1234:5678:128:60:secret").contains("secret"));
+         assert_eq!(redact("VM stopped; host_runtime_diag:15:1234:5678:128:60:1"),"runtime resource/VM operation failed stop=15 pc=1234 offset=5678 group=128 id=60 cause=1");
++    }
++    #[test]
++    fn new_runtime_diagnostics_use_origin_for_unsupported_classification() {
++        let host="host failed; host_runtime_diag:15:1234:5678:128:60:1:1:8";
++        assert_eq!(classify(host),-10);
++        assert_eq!(redact(host),"unsupported host/game capability stop=15 pc=1234 offset=5678 group=128 id=60 cause=1 origin=1 capability=8");
++        let host_save="host failed; host_runtime_diag:15:1234:5678:128:60:1:1:8:317:5";
++        assert_eq!(classify(host_save),-10);
++        assert_eq!(redact(host_save),"unsupported host/game capability stop=15 pc=1234 offset=5678 group=128 id=60 cause=1 origin=1 capability=8 stage=317 errno=5");
++
++        let vm="VM stopped: Error: unsupported secret dialogue /private/resource.arc; host_runtime_diag:15:1234:5678:128:60:1:2:0";
++        assert_eq!(classify(vm),-9);
++        assert_eq!(redact(vm),"runtime resource/VM operation failed stop=15 pc=1234 offset=5678 group=128 id=60 cause=1 origin=2 capability=0");
++        let forged_marker="VM stopped: unsupported; host_runtime_diag:0:1:2:3:4:1:1:20; host_runtime_diag:15:1234:5678:128:60:1:2:0";
++        assert_eq!(classify(forged_marker),-9);
++        assert_eq!(redact(forged_marker),redact(vm));
++        for origin in [3,4] {
++            let message=format!("source failed: unsupported secret dialogue /private/resource.arc; host_runtime_diag:15:1234:5678:128:60:8:{origin}:0");
++            assert_ne!(classify(&message),-10);
++            assert_eq!(redact(&message),format!("runtime resource/VM operation failed stop=15 pc=1234 offset=5678 group=128 id=60 cause=8 origin={origin} capability=0"));
++            assert!(!redact(&message).contains("secret dialogue"));
++            assert!(!redact(&message).contains("/private/resource.arc"));
++        }
++        let other_host_error="unsupported host failure; host_runtime_diag:15:1234:5678:128:60:2:1:0";
++        assert_ne!(classify(other_host_error),-10);
++        assert!(!redact(other_host_error).starts_with("unsupported host/game capability"));
++
++        let legacy="unsupported legacy VM error; host_runtime_diag:15:1234:5678:128:60:1";
++        assert_eq!(classify(legacy),-10);
++        assert_eq!(redact(legacy),"unsupported host/game capability stop=15 pc=1234 offset=5678 group=128 id=60 cause=1");
+     }
+     #[test]
++    fn malformed_runtime_diagnostics_publish_no_partial_or_unbounded_fields() {
++        let invalid=[
++            "15:1234:5678:128:60:1:2",
++            "15:1234:5678:128:60:1:2:0:9",
++            "15:1234:5678:128:60:1:1:8:401:0",
++            "15:1234:5678:128:60:1:1:8:317:65536",
++            "15:1234:5678:128:60:1:-1:0",
++            "15:1234:5678:128:60:1:2:nope",
++            "15:1234:5678:128:60:1:+2:0",
++            "15:1234:5678:128:60:1:2:+0",
++            "15:1234:5678:128:60:1:6:0",
++            "15:1234:5678:128:60:1:2:21",
++            "15:1234:5678:128:60:9:2:0",
++            "16:1234:5678:128:60:1:2:0",
++            "15:1234:5678:256:60:1:2:0",
++        ];
++        for diagnostic in invalid {
++            let message=format!("VM stopped: Error /private/resource.arc secret dialogue; host_runtime_diag:{diagnostic}");
++            assert_eq!(redact(&message),"runtime resource/VM operation failed");
++            assert!(!redact(&message).contains("/private/resource.arc"));
++            assert!(!redact(&message).contains("secret dialogue"));
++            assert!(!redact(&message).contains("resource.arc"));
++        }
++    }
++    #[test]
+     fn gpu_diagnostics_preserve_only_fixed_reason_and_whitelisted_limit_numbers() {
+         assert_eq!(redact("adapter does not meet 2D renderer limits: max_vertex_attributes: requested 16, available 8"),"GPU stage=3 reason=unsupported_limits max_vertex_attributes=16/8");
+         assert_eq!(classify("request device failed: private driver details"),-7);

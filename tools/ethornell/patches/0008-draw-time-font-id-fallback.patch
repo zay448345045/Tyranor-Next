@@ -1,0 +1,198 @@
+diff --git a/crates/ethornell-app/src/lib.rs b/crates/ethornell-app/src/lib.rs
+--- a/crates/ethornell-app/src/lib.rs
++++ b/crates/ethornell-app/src/lib.rs
+@@ -11086,6 +11086,23 @@
+     }
+ 
+     #[test]
++    fn glyph_cache_reset_keeps_interned_face_ids() {
++        let manager =
++            ethornell_archive::ResourceManager::open_game(env!("CARGO_MANIFEST_DIR")).unwrap();
++        let mut api = super::RuntimeTraceApi::new(manager);
++        let mut intern = vec![Value::Str("stale face".into()), Value::Int(-1)];
++        let id = match call_user(&mut api, 0xb0, 0xc1, &mut intern).unwrap() {
++            Some(Value::Int(id)) => id,
++            other => panic!("unexpected intern result: {other:?}"),
++        };
++        let mut reset = Vec::new();
++        assert_eq!(call_user(&mut api, 0xb0, 0xcf, &mut reset).unwrap(), Some(Value::None));
++        assert_eq!(api.native_user.font_face(id), Some("stale face"));
++        let mut again = vec![Value::Str("after reset".into()), Value::Int(-1)];
++        assert_eq!(call_user(&mut api, 0xb0, 0xc1, &mut again).unwrap(), Some(Value::Int(id + 1)));
++    }
++
++    #[test]
+     fn native_caret_status_preserves_legacy_and_fused_contracts() {
+         let manager = ethornell_archive::ResourceManager::open_game(env!("CARGO_MANIFEST_DIR")).unwrap();
+         let mut api = super::RuntimeTraceApi::new(manager);
+@@ -12325,7 +12342,6 @@
+                 .collect::<Vec<_>>()
+         };
+         for bad in [
+-            font(surface, 7, 28, 100, 0),
+             font(surface + 1, 0, 28, 100, 0),
+             font(surface, 0, 3, 100, 0),
+             font(surface, 1, 28, 201, 0),
+@@ -12335,6 +12351,8 @@
+                 "{bad:?}"
+             );
+         }
++        // Stale ids restored from saves must keep drawing instead of aborting.
++        call_graph(&mut api, 0x91, 0x88, &mut font(surface, 7, 28, 100, 0)).unwrap();
+         call_graph(&mut api, 0x91, 0x88, &mut font(surface, 0, 28, 100, 0)).unwrap();
+         assert_eq!(api.graph_surfaces[&surface].valid_right, 389);
+         // 28 * 150 / 100 = 42: the right edge moves to 399 - 42.
+@@ -12752,7 +12770,8 @@
+         }
+         assert!(draw(&mut api, 0x4000, 0, 12).is_err());
+         assert!(draw(&mut api, 6, 0, 12).is_err());
+-        assert!(draw(&mut api, 5, 99, 12).is_err());
++        // Stale ids restored from saves must keep drawing instead of aborting.
++        assert!(draw(&mut api, 5, 99, 12).is_ok());
+         assert!(draw(&mut api, 5, 1, 7).is_err());
+         assert!(draw(&mut api, 5, 1, 201).is_err());
+         assert!(draw(&mut api, 5, 1, 200).is_ok());
+@@ -15980,6 +15999,32 @@
+             persistent_style,
+             "Graph92:9C bitmap text must not mutate persistent message text state"
+         );
++        // A save-declared id beyond the host face table must still rasterize.
++        let mut stale_args = vec![
++            Value::Int(bitmap),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Str("ゲーム中のテキスト表示速度を変更します".into()),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Int(16),
++            Value::Int(100),
++            Value::Int(0),
++            Value::Int(134),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Int(0),
++            Value::Int(5),
++            Value::Int(5),
++            Value::Int(0),
++            Value::Int(192),
++            Value::Int(0),
++        ];
++        let stale = call_graph(&mut api, 0x92, 0x9c, &mut stale_args).unwrap();
++        assert!(matches!(stale, Value::Int(value) if value > 0));
+     }
+ 
+     #[test]
+@@ -28995,7 +29039,7 @@
+                 // sub_4872D0: sub_4986D0, sub_498660, then sub_403B10 (bitmap)
+                 // and sub_42EE90's ranges reached through sub_4035A0.
+                 target_checks::bitmap(target)?;
+-                if self.native_user.font_face(font).is_none() {
++                if self.native_user.render_font_face(font).is_none() {
+                     return fail(format!("無効なフォント番号 [ {font} ] が指定されました"));
+                 }
+                 if self.query_bitmap_info(target).is_none() {
+diff --git a/crates/ethornell-app/src/native_graph_sys91.rs b/crates/ethornell-app/src/native_graph_sys91.rs
+--- a/crates/ethornell-app/src/native_graph_sys91.rs
++++ b/crates/ethornell-app/src/native_graph_sys91.rs
+@@ -1001,7 +1001,7 @@
+                 let fail = |what: String| Some(Err(ethornell_vm::VmError::Runtime(what)));
+                 // sub_484BA0: sub_498660 (registered font), then sub_440D80
+                 // -> sub_42EE90's size and width ranges.
+-                if self.native_user.font_face(font_name_id).is_none() {
++                if self.native_user.render_font_face(font_name_id).is_none() {
+                     return fail(format!(
+                         "無効なフォント番号 [ {font_name_id} ] が指定されました"
+                     ));
+diff --git a/crates/ethornell-app/src/native_graph_sys92.rs b/crates/ethornell-app/src/native_graph_sys92.rs
+--- a/crates/ethornell-app/src/native_graph_sys92.rs
++++ b/crates/ethornell-app/src/native_graph_sys92.rs
+@@ -190,7 +190,7 @@
+                 // sub_403600 / sub_403680: bitmap, size, width.
+                 let fail=|text:String|Some(Err(ethornell_vm::VmError::Runtime(text)));
+                 if let Err(error)=target_checks::bitmap(bitmap) {return Some(Err(error));}
+-                if self.native_user.font_face(font).is_none() {return fail(format!("無効なフォント番号 [ {font} ] が指定されました"));}
++                if self.native_user.render_font_face(font).is_none() {return fail(format!("無効なフォント番号 [ {font} ] が指定されました"));}
+                 let Some(mut image)=self.graph_bitmap_image(bitmap) else{return fail(format!("指定されたビットマップ [ {bitmap} ] は存在しません"));};
+                 if !(4..=200).contains(&size) {return fail(format!("指定されたフォントサイズ [ {size} ] は無効です"));}
+                 if !(25..=200).contains(&width_percent) {return fail(format!("指定されたフォント幅 [ {width_percent} ] は無効です"));}
+@@ -217,7 +217,7 @@
+                 if let Err(error) = target_checks::bitmap(bitmap) {
+                     return Some(Err(error));
+                 }
+-                if self.native_user.font_face(font).is_none() {
++                if self.native_user.render_font_face(font).is_none() {
+                     return fail(format!("無効なフォント番号 [ {font} ] が指定されました"));
+                 }
+                 let Some(mut image) = self
+diff --git a/crates/ethornell-app/src/native_user.rs b/crates/ethornell-app/src/native_user.rs
+--- a/crates/ethornell-app/src/native_user.rs
++++ b/crates/ethornell-app/src/native_user.rs
+@@ -532,6 +532,21 @@
+             .iter()
+             .find(|(_, record)| record.id == id)
+             .map(|(name, _)| self.font_aliases.get(name).map(String::as_str).unwrap_or(name.as_str()))
++    }
++
++    /// Draw-time face lookup. Font ids stored in BGI.gdb or save files can
++    /// come from a Windows session whose enumeration exposed many more faces
++    /// than the portable host; those stale ids fall back to the stock faces
++    /// instead of aborting the game. Negative ids stay fatal so a misread
++    /// argument is not silently drawn. Interning and registration keep using
++    /// `font_face`/`font_name_known` so real script errors stay fatal.
++    pub(crate) fn render_font_face(&self, id: i32) -> Option<&str> {
++        if id < 0 {
++            return None;
++        }
++        self.font_face(id)
++            .or_else(|| self.font_face(0))
++            .or_else(|| self.font_face(1))
+     }
+ 
+     /// sub_469110: whether a face id was interned.
+@@ -1702,12 +1717,9 @@
+                 ethornell_vm::Value::None
+             }
+             0xCF => {
+-                // 1400BE0E0(1): discard native glyph/font-resource caches,
+-                // then republish the two stock face IDs.
++                // Newer BGI discards native glyph caches here, but older
++                // titles keep using already interned face IDs afterwards.
+                 self.native_user.font_resources.clear();
+-                let stock=NativeUserState::default();
+-                self.native_user.fonts=stock.fonts;
+-                self.native_user.next_font_id=stock.next_font_id;
+                 ethornell_vm::Value::None
+             }
+             0xF0 => {
+@@ -1798,6 +1810,16 @@
+     }
+ 
+     #[test]
++    fn render_font_face_falls_back_for_ids_from_foreign_font_tables() {
++        let state = NativeUserState::default();
++        assert_eq!(state.render_font_face(0), Some("ＭＳ ゴシック"));
++        assert_eq!(state.render_font_face(1), Some("ＭＳ 明朝"));
++        assert_eq!(state.font_face(134), None);
++        assert_eq!(state.render_font_face(134), Some("ＭＳ ゴシック"));
++        assert_eq!(state.render_font_face(-1), None);
++    }
++
++    #[test]
+     fn blocking_message_requires_explicit_acknowledgement() {
+         let mut state = NativeUserState::default();
+         state.begin_blocking_message("BGI".into(), "message".into());
+diff --git a/crates/ethornell-app/src/text.rs b/crates/ethornell-app/src/text.rs
+--- a/crates/ethornell-app/src/text.rs
++++ b/crates/ethornell-app/src/text.rs
+@@ -480,7 +480,7 @@
+         let fail = |text: String| Err(ethornell_vm::VmError::Runtime(text));
+         crate::target_checks::bitmap(target)?;
+         let font = at(7);
+-        if self.native_user.font_face(font).is_none() {
++        if self.native_user.render_font_face(font).is_none() {
+             return fail(format!("無効なフォント番号 [ {font} ] が指定されました"));
+         }
+         if ethornell_vm::GraphApi::query_bitmap_info(self, target).is_none() {

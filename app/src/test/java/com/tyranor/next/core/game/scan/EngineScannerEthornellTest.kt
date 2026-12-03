@@ -1,6 +1,7 @@
 package com.tyranor.next.core.game.scan
 
 import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.game.scan.EthornellArchiveProbe.Bootstrap
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +31,59 @@ class EngineScannerEthornellTest {
             assertEquals(96, result.confidence)
             assertEquals(EngineScanner.LAUNCH_TARGET_GAME_DIR, result.launchTarget)
         }
+    }
+
+    @Test fun localizedArchiveCanBootstrapWithOrWithoutSharedSystemArchive() {
+        val root = temporary.newFolder()
+        root.resolve("System.Chs.ARC").writeBytes(archive(arc20 = true))
+        assertEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+
+        root.resolve("system.arc").writeBytes(archive(bootstrap = "shared"))
+        assertEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+
+        root.resolve("system.arc").writeBytes(archive().copyOf(16).apply { this[12] = 0 })
+        assertEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+    }
+
+    @Test fun bootableUntaggedArchiveTakesPrecedence() {
+        val base = "system.arc"
+        val read = mutableListOf<String>()
+        val result = EngineScanner.detectEngine(
+            children = listOf("system.en.arc", base), nameOf = { it }, isDirectory = { false },
+            childrenOf = { emptyList() }, headOf = {
+                read.add(it)
+                archive()
+            },
+        )
+        assertEquals(EngineType.ETHORNELL, result.engine)
+        assertEquals(listOf(base), read)
+    }
+
+    @Test fun localizedArchiveStillRequiresSupportedTagAndValidBootstrap() {
+        val root = temporary.newFolder()
+        root.resolve("system.fr.arc").writeBytes(archive())
+        root.resolve("sysprg.en.arc").writeBytes(archive())
+        root.resolve("system.en.arc").writeBytes(archive(bootstrap = "shared"))
+        assertNotEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+
+        root.resolve("system.zh-hant.arc").writeBytes(archive())
+        assertEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+    }
+
+    @Test fun invalidPreferredBootstrapDoesNotFallThroughToLaterLanguage() {
+        val root = temporary.newFolder()
+        root.resolve("system.cn.arc").writeBytes(archive())
+        val english = root.resolve("system.en.arc")
+        english.writeBytes(archive().dropLast(1).toByteArray())
+        assertNotEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+
+        english.writeBytes(archive().apply { this[36] = 0 })
+        assertNotEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
+
+        val base = root.resolve("system.arc")
+        base.writeBytes(archive().apply { this[36] = 0 })
+        english.writeBytes(archive())
+        assertNotEquals(EngineType.ETHORNELL, EngineScanner.detectEngine(root).engine)
     }
 
     @Test fun strongBootstrapBeatsGenericMesButDoesNotStealRealUk2OrSystem35() {
@@ -66,13 +120,17 @@ class EngineScannerEthornellTest {
     }
 
     @Test fun malformedTruncatedAndOversizedIndicesFailClosed() {
-        assertFalse(EthornellArchiveProbe.hasBootstrap(archive().copyOf(30)))
-        assertFalse(EthornellArchiveProbe.hasBootstrap(archive().apply { this[15] = 127 }))
-        assertFalse(EthornellArchiveProbe.hasBootstrap(archive().apply { this[12] = 0 }))
-        assertFalse(EthornellArchiveProbe.hasBootstrap(archive().apply { this[36] = 0 }))
-        assertFalse(EthornellArchiveProbe.hasBootstrap(null))
-        assertFalse(EthornellArchiveProbe.hasBootstrap(archive(), 48))
-        assertFalse(EthornellArchiveProbe.hasBootstrap(archive().apply { this[32] = 127 }, 52))
+        assertEquals(Bootstrap.INVALID, EthornellArchiveProbe.probeBootstrap(archive().copyOf(30)))
+        assertEquals(Bootstrap.INVALID, EthornellArchiveProbe.probeBootstrap(archive().apply { this[15] = 127 }))
+        assertEquals(Bootstrap.INVALID, EthornellArchiveProbe.probeBootstrap(archive().apply { this[36] = 0 }))
+        assertEquals(Bootstrap.INVALID, EthornellArchiveProbe.probeBootstrap(null))
+        assertEquals(Bootstrap.INVALID, EthornellArchiveProbe.probeBootstrap(archive(), 48))
+        assertEquals(Bootstrap.INVALID, EthornellArchiveProbe.probeBootstrap(archive().apply { this[32] = 127 }, 52))
+    }
+
+    @Test fun packFileSignatureAllowsNonSpacePaddingLikeUpstream() {
+        val bytes = archive().apply { fill(0, 8, 12) }
+        assertEquals(Bootstrap.VALID, EthornellArchiveProbe.probeBootstrap(bytes))
     }
 
     @Test fun streamProbeHandlesShortAndZeroReadsAndNeverReadsPastBudget() {
@@ -84,7 +142,7 @@ class EngineScannerEthornellTest {
                 return super.read(b, off, minOf(len, 3))
             }
         }
-        assertTrue(EthornellArchiveProbe.hasBootstrap(EthornellArchiveProbe.readHead(short)))
+        assertEquals(Bootstrap.VALID, EthornellArchiveProbe.probeBootstrap(EthornellArchiveProbe.readHead(short)))
         val large = ByteArrayInputStream(ByteArray(100_000))
         assertEquals(65_536, EthornellArchiveProbe.readHead(large).size)
         assertEquals(100_000 - 65_536, large.available())
@@ -92,8 +150,8 @@ class EngineScannerEthornellTest {
 
     @Test fun documentAdapterAndFileAdapterUseIdenticalContentEvidence() {
         val root = temporary.newFolder()
-        val file = root.resolve("SYSTEM.ARC").apply { writeBytes(archive(true)) }
-        val documents = listOf("SYSTEM.ARC")
+        val file = root.resolve("SYSTEM.EN.ARC").apply { writeBytes(archive(true)) }
+        val documents = listOf(file.name)
         val result = EngineScanner.detectEngine(
             children = documents,
             nameOf = { it },
@@ -122,12 +180,14 @@ class EngineScannerEthornellTest {
     }
 
     @Test fun ambiguousRootArchivesFailClosedRegardlessOfProviderOrder() {
-        for (names in listOf(listOf("system.arc", "SYSTEM.ARC"), listOf("SYSTEM.ARC", "system.arc"))) {
-            val result = EngineScanner.detectEngine(
-                children = names, nameOf = { it }, isDirectory = { false },
-                childrenOf = { emptyList() }, headOf = { archive() },
-            )
-            assertNotEquals(EngineType.ETHORNELL, result.engine)
+        for ((lower, upper) in listOf("system.arc" to "SYSTEM.ARC", "system.en.arc" to "SYSTEM.EN.ARC")) {
+            for (names in listOf(listOf(lower, upper), listOf(upper, lower))) {
+                val result = EngineScanner.detectEngine(
+                    children = names + "system.cn.arc", nameOf = { it }, isDirectory = { false },
+                    childrenOf = { emptyList() }, headOf = { archive() },
+                )
+                assertNotEquals(EngineType.ETHORNELL, result.engine)
+            }
         }
     }
 
