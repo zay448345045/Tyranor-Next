@@ -1,5 +1,6 @@
 package com.tyranor.next.core.engine.runtime
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -89,8 +90,14 @@ object RuntimeModuleSettingPathResolver {
         val resolver = context.contentResolver
         val ownsReadGrant = takeOwnedReadGrant(context, documentUri)
         try {
-            val mediaUri = MediaStore.getMediaUri(context, documentUri) ?: return@synchronized null
-            GamePathUtils.resolveLocalPath(context, mediaUri.toString())
+            val mediaUri = try {
+                MediaStore.getMediaUri(context, documentUri)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                null
+            }
+            resolveMediaDocumentPath(context, documentUri, mediaUri)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: RuntimeException) {
@@ -98,6 +105,34 @@ object RuntimeModuleSettingPathResolver {
         } finally {
             if (ownsReadGrant) releaseOwnedReadGrant(context, resolver, documentUri)
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    internal fun resolveMediaDocumentPath(context: Context, documentUri: Uri, mediaUri: Uri?): String? {
+        if (documentUri.scheme != "content" || documentUri.authority != MEDIA_DOCUMENTS_AUTHORITY) return null
+        val mediaUriPath = mediaUri?.let { GamePathUtils.resolveLocalPath(context, it.toString()) }
+        return mediaUriPath ?: resolveMediaDocumentRowPath(context, documentUri)
+    }
+
+    /** Resolves MediaDocumentsProvider IDs when its equivalent-URI call is denied by the provider. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun resolveMediaDocumentRowPath(context: Context, documentUri: Uri): String? {
+        val documentId = try {
+            DocumentsContract.getDocumentId(documentUri)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val separator = documentId.indexOf(':')
+        if (separator <= 0) return null
+        val rowId = documentId.substring(separator + 1).toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val collection = when (documentId.substring(0, separator)) {
+            "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            "document" -> MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            else -> return null
+        }
+        return GamePathUtils.resolveLocalPath(context, ContentUris.withAppendedId(collection, rowId).toString())
     }
 
     /** Retries cleanup for a grant this resolver persisted before the process stopped. */

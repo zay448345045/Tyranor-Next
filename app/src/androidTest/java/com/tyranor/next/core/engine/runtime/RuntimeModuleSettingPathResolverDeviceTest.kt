@@ -1,11 +1,13 @@
 package com.tyranor.next.core.engine.runtime
 
 import android.Manifest
+import android.content.ContentUris
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -120,6 +122,7 @@ class RuntimeModuleSettingPathResolverDeviceTest {
         val name = "$album.png"
         val relative = "Pictures/$album"
         val resolver = context.contentResolver
+        var ungrantedMediaDocument: Uri? = null
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
@@ -133,6 +136,38 @@ class RuntimeModuleSettingPathResolverDeviceTest {
             }
             resolver.update(image, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
             val expected = checkNotNull(dataPath(image))
+            val ungrantedMediaDoc = DocumentsContract.buildDocumentUri(
+                mediaAuthority,
+                "image:${ContentUris.parseId(image)}",
+            )
+            ungrantedMediaDocument = ungrantedMediaDoc
+            val ungrantedPermission = context.checkUriPermission(
+                ungrantedMediaDoc,
+                android.os.Process.myPid(),
+                android.os.Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+            assertEquals(PackageManager.PERMISSION_DENIED, ungrantedPermission)
+            val ungrantedPlatformMapping = runCatching {
+                MediaStore.getMediaUri(context, ungrantedMediaDoc)
+            }
+            val forcedFallbackPath = RuntimeModuleSettingPathResolver.resolveMediaDocumentPath(
+                context,
+                ungrantedMediaDoc,
+                mediaUri = null,
+            )
+            assertEquals(expected, forcedFallbackPath)
+            val ungrantedPath = RuntimeModuleSettingPathResolver.resolveLocalPath(context, ungrantedMediaDoc.toString())
+            report("Synthetic ungranted media document=$ungrantedMediaDoc platformEquivalent=${ungrantedPlatformMapping.getOrNull()} platformError=${ungrantedPlatformMapping.exceptionOrNull()} forcedFallbackPath=$forcedFallbackPath branchPath=$ungrantedPath")
+            assertEquals(expected, ungrantedPath)
+            assertFalse(resolver.persistedUriPermissions.any {
+                it.uri == ungrantedMediaDoc && it.isReadPermission
+            })
+            assertFalse(context.getSharedPreferences(
+                RuntimeModuleSettingPathResolver.PERSISTED_GRANT_PREFERENCES,
+                Context.MODE_PRIVATE,
+            ).getStringSet(RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS, emptySet())
+                .orEmpty().contains(ungrantedMediaDoc.toString()))
             val bucket = resolver.query(image, arrayOf(MediaStore.Images.Media.BUCKET_ID), null, null, null)!!.use {
                 check(it.moveToFirst())
                 it.getString(0)
@@ -144,8 +179,17 @@ class RuntimeModuleSettingPathResolverDeviceTest {
                 fun persistedRead() = resolver.persistedUriPermissions.any { it.uri == mediaDoc && it.isReadPermission }
                 val original = persistedRead()
                 assertFalse(original)
+                val uriReadPermission = context.checkUriPermission(
+                    mediaDoc,
+                    android.os.Process.myPid(),
+                    android.os.Process.myUid(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                val mediaRead = runCatching { resolver.openInputStream(mediaDoc)?.use { it.readBytes().size } }
+                val platformMapping = runCatching { MediaStore.getMediaUri(context, mediaDoc)?.toString() }
                 val directMedia = RuntimeModuleSettingPathResolver.resolveLocalPath(context, mediaDoc.toString())
-                report("Images document=$mediaDoc branchPath=$directMedia resultFlags=0x${mediaSelection.flags.toString(16)}")
+                report("Media document=$mediaDoc branchPath=$directMedia platformEquivalent=${platformMapping.getOrNull()} platformError=${platformMapping.exceptionOrNull()} uriReadPermission=$uriReadPermission mediaReadBytes=${mediaRead.getOrNull()} mediaReadError=${mediaRead.exceptionOrNull()} resultFlags=0x${mediaSelection.flags.toString(16)}")
+                assertEquals(expected, directMedia)
                 assertEquals(original, persistedRead())
                 val storageDoc = checkNotNull(pick(scenario, DocumentsContract.buildDocumentUri(storageAuthority, "primary:$relative"),
                     storageAuthority, album, name).data)
@@ -158,30 +202,70 @@ class RuntimeModuleSettingPathResolverDeviceTest {
                     RuntimeModuleSettingPathResolver.PERSISTED_GRANT_PREFERENCES,
                     Context.MODE_PRIVATE,
                 )
-                val ownedUris = preferences.getStringSet(
-                    RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS,
-                    emptySet(),
-                ).orEmpty().toMutableSet().apply { add(storageDoc.toString()) }
-                assertTrue(preferences.edit()
-                    .putStringSet(RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS, ownedUris)
-                    .commit())
-                resolver.takePersistableUriPermission(storageDoc, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                assertTrue(resolver.persistedUriPermissions.any { it.uri == storageDoc && it.isReadPermission })
-                RuntimeModuleSettingPathResolver.cleanupOwnedPersistedGrants(context)
-                assertFalse(resolver.persistedUriPermissions.any { it.uri == storageDoc && it.isReadPermission })
-                assertFalse(preferences.getStringSet(
-                    RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS,
-                    emptySet(),
-                ).orEmpty().contains(storageDoc.toString()))
+                try {
+                    val ownedUris = preferences.getStringSet(
+                        RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS,
+                        emptySet(),
+                    ).orEmpty().toMutableSet().apply { add(storageDoc.toString()) }
+                    assertTrue(preferences.edit()
+                        .putStringSet(RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS, ownedUris)
+                        .commit())
+                    resolver.takePersistableUriPermission(storageDoc, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    assertTrue(resolver.persistedUriPermissions.any { it.uri == storageDoc && it.isReadPermission })
+                    RuntimeModuleSettingPathResolver.cleanupOwnedPersistedGrants(context)
+                    assertFalse(resolver.persistedUriPermissions.any { it.uri == storageDoc && it.isReadPermission })
+                    assertFalse(preferences.getStringSet(
+                        RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS,
+                        emptySet(),
+                    ).orEmpty().contains(storageDoc.toString()))
+                } finally {
+                    runCatching {
+                        resolver.releasePersistableUriPermission(storageDoc, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val stillPersisted = resolver.persistedUriPermissions.any {
+                        it.uri == storageDoc && it.isReadPermission
+                    }
+                    val remainingOwnedUris = preferences.getStringSet(
+                        RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS,
+                        emptySet(),
+                    ).orEmpty().toMutableSet().apply {
+                        if (stillPersisted) add(storageDoc.toString()) else remove(storageDoc.toString())
+                    }
+                    preferences.edit()
+                        .putStringSet(RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS, remainingOwnedUris)
+                        .commit()
+                }
                 val mediaBytes = checkNotNull(resolver.openInputStream(mediaDoc)).use { it.readBytes() }
                 val storageBytes = checkNotNull(resolver.openInputStream(storageDoc)).use { it.readBytes() }
                 check(mediaBytes.isNotEmpty() && mediaBytes.contentEquals(storageBytes))
                 assertNotNull(storageDoc)
             }
         } finally {
+            ungrantedMediaDocument?.let(::cleanupPersistedGrant)
             resolver.delete(image, null, null)
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), album).delete()
         }
+    }
+
+    private fun cleanupPersistedGrant(uri: Uri) {
+        val resolver = context.contentResolver
+        runCatching { resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val stillPersisted = resolver.persistedUriPermissions.any {
+            it.uri == uri && it.isReadPermission
+        }
+        val preferences = context.getSharedPreferences(
+            RuntimeModuleSettingPathResolver.PERSISTED_GRANT_PREFERENCES,
+            Context.MODE_PRIVATE,
+        )
+        val ownedUris = preferences.getStringSet(
+            RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS,
+            emptySet(),
+        ).orEmpty().toMutableSet().apply {
+            if (stillPersisted) add(uri.toString()) else remove(uri.toString())
+        }
+        preferences.edit()
+            .putStringSet(RuntimeModuleSettingPathResolver.PERSISTED_GRANT_URIS, ownedUris)
+            .commit()
     }
 
     private fun dataPath(uri: Uri): String? = context.contentResolver.query(uri,
