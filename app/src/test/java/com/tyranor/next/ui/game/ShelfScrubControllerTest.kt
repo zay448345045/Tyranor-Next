@@ -1,6 +1,11 @@
 package com.tyranor.next.ui.game
 
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.runtime.mutableStateOf
+import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.ui.common.motion.pagerBouncySnap
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -105,6 +110,54 @@ class ShelfScrubControllerTest {
         assertFalse(dragging.finish(page = 6, velocityPagesPerSec = 1f))
         assertFalse(dragging.moveTo(4.2f))
         assertTrue(ShelfScrubState(after).canWrite(after))
+    }
+
+    @Test
+    fun consecutiveRefreshesRecenterAnInterruptedTrackDragWhenInteractionResumes() = runTest {
+        fun game(index: Int) = ScanGame(
+            title = "Game $index",
+            uri = "content://games/$index",
+            engine = EngineType.KIRIKIRI,
+            launchTarget = "data.xp3",
+        )
+        val original = List(6, ::game)
+        var games = original
+        var listVersion = Any()
+        val pendingRecenter = mutableStateOf(false)
+        val controller = ShelfScrubController(this, pendingRecenter) { listVersion }
+        // 初始偏移表示旧拖动已写入的位置。
+        val pager = PagerState(currentPage = 4, currentPageOffsetFraction = 0.25f) { games.size }
+        val measuredUri = games[pager.currentPage].uri
+        fun guardForCurrentList() = ShelfPageAdjustmentGuard(
+            games, pager.currentPage, measuredUri, pager.currentPageOffsetFraction, pendingRecenter,
+        ) { pager.currentPageOffsetFraction }
+
+        val session = checkNotNull(controller.begin(pager, listVersion))
+        assertTrue(controller.active)
+
+        games = original.dropLast(1) + game(6)
+        listVersion = Any()
+        val firstGuard = guardForCurrentList()
+        controller.invalidatePreviousList()
+        assertFalse(controller.active)
+        assertFalse(session.moveTo(4.4f))
+        assertNull(firstGuard.consumeIfReady(interactive = false, hasPendingFocus = false))
+
+        games = original.dropLast(1) + game(7)
+        listVersion = Any()
+        val secondGuard = guardForCurrentList()
+        controller.invalidatePreviousList()
+        assertTrue(pendingRecenter.value)
+        assertNull(shelfPageAdjustment(games, pager.currentPage, measuredUri))
+        assertNull(secondGuard.consumeIfReady(interactive = false, hasPendingFocus = false))
+        assertEquals(0.25f, pager.currentPageOffsetFraction, 0f)
+
+        val (page, offset) = checkNotNull(secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
+        assertTrue(pendingRecenter.value)
+        pager.requestScrollToPage(page, offset)
+        assertEquals(4, pager.currentPage)
+        assertEquals(measuredUri, games[pager.currentPage].uri)
+        assertEquals(0f, pager.currentPageOffsetFraction, 0f)
     }
 
     @Test

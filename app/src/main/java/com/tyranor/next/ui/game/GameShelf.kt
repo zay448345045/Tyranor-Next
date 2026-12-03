@@ -245,8 +245,9 @@ internal fun GameShelf(
     val scope = rememberCoroutineScope()
     val listVersion = remember(games) { Any() }
     val latestListVersion by rememberUpdatedState(listVersion)
-    val knobSeek = rememberShelfKnobSeek { latestListVersion }
-    val scrubController = rememberShelfScrubController(pagerState) { latestListVersion }
+    val pendingRecenter = remember(pagerState) { mutableStateOf(false) }
+    val knobSeek = rememberShelfKnobSeek(pendingRecenter) { latestListVersion }
+    val scrubController = rememberShelfScrubController(pagerState, pendingRecenter) { latestListVersion }
     val scrubbing = remember(pagerState) { mutableStateOf(false) }
 
     val notifyCurrentGame by rememberUpdatedState(onCurrentGameChanged)
@@ -258,26 +259,35 @@ internal fun GameShelf(
     val adjustmentGuard = remember(pagerState, listVersion) {
         Snapshot.withoutReadObservation {
             // Pager 可能先按新列表重测；保留旧测量键，等轨道滚动退出后再决定归中。
-            val page = pagerState.currentPage
-            val uri = pagerState.currentShelfPageKey()
-            val offset = pagerState.currentPageOffsetFraction
-            val interruptedTrackScroll = knobSeek.active || scrubController.hasUnsettledSession
-            lazy(LazyThreadSafetyMode.NONE) {
-                val pageOffset = if (interruptedTrackScroll) pagerState.currentPageOffsetFraction else offset
-                ShelfPageAdjustmentGuard(shelfListPageAdjustment(games, page, uri, pageOffset, interruptedTrackScroll))
-            }
+            ShelfPageAdjustmentGuard(
+                games = games,
+                page = pagerState.currentPage,
+                measuredUri = pagerState.currentShelfPageKey(),
+                offset = pagerState.currentPageOffsetFraction,
+                pendingRecenter = pendingRecenter,
+            ) { pagerState.currentPageOffsetFraction }
         }
     }
     LaunchedEffect(pagerState, listVersion, catalog, interactive, pendingUri, focusToken) {
         // 先让旧列表上的轨道点按和拖动退出，再用测量到的 URI 校正。
         knobSeek.invalidatePreviousList()
         scrubController.invalidatePreviousList()
-        val target = adjustmentGuard.value.consumeIfReady(
-            interactive = latestInteractive(),
-            hasPendingFocus = catalog?.pendingFocusUri != null,
-        )
+        if (latestListVersion !== listVersion) return@LaunchedEffect
+        val interactiveNow = latestInteractive()
+        val hasPendingFocus = catalog?.pendingFocusUri != null
+        val target = adjustmentGuard.consumeIfReady(interactiveNow, hasPendingFocus)
         if (target != null) {
             pagerState.requestScrollToPage(target.first, target.second)
+        }
+        if (pendingRecenter.value && interactiveNow && !hasPendingFocus && games.isNotEmpty()) {
+            // 请求只会安排重测，等实际落到整数页后再清除待归中状态。
+            snapshotFlow {
+                val page = pagerState.currentPage
+                val uri = games.getOrNull(page)?.uri
+                !pendingRecenter.value || latestListVersion !== listVersion ||
+                    (uri != null && pagerState.isShelfPageCentered(page, uri))
+            }.first { it }
+            if (latestListVersion === listVersion) pendingRecenter.value = false
         }
     }
     LaunchedEffect(pagerState, games, catalog, focusToken, pendingUri, interactive) {
@@ -300,6 +310,7 @@ internal fun GameShelf(
             }
             snapshotFlow { !requestIsPending() || pagerState.isShelfPageCentered(requestPage, pendingUri) }.first { it }
             if (requestIsPending() && pagerState.isShelfPageCentered(requestPage, pendingUri)) {
+                if (latestListVersion === listVersion) pendingRecenter.value = false
                 catalog.markFocusAligned(focusToken, pendingUri)
             }
         }
@@ -486,12 +497,28 @@ internal fun shelfListPageAdjustment(
 /**
  * 单份 `games` 列表对应的书架页调整一次性守卫：
  * 使用 `games` 变化时捕获的测量键，等旧轨道滚动退出后再解析目标，仅允许应用一次；
+ * 待归中状态由轨道会话共享，守卫在解析目标时读取，以便接续前一次刷新或让新手势接管。
  * 仅因不可交互延后时在恢复交互后补应用一次，若曾被藏书阁聚焦请求延后则在聚焦结束后作废，
  * 不再应用；已应用后即使再次经历 `interactive` 的 `false -> true` 也不会重放，避免覆盖用户之后的翻页。
  */
-internal class ShelfPageAdjustmentGuard(
-    val adjustment: Pair<Int, Float>?,
+internal class ShelfPageAdjustmentGuard private constructor(
+    private val resolveAdjustment: () -> Pair<Int, Float>?,
 ) {
+    constructor(adjustment: Pair<Int, Float>?) : this({ adjustment })
+
+    constructor(
+        games: List<ScanGame>,
+        page: Int,
+        measuredUri: String?,
+        offset: Float,
+        pendingRecenter: State<Boolean>,
+        currentOffset: () -> Float,
+    ) : this({
+        val interruptedTrackScroll = pendingRecenter.value
+        val pageOffset = if (interruptedTrackScroll) currentOffset() else offset
+        shelfListPageAdjustment(games, page, measuredUri, pageOffset, interruptedTrackScroll)
+    })
+
     var applied: Boolean = false
         private set
     var deferredByFocus: Boolean = false
@@ -503,7 +530,8 @@ internal class ShelfPageAdjustmentGuard(
         interactive: Boolean,
         hasPendingFocus: Boolean,
     ): Pair<Int, Float>? {
-        if (applied || dropped || adjustment == null) return null
+        if (applied || dropped) return null
+        val adjustment = resolveAdjustment() ?: return null
         if (hasPendingFocus) {
             deferredByFocus = true
             return null

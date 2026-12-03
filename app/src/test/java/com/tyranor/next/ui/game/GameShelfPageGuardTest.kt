@@ -1,11 +1,13 @@
 package com.tyranor.next.ui.game
 
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.mutableStateOf
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.GameFilterOptions
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.model.sortGames
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -282,6 +284,55 @@ class GameShelfPageGuardTest {
         knobSeek.seek(target = 8, listVersion = oldVersion) { page = it }
         assertEquals(4, page)
         assertEquals(measuredUri, updated[page].uri)
+    }
+
+    @Test
+    fun consecutiveRefreshesRecenterAnInterruptedTrackTapAfterTheSeekExits() = runTest {
+        val original = List(9) { game(it) }
+        val firstRefresh = original.dropLast(1) + game(9)
+        val secondRefresh = firstRefresh.dropLast(1) + game(10)
+        val page = 4
+        val measuredUri = original[page].uri
+        val originalVersion = Any()
+        var listVersion = originalVersion
+        val pendingRecenter = mutableStateOf(false)
+        val knobSeek = ShelfKnobSeek(pendingRecenter) { listVersion }
+        val pager = PagerState(currentPage = page) { original.size }
+        fun guardFor(games: List<ScanGame>) = ShelfPageAdjustmentGuard(
+            games, pager.currentPage, measuredUri, pager.currentPageOffsetFraction, pendingRecenter,
+        ) { pager.currentPageOffsetFraction }
+
+        val seek = launch(start = CoroutineStart.UNDISPATCHED) {
+            knobSeek.seek(target = 8, listVersion = originalVersion) {
+                pager.requestScrollToPage(page, 0.25f)
+                awaitCancellation()
+            }
+        }
+
+        listVersion = Any()
+        val firstGuard = guardFor(firstRefresh)
+        knobSeek.invalidatePreviousList()
+        assertTrue(seek.isCompleted)
+        assertFalse(knobSeek.active)
+        assertEquals(page to 0f, firstGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
+
+        // 首轮守卫已取到目标，但第二次刷新发生在 Pager 提交归中前。
+        listVersion = Any()
+        val secondGuard = guardFor(secondRefresh)
+        knobSeek.invalidatePreviousList()
+        knobSeek.seek(target = 8, listVersion = originalVersion) { error("Stale track tap ran") }
+        assertTrue(pendingRecenter.value)
+        assertNull(shelfPageAdjustment(secondRefresh, pager.currentPage, measuredUri))
+        assertEquals(0.25f, pager.currentPageOffsetFraction, 0f)
+        val (centeredPage, centeredOffset) = checkNotNull(
+            secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false),
+        )
+        pager.requestScrollToPage(centeredPage, centeredOffset)
+        assertEquals(page, pager.currentPage)
+        assertEquals(measuredUri, secondRefresh[pager.currentPage].uri)
+        assertEquals(0f, pager.currentPageOffsetFraction, 0f)
+
+        knobSeek.seek(target = 6, listVersion = listVersion) { assertFalse(pendingRecenter.value) }
     }
 
     @Test

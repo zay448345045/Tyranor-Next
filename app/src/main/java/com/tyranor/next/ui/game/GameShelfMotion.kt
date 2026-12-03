@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -2269,7 +2270,10 @@ internal fun DrawScope.drawShelfTrack(
  * 「普通」档书架直接用默认的翻页补间。
  */
 @Stable
-internal class ShelfKnobSeek(private val currentListVersion: () -> Any) {
+internal class ShelfKnobSeek(
+    private val pendingRecenter: MutableState<Boolean> = mutableStateOf(false),
+    private val currentListVersion: () -> Any,
+) {
     private var generation = 0
     private var job: Job? = null
     private var seekListVersion: Any? = null
@@ -2292,7 +2296,11 @@ internal class ShelfKnobSeek(private val currentListVersion: () -> Any) {
     }
 
     suspend fun invalidatePreviousList() {
-        if (seekListVersion !== currentListVersion()) job?.cancelAndJoin()
+        val previous = job ?: return
+        if (seekListVersion !== currentListVersion()) {
+            pendingRecenter.value = true
+            previous.cancelAndJoin()
+        }
     }
 
     suspend fun seek(state: PagerState, fling: ShelfGlideFling?, target: Int, listVersion: Any) {
@@ -2319,6 +2327,7 @@ internal class ShelfKnobSeek(private val currentListVersion: () -> Any) {
 
     suspend fun seek(target: Int, listVersion: Any, scrollTo: suspend (Int) -> Unit) {
         if (listVersion !== currentListVersion()) return
+        pendingRecenter.value = false
         val gen = ++generation
         val previous = job
         job = currentCoroutineContext()[Job]
@@ -2330,6 +2339,7 @@ internal class ShelfKnobSeek(private val currentListVersion: () -> Any) {
             scrollTo(target)
         } finally {
             if (gen == generation) {
+                if (listVersion !== currentListVersion()) pendingRecenter.value = true
                 job = null
                 seekListVersion = null
                 active = false
@@ -2532,9 +2542,12 @@ internal fun rememberShelfPlaytimeMemo(initialUri: String): ShelfPlaytimeMemo {
 }
 
 @Composable
-internal fun rememberShelfKnobSeek(currentListVersion: () -> Any): ShelfKnobSeek {
+internal fun rememberShelfKnobSeek(
+    pendingRecenter: MutableState<Boolean>,
+    currentListVersion: () -> Any,
+): ShelfKnobSeek {
     val latestListVersion by rememberUpdatedState(currentListVersion)
-    return remember { ShelfKnobSeek { latestListVersion() } }
+    return remember(pendingRecenter) { ShelfKnobSeek(pendingRecenter) { latestListVersion() } }
 }
 
 /**
@@ -2667,6 +2680,7 @@ internal fun effectiveScrubSettleVelocity(distancePages: Float, velocityPagesPer
 @Stable
 internal class ShelfScrubController(
     private val scope: CoroutineScope,
+    private val pendingRecenter: MutableState<Boolean>,
     private val currentListVersion: () -> Any?,
 ) {
     private var session: ShelfScrubState? = null
@@ -2677,12 +2691,10 @@ internal class ShelfScrubController(
     var active by mutableStateOf(false)
         private set
 
-    // 连续刷新时，上一轮可能已经取消拖动但还在等待其滚动变更退出。
-    val hasUnsettledSession: Boolean get() = active || invalidatedListJob != null
-
     fun begin(pagerState: PagerState, listVersion: Any? = null): ShelfScrubState? {
         if (!listIsCurrent(listVersion)) return null
         cancel()
+        pendingRecenter.value = false
         val next = ShelfScrubState(listVersion)
         session = next
         active = true
@@ -2702,6 +2714,7 @@ internal class ShelfScrubController(
             } finally {
                 next.invalidate()
                 if (session === next) {
+                    if (!listIsCurrent(listVersion)) pendingRecenter.value = true
                     session = null
                     sessionJob = null
                     active = false
@@ -2719,6 +2732,7 @@ internal class ShelfScrubController(
     suspend fun invalidatePreviousList() {
         val current = session
         if (current != null && !canWrite(current)) {
+            pendingRecenter.value = true
             invalidatedListJob = sessionJob
             cancel()
         }
@@ -2794,11 +2808,14 @@ internal class ShelfScrubController(
 @Composable
 internal fun rememberShelfScrubController(
     pagerState: PagerState,
+    pendingRecenter: MutableState<Boolean> = remember(pagerState) { mutableStateOf(false) },
     currentListVersion: () -> Any? = { null },
 ): ShelfScrubController {
     val scope = rememberCoroutineScope()
     val latestListVersion by rememberUpdatedState(currentListVersion)
-    val controller = remember(scope, pagerState) { ShelfScrubController(scope) { latestListVersion() } }
+    val controller = remember(scope, pagerState, pendingRecenter) {
+        ShelfScrubController(scope, pendingRecenter) { latestListVersion() }
+    }
     DisposableEffect(controller) { onDispose { controller.cancel() } }
     return controller
 }
