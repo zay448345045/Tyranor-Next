@@ -1769,6 +1769,10 @@
     <string name="runtime_settings_unsaved_message">返回后，尚未保存的设置修改将丢失。</string>
     <string name="runtime_settings_invalid_overrides">部分已保存的设置不再适用于当前模块，已按模块默认值显示。</string>
     <string name="runtime_settings_input_invalid">输入不符合该设置允许的类型或范围。</string>
+    <string name="runtime_settings_choose_file">选择文件</string>
+    <string name="runtime_settings_choose_folder">选择文件夹</string>
+    <string name="runtime_settings_resolving_path">正在解析路径…</string>
+    <string name="runtime_settings_path_unavailable">无法获取所选位置的共享存储路径。请从设备存储中选择文件或文件夹。模块仍需自行获得存储权限。</string>
     <string name="runtime_capability_loading">正在检查运行时模块能力…</string>
     <string name="runtime_capability_retry">重试检查模块能力</string>
     <string name="runtime_capability_unavailable">暂时无法确认模块设置或存档能力</string>

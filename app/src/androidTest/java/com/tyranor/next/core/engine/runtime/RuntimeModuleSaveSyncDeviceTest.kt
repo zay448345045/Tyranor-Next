@@ -37,7 +37,7 @@ class RuntimeModuleSaveSyncDeviceTest {
     @Test
     fun declaredSaveDirectorySyncsVersionsWithoutTouchingGameResources() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(context.packageName == "com.tyranor.next.ethornelltest") { "Use the isolated acceptance application" }
+        check(context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE) { "Use the isolated acceptance application" }
         check(InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true") {
             "Pass runtime_module_test=true to opt into the real example-module test"
         }

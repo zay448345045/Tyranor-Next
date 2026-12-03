@@ -21,6 +21,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.engine.runtime.ISOLATED_RUNTIME_MODULE_PACKAGE
 import com.tyranor.next.core.engine.runtime.RuntimeModuleDiscoveryResult
 import com.tyranor.next.core.engine.runtime.RuntimeModuleRegistry
 import com.tyranor.next.core.game.model.ScanGame
@@ -55,7 +56,7 @@ class RuntimeModuleSettingsDeviceTest {
 
     @Test(timeout = 60_000)
     fun moduleSettingsDraftSurvivesRecreationAndSavesOnlyForBoundGame() = runBlocking {
-        assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_PACKAGE)
+        assumeTrue("Dedicated runtime-module target only", context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
         assumeTrue(
             "Pass runtime_module_test=true to opt into the real example-module test",
             InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true",
@@ -101,7 +102,10 @@ class RuntimeModuleSettingsDeviceTest {
                 "Install the standalone runtime example APK first"
             }
             val spec = requireNotNull(descriptor.settings)
-            assertEquals(setOf("vsync", "renderer", "player_name", "fps_limit"), spec.items.map { it.key }.toSet())
+            assertEquals(
+                listOf("vsync", "renderer", "player_name", "fps_limit", "config_file", "data_folder"),
+                spec.items.map { it.key },
+            )
 
             GameLibraryFacade.registerGames(context) { existing -> existing + games }
             GameLibraryRepository.awaitPendingWrites()
@@ -112,7 +116,7 @@ class RuntimeModuleSettingsDeviceTest {
             )
 
             waitForNode(hasText(spec.items.first().title))
-            spec.items.forEach { item ->
+            spec.items.filterNot { it.type.isPathSetting }.forEach { item ->
                 val title = hasText(item.title)
                 compose.onNode(hasScrollToIndexAction()).performScrollToNode(title)
                 waitForNode(title)
@@ -212,7 +216,6 @@ class RuntimeModuleSettingsDeviceTest {
     }
 
     private companion object {
-        const val ISOLATED_PACKAGE = "com.tyranor.next.ethornelltest"
         const val DRAFT_VALUE = "UI Draft"
     }
 }

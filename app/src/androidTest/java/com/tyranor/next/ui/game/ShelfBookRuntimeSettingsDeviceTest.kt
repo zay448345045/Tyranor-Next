@@ -24,6 +24,7 @@ import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.engine.runtime.ISOLATED_RUNTIME_MODULE_PACKAGE
 import com.tyranor.next.core.engine.runtime.RuntimeModuleRegistry
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.storage.GameLibraryFacade
@@ -44,7 +45,7 @@ class ShelfBookRuntimeSettingsDeviceTest {
 
     @Test
     fun dirtySettingsYieldToTopLeafAndDiscardReturnsToContents() = runBlocking {
-        assumeTrue(context.packageName == "com.tyranor.next.ethornelltest")
+        assumeTrue(context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE)
         assumeTrue(InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true")
         val module = "com.tyranor.runtime.example"
         val wasEnabled = module in AppSettingsStore.getEnabledRuntimeModules(context)

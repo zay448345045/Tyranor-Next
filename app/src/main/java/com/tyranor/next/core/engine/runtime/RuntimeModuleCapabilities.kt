@@ -16,17 +16,37 @@ data class RuntimeModuleSettingItemSpec(
     val max: Int? = null,
     val maxLength: Int? = null,
 ) {
-    enum class Type { BOOLEAN, ENUM, TEXT, INTEGER }
+    enum class Type { BOOLEAN, ENUM, TEXT, INTEGER, FILE, FOLDER }
 }
 
 data class RuntimeModuleSettingOption(val value: String, val title: String)
 
+data class RuntimeModuleSettingCardSpec(
+    val key: String,
+    val title: String,
+    val description: String?,
+    val items: List<RuntimeModuleSettingItemSpec>,
+)
+
+sealed interface RuntimeModuleSettingsEntry {
+    data class Item(val spec: RuntimeModuleSettingItemSpec) : RuntimeModuleSettingsEntry
+    data class Card(val spec: RuntimeModuleSettingCardSpec) : RuntimeModuleSettingsEntry
+}
+
 /** A validated v1 settings declaration; its fingerprint is stable across JSON key ordering. */
 data class RuntimeModuleSettingsSpec(
     val version: Int,
-    val items: List<RuntimeModuleSettingItemSpec>,
+    val entries: List<RuntimeModuleSettingsEntry>,
     val fingerprint: String,
 ) {
+    /** Flat v1 payload fields, derived from the display entries to keep one source of truth. */
+    val items: List<RuntimeModuleSettingItemSpec> = entries.flatMap { entry ->
+        when (entry) {
+            is RuntimeModuleSettingsEntry.Item -> listOf(entry.spec)
+            is RuntimeModuleSettingsEntry.Card -> entry.spec.items
+        }
+    }
+
     /** Resolve only currently declared keys; malformed/stale overrides use the declared default. */
     fun resolve(overrides: JSONObject): RuntimeModuleEffectiveSettings {
         val values = LinkedHashMap<String, Any>(items.size)
@@ -78,6 +98,8 @@ internal object RuntimeModuleSettingsParser {
     const val MAX_ITEMS = 32
     const val MAX_OPTIONS = 32
     const val MAX_PAYLOAD_BYTES = 48 * 1024
+    const val MAX_PATH_LENGTH = 4096
+    private const val MAX_CARDS = 16
 
     private val KEY = Regex("^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
@@ -87,20 +109,79 @@ internal object RuntimeModuleSettingsParser {
         if (strictInt(root.opt("version")) != 1) return null to "unsupported settings version"
         val array = root.opt("items") as? JSONArray ?: return null to "settings items must be an array"
         val items = ArrayList<RuntimeModuleSettingItemSpec>()
+        val entries = ArrayList<RuntimeModuleSettingsEntry>()
         val keys = HashSet<String>()
+        val cardKeys = HashSet<String>()
         for (index in 0 until array.length()) {
             if (items.size >= MAX_ITEMS) break
-            val item = parseItem(array.opt(index)) ?: continue
-            if (keys.add(item.key)) items += item
+            val obj = array.opt(index) as? JSONObject ?: continue
+            if (obj.opt("type") == "card") {
+                if (cardKeys.size >= MAX_CARDS) continue
+                val card = parseCard(obj, items.size, keys, cardKeys) ?: continue
+                items += card.items
+                entries += RuntimeModuleSettingsEntry.Card(card)
+            } else {
+                val item = parseItem(obj) ?: continue
+                if (keys.add(item.key)) {
+                    items += item
+                    entries += RuntimeModuleSettingsEntry.Item(item)
+                }
+            }
         }
         if (items.isEmpty()) return null to "settings has no valid items"
         val budget = payloadUpperBound(items)
         if (budget > MAX_PAYLOAD_BYTES) return null to "settings payload upper bound exceeds 48 KiB"
         val canonical = JSONArray()
-        items.forEach { item ->
-            val obj = JSONObject()
-                .put("key", item.key).put("type", item.type.name.lowercase())
-                .put("title", item.title).put("default", item.defaultValue)
+        entries.forEach { entry ->
+            when (entry) {
+                is RuntimeModuleSettingsEntry.Item -> canonical.put(canonicalItem(entry.spec))
+                is RuntimeModuleSettingsEntry.Card -> {
+                    val card = entry.spec
+                    val obj = JSONObject().put("key", card.key).put("type", "card").put("title", card.title)
+                    card.description?.let { obj.put("description", it) }
+                    obj.put("items", JSONArray().also { children ->
+                        card.items.forEach { children.put(canonicalItem(it)) }
+                    })
+                    canonical.put(obj)
+                }
+            }
+        }
+        val spec = RuntimeModuleSettingsSpec(1, entries, fingerprint("settings", "1", canonical.toString()))
+        return spec to null
+    }
+
+    private fun parseCard(
+        obj: JSONObject,
+        existingItemCount: Int,
+        itemKeys: MutableSet<String>,
+        cardKeys: MutableSet<String>,
+    ): RuntimeModuleSettingCardSpec? {
+        val key = (obj.opt("key") as? String)?.takeIf(KEY::matches) ?: return null
+        if (key in cardKeys) return null
+        val title = (obj.opt("title") as? String)?.takeIf { it.isNotBlank() && it.length <= 128 && validUnicode(it) } ?: return null
+        val description = if (obj.has("description")) {
+            (obj.opt("description") as? String)?.takeIf { it.length <= 512 && validUnicode(it) } ?: return null
+        } else null
+        val children = obj.opt("items") as? JSONArray ?: return null
+        val items = ArrayList<RuntimeModuleSettingItemSpec>()
+        val childKeys = HashSet<String>()
+        for (index in 0 until children.length()) {
+            val item = parseItem(children.opt(index)) ?: continue
+            if (item.key in itemKeys || !childKeys.add(item.key)) continue
+            items += item
+        }
+        if (items.isEmpty()) return null
+        // A partially accepted card would silently drop its remaining fields while still rendering as
+        // a complete group, so the whole card is rejected when it does not fit the shared budget.
+        if (existingItemCount + items.size > MAX_ITEMS) return null
+        itemKeys += items.map { it.key }
+        cardKeys += key
+        return RuntimeModuleSettingCardSpec(key, title, description, items)
+    }
+
+    private fun canonicalItem(item: RuntimeModuleSettingItemSpec): JSONObject = JSONObject()
+        .put("key", item.key).put("type", item.type.name.lowercase())
+        .put("title", item.title).put("default", item.defaultValue).also { obj ->
             item.description?.let { obj.put("description", it) }
             item.min?.let { obj.put("min", it) }
             item.max?.let { obj.put("max", it) }
@@ -110,11 +191,7 @@ internal object RuntimeModuleSettingsParser {
                     item.options.forEach { options.put(JSONObject().put("value", it.value).put("title", it.title)) }
                 })
             }
-            canonical.put(obj)
         }
-        val spec = RuntimeModuleSettingsSpec(1, items, fingerprint("settings", "1", canonical.toString()))
-        return spec to null
-    }
 
     fun parseItem(value: Any?): RuntimeModuleSettingItemSpec? {
         val obj = value as? JSONObject ?: return null
@@ -124,6 +201,8 @@ internal object RuntimeModuleSettingsParser {
             "enum" -> RuntimeModuleSettingItemSpec.Type.ENUM
             "text" -> RuntimeModuleSettingItemSpec.Type.TEXT
             "integer" -> RuntimeModuleSettingItemSpec.Type.INTEGER
+            "file" -> RuntimeModuleSettingItemSpec.Type.FILE
+            "folder" -> RuntimeModuleSettingItemSpec.Type.FOLDER
             else -> return null
         }
         val title = (obj.opt("title") as? String)?.takeIf { it.isNotBlank() && it.length <= 128 && validUnicode(it) } ?: return null
@@ -175,6 +254,13 @@ internal object RuntimeModuleSettingsParser {
                 normalizedDefault = parsedDefault
                 maxLength = null
             }
+            RuntimeModuleSettingItemSpec.Type.FILE,
+            RuntimeModuleSettingItemSpec.Type.FOLDER -> {
+                val pathLength = if (obj.has("maxLength")) strictInt(obj.opt("maxLength")) else 1024
+                if (pathLength == null || pathLength !in 1..MAX_PATH_LENGTH || default !is String || !validPath(default, pathLength)) return null
+                normalizedDefault = default
+                min = null; max = null; maxLength = pathLength
+            }
         }
         return RuntimeModuleSettingItemSpec(key, type, title, description, normalizedDefault, options, min, max, maxLength)
     }
@@ -186,10 +272,13 @@ internal object RuntimeModuleSettingsParser {
         RuntimeModuleSettingItemSpec.Type.INTEGER -> strictInt(value)?.let { intValue ->
             intValue >= (item.min ?: Int.MIN_VALUE) && intValue <= (item.max ?: Int.MAX_VALUE)
         } == true
+        RuntimeModuleSettingItemSpec.Type.FILE,
+        RuntimeModuleSettingItemSpec.Type.FOLDER -> value is String && validPath(value, item.maxLength ?: 1024)
     }
 
     private fun payloadUpperBound(items: List<RuntimeModuleSettingItemSpec>): Int {
-        // Includes wrapper, key quoting, separators, and worst-case string escaping (6 bytes/code unit).
+        // Preserve v1's text budget, including worst-case JSON escaping (6 bytes/code unit).
+        // Accepted paths need at most 3 bytes per code unit in Android's JSON serializer.
         var total = "{\"version\":1,\"values\":{}}".toByteArray(Charsets.UTF_8).size
         items.forEachIndexed { index, item ->
             total += JSONObject.quote(item.key).toByteArray(Charsets.UTF_8).size + 1 + (if (index > 0) 1 else 0)
@@ -198,9 +287,27 @@ internal object RuntimeModuleSettingsParser {
                 RuntimeModuleSettingItemSpec.Type.ENUM -> item.options.maxOf { JSONObject.quote(it.value).toByteArray(Charsets.UTF_8).size }
                 RuntimeModuleSettingItemSpec.Type.TEXT -> (item.maxLength ?: 256) * 6 + 2
                 RuntimeModuleSettingItemSpec.Type.INTEGER -> maxOf(item.min!!.toString().length, item.max!!.toString().length)
+                RuntimeModuleSettingItemSpec.Type.FILE,
+                RuntimeModuleSettingItemSpec.Type.FOLDER -> (item.maxLength ?: 1024) * 3 + 2
             }
         }
         return total
+    }
+
+    private fun validPath(value: String, maxLength: Int): Boolean {
+        if (value.isEmpty()) return true
+        return value.length <= maxLength && isValidPathShape(value)
+    }
+
+    /** Structural rules shared by declared defaults and SAF picker results (length is item-specific). */
+    internal fun isValidPathShape(value: String): Boolean {
+        if (!value.startsWith('/')) return false
+        if (value.contains("://")) return false
+        if (value.any { it == '\\' || it.code < 0x20 || it.code in 0x7f..0x9f }) return false
+        if (!validUnicode(value)) return false
+        if (value == "/") return true
+        val segments = value.removePrefix("/").split('/')
+        return segments.all { it.isNotEmpty() && it != "." && it != ".." }
     }
 
     private fun validText(value: String, maxLength: Int): Boolean =

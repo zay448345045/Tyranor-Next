@@ -80,9 +80,12 @@ class RuntimeModuleDeviceTest {
 
     @Test fun realModuleReceivesSettingsAndExitFenceWorksWithoutWebDav() = withFixture { context, game, _ ->
         val spec = requireNotNull(RuntimeModuleRegistry.find(MODULE)?.settings)
+        val folderPath = requireNotNull(Uri.parse(game.uri).path)
+        val filePath = File(folderPath, "game.tyranor-example").path
         assertEquals(PerGameSettingsStore.RuntimeModuleSettingsSaveResult.Saved,
             PerGameSettingsStore.saveRuntimeModuleSettings(context, game.uri, MODULE, spec,
-                JSONObject().put("player_name", "Fixture").put("fps_limit", 90)))
+                JSONObject().put("player_name", "Fixture").put("fps_limit", 90)
+                    .put("config_file", filePath).put("data_folder", folderPath)))
         WebDavSettingsStore.setEnabled(context, false)
         assertEquals(LaunchResult.Success, EngineLauncher.launch(context, game))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -102,7 +105,11 @@ class RuntimeModuleDeviceTest {
         clickText(writeLabel)
         val save = File(requireNotNull(manager.resolveSaveLocation(game).directory), "state.json")
         waitUntil("example module writes its declared save") { save.isFile }
-        assertEquals("Fixture", JSONObject(save.readText()).getJSONObject("settings").getString("player_name"))
+        val received = JSONObject(save.readText()).getJSONObject("settings")
+        assertEquals("Fixture", received.getString("player_name"))
+        assertEquals(filePath, received.getString("config_file"))
+        assertEquals(folderPath, received.getString("data_folder"))
+        assertFalse(received.has("display"))
         val finishLabel = moduleResources.getString(moduleResources.getIdentifier("finish", "string", MODULE))
         clickText(finishLabel)
         assertTrue(SaveSyncRuntime.pendingExternalExitConfirmations(context).any { it.uri == game.uri })
@@ -114,7 +121,7 @@ class RuntimeModuleDeviceTest {
 
     private fun withFixture(action: suspend (Context, ScanGame, ScanGame) -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(context.packageName == "com.tyranor.next.ethornelltest") { "Isolated application required" }
+        check(context.packageName == ISOLATED_RUNTIME_MODULE_PACKAGE) { "Isolated application required" }
         check(InstrumentationRegistry.getArguments().getString("runtime_module_test") == "true") { "Explicit opt-in required" }
         check(Environment.isExternalStorageManager()) { "Grant file access to the isolated test application" }
         val originalEnabled = MODULE in AppSettingsStore.getEnabledRuntimeModules(context)

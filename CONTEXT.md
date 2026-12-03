@@ -79,7 +79,7 @@ _Avoid_: 手动绑定、模块别名、externalModuleAlias
 _Avoid_: 内置特征库、插件清单、手动绑定
 
 **模块设置描述（Runtime Module Settings Descriptor）**:
-第三方 APK 运行时模块声明的单游戏设置项、类型、约束与默认值；用户覆盖值优先于模块默认值，不继承全局引擎配置。
+第三方 APK 运行时模块声明的单游戏设置项、类型、约束与默认值，设置项可按卡片分组。用户覆盖值优先于模块默认值，不继承全局引擎配置。
 _Avoid_: 模块全局设置、JoiPlay settings
 
 **模块存档声明（Runtime Module Save Descriptor）**:
