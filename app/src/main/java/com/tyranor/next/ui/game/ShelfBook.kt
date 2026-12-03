@@ -375,6 +375,41 @@ internal class ShelfBookFrame(
     val leftPageWidth: Dp = if (spread) pageWidth else BOOK_LEFT_PEEK,
 )
 
+/**
+ * 手绘裁剪路径的几何键：只有当尺寸、可见宽度或倒角的像素值变了才重建 `Path`。
+ * 书摊开静止时这些值一帧都不变，不必每帧重排轮廓。
+ */
+internal class ShelfBookPathKey {
+    private var width = Float.NaN
+    private var height = Float.NaN
+    private var visible = Float.NaN
+    private var cutPx = Float.NaN
+
+    fun changed(width: Float, height: Float, visible: Float, cutPx: Float): Boolean {
+        if (this.width == width && this.height == height && this.visible == visible && this.cutPx == cutPx) {
+            return false
+        }
+        this.width = width
+        this.height = height
+        this.visible = visible
+        this.cutPx = cutPx
+        return true
+    }
+}
+
+private fun Path.setShelfBookLeftCut(size: Size, visibleWidth: Float, cutPx: Float) {
+    rewind()
+    if (size.width <= 0f || size.height <= 0f) return
+    val left = (size.width - visibleWidth).coerceAtLeast(0f)
+    moveTo(size.width, 0f)
+    lineTo(left + cutPx, 0f)
+    lineTo(left, cutPx)
+    lineTo(left, (size.height - cutPx).coerceAtLeast(cutPx))
+    lineTo(left + cutPx, size.height)
+    lineTo(size.width, size.height)
+    close()
+}
+
 /** 随单页宽度分档的响应式书卷排版尺度，确保超紧凑平板竖屏、标准手机、大平板各自精致协调。 */
 private class ShelfBookMetrics(
     val gutterPad: Dp,
@@ -794,7 +829,7 @@ private fun ShelfBookBody(
         }
     }
     // 布纹硬壳后封板：书飞起来时投影与贴身轮廓影跟着出现，旋转形变时同步向观者微抬
-    val elevation = with(density) { BOOK_ELEVATION.toPx() }
+    val elevationDp = BOOK_ELEVATION.value
     Box(
         Modifier
             .fillMaxSize()
@@ -813,7 +848,7 @@ private fun ShelfBookBody(
                 }
             }
             .graphicsLayer {
-                shadowElevation = elevation * motion.flight.value.coerceIn(0f, 1f)
+                shadowElevation = quantizeBookShadowElevation(elevationDp * motion.flight.value.coerceIn(0f, 1f)).dp.toPx()
                 shape = boardShape
                 clip = false
             }
@@ -895,6 +930,16 @@ private fun ShelfBookPageBlock(
 ) {
     val ribbon = androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.primary, com.tyranor.next.theme.ShelfRibbonDeep, 0.3f)
     val context = LocalContext.current.applicationContext
+    // 整本书正在起飞 / 落回 / 侧转 / 形变：书里每一页即便自己没翻，也在这段透视里逐帧被合成，
+    // 需要贴着离屏纹理一起动（透视下整页宋体无法用字形图集，只能逐帧按轮廓重光栅化）。
+    val wholeBookInMotion: () -> Boolean = {
+        shelfBookWholeBookInMotion(
+            flight = motion.flight.value,
+            cover = motion.cover.value,
+            yawDeg = if (motion.enhanced) motion.yaw() else 0f,
+            hinge = morph.hingeAngle,
+        )
+    }
     val statsFlow = remember(context, game.uri) { GamePlaytimeRepository.observe(context, game.uri) }
     val stats: GamePlaytimeStats? by statsFlow.collectAsStateWithLifecycle(initialValue = null)
     val clippedLeft = morph.isLeftBoardClipped
@@ -914,6 +959,9 @@ private fun ShelfBookPageBlock(
     Box(
         Modifier
             .fillMaxSize()
+            // 书芯整块不贴离屏：书芯台面的贴身投影与中缝结构会画出布局框（离屏缓冲会把它裁成一道硬边），
+            // 翻到书脊左边的页也有自己的位移。真正吃字形重光栅化的是每一页纸与封面，它们各自在自己的图层上缓存
+            // （见 ShelfBookSheet / ShelfBookCover 的正面层）。
             .shelfBookFace(motion)
             .padding(top = BOOK_LIP, bottom = BOOK_LIP, end = BOOK_LIP),
     ) {
@@ -952,6 +1000,7 @@ private fun ShelfBookPageBlock(
                         turnedClipWidth = turnedClipWidth,
                         turnedCorner = turnedCorner,
                         backContent = spreadVerso,
+                        wholeBookInMotion = wholeBookInMotion,
                     ) {
                         ShelfBookLeafPage(leaf, level, pages, activeLeafTab, metrics, paperSize)
                     }
@@ -986,6 +1035,7 @@ private fun ShelfBookPageBlock(
                 turnedClipWidth = turnedClipWidth,
                 turnedCorner = turnedCorner,
                 backContent = spreadVerso,
+                wholeBookInMotion = wholeBookInMotion,
             ) {
                 ShelfBookPage(
                     game = game,
@@ -1037,12 +1087,20 @@ private fun ShelfBookSheet(
     turnedClipWidth: Dp? = null,
     turnedCorner: Dp = 0.dp,
     backContent: (@Composable BoxScope.() -> Unit)? = null,
+    /** 整本书正在起飞 / 落回 / 形变：这一页没在翻也在透视里，需要贴着离屏纹理一起运动。 */
+    wholeBookInMotion: () -> Boolean = { false },
     content: @Composable BoxScope.() -> Unit,
 ) {
     val shade = ShelfBookShade
     val latestTurn by rememberUpdatedState(turn)
+    val latestBackReveal by rememberUpdatedState(backReveal)
     val flipped by remember(morph) {
         derivedStateOf { shelfBookRigidTurnDegrees(latestTurn(), morph.hingeAngle) < -90f }
+    }
+    // 背面只在真的快要翻出来、且上面那一页还没盖平它时才组合纸张与衬页；没翻动 / 被压住的背面完全不组合。
+    // 0.32（约 -58°）提前于 -90° 可见临界点，跨过中缝时内容已经量好，翻到背面不会闪白。
+    val backComposed by remember(morph) {
+        derivedStateOf { shelfBookBackNeedsComposition(latestTurn(), latestBackReveal()) }
     }
     Box(
         Modifier
@@ -1051,7 +1109,7 @@ private fun ShelfBookSheet(
             // 被上面那一页盖住时整页不画：玻璃外观的书页是半透明的，叠在下面的页会透出来。上面那一页快要合平（翻回的最后
             // 一小段）时这一页就跟着淡出，不在弹簧收尾的那一两百毫秒里从玻璃底下透出一层字
             .graphicsLayer { alpha = (under() / BOOK_UNDER_FADE).coerceIn(0f, 1f) }
-            .shelfBookLeafTurn(turn, morph)
+            .shelfBookLeafTurn(turn, morph, wholeBookInMotion)
             .then(modifier)
             .shelfBookBlockTouches(blocked)
             // 书页本身吃掉轻点（点空白处不合书、不翻回），拖动照样交给外层
@@ -1073,28 +1131,31 @@ private fun ShelfBookSheet(
         } else {
             Modifier.shelfBookLeafBackClip(turn, morph, shape, turnedClipWidth, turnedCorner)
         }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .shelfBookLeafSide(turn, morph, back = true, backReveal = backReveal)
-                .then(backClipModifier),
-        ) {
-            ShelfBookPaper(
-                shape = shape,
-                gutterAtStart = true,
-                modifier = Modifier
+        // 未翻动 / 被上面那一页盖住的背面不进组合：省掉一整张纸、5 支渐变与 128² 纸纹，双页衬页也不会被每张 sheet 重复组合。
+        if (backComposed) {
+            Box(
+                Modifier
                     .fillMaxSize()
-                    .shelfBookUnderShade(under, shade)
-                    .shelfBookLeafShade(turn, shade, morph, back = true)
-                    .shelfBookMorphSpineShadow(morph, shade, gutterAtStart = true),
+                    .shelfBookLeafSide(turn, morph, back = true, backReveal = backReveal)
+                    .then(backClipModifier),
             ) {
-                if (backContent != null) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { scaleX = -1f },
-                        content = backContent,
-                    )
+                ShelfBookPaper(
+                    shape = shape,
+                    gutterAtStart = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .shelfBookUnderShade(under, shade)
+                        .shelfBookLeafShade(turn, shade, morph, back = true)
+                        .shelfBookMorphSpineShadow(morph, shade, gutterAtStart = true),
+                ) {
+                    if (backContent != null) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { scaleX = -1f },
+                            content = backContent,
+                        )
+                    }
                 }
             }
         }
@@ -1562,26 +1623,17 @@ private fun ShelfBookCover(
             shelfBookEffectiveClippedWidthPx(basePx, safeTotal, rotY, camPx)
         }
     }
-    val fillInsideBoardPath: (Size, Path) -> Unit = { sz, outPath ->
-        outPath.rewind()
-        if (sz.width > 0f && sz.height > 0f) {
-            val wPx = effectiveBoardWidthPx(sz.width)
-            val peekPx = with(density) { BOOK_LEFT_PEEK.toPx() }
-            val ratio = ((wPx - peekPx) / (sz.width - peekPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
-            val maxCut = minOf(wPx * 0.25f, sz.height / 3f).coerceAtLeast(0f)
-            val cPx = with(density) { lerp(BOOK_PEEK_CORNER, chamfer, ratio).toPx() }.coerceIn(0f, maxCut)
-            val left = (sz.width - wPx).coerceAtLeast(0f)
-            outPath.moveTo(sz.width, 0f)
-            outPath.lineTo(left + cPx, 0f)
-            outPath.lineTo(left, cPx)
-            outPath.lineTo(left, (sz.height - cPx).coerceAtLeast(cPx))
-            outPath.lineTo(left + cPx, sz.height)
-            outPath.lineTo(sz.width, sz.height)
-            outPath.close()
-        }
+    val insideBoardCutPx: (Size, Float) -> Float = { sz, wPx ->
+        val peekPx = with(density) { BOOK_LEFT_PEEK.toPx() }
+        val ratio = ((wPx - peekPx) / (sz.width - peekPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val maxCut = minOf(wPx * 0.25f, sz.height / 3f).coerceAtLeast(0f)
+        with(density) { lerp(BOOK_PEEK_CORNER, chamfer, ratio).toPx() }.coerceIn(0f, maxCut)
     }
     val boardClipPath = remember { Path() }
     val flyleafClipPath = remember { Path() }
+    // 逐帧复用同一条封板 / 折翼裁剪路径：只有几何真的变了才重排轮廓（静止时一次都不重建）。
+    val insideBoardKey = remember { ShelfBookPathKey() }
+    val flyleafKey = remember { ShelfBookPathKey() }
     val dynamicCut: () -> Dp = {
         if (clippedBoard) {
             val totalPx = with(density) { pageWidth.toPx() }.coerceAtLeast(1f)
@@ -1592,16 +1644,15 @@ private fun ShelfBookCover(
             chamfer
         }
     }
+    // 合成转角跨过 -90° 的那一帧才需要换层级：用派生态 + zIndex，避免每帧走一次 placement 失效。
+    val coverInsideVisible by remember(motion, morph) {
+        derivedStateOf { motion.isCoverInsideVisible(morph) }
+    }
     Box(
         Modifier
             .fillMaxSize()
             // 摊平后封面压在书页底下（翻过去的书页叠在封面内侧上面）；立起来以前在最上面
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height) {
-                    placeable.place(0, 0, zIndex = if (motion.isCoverInsideVisible(morph)) -1f else 1f)
-                }
-            }
+            .zIndex(if (coverInsideVisible) -1f else 1f)
             .shelfBookCover(motion, morph),
     ) {
         Box(
@@ -1611,6 +1662,7 @@ private fun ShelfBookCover(
                 .clip(shape)
                 .background(engineColor)
                 .glassBorder(shape)
+                .shelfBookCoverFrontCache(motion, morph)
                 .shelfBookTurnShade(motion, shade),
         ) {
             face?.let { ShelfBookCoverArt(it, game.title, motion) }
@@ -1649,7 +1701,11 @@ private fun ShelfBookCover(
                         Modifier.clip(mirroredShape)
                     } else {
                         Modifier.drawWithContent {
-                            fillInsideBoardPath(size, boardClipPath)
+                            val wPx = effectiveBoardWidthPx(size.width)
+                            val chamferPx = insideBoardCutPx(size, wPx)
+                            if (insideBoardKey.changed(size.width, size.height, wPx, chamferPx)) {
+                                boardClipPath.setShelfBookLeftCut(size, wPx, chamferPx)
+                            }
                             val flatAlpha = ((motion.cover.value - 0.80f) / 0.20f).coerceIn(0f, 1f)
                             if (flatAlpha > 0.01f) {
                                 val dx = -1.5.dp.toPx()
@@ -1668,7 +1724,14 @@ private fun ShelfBookCover(
                     cloth = cloth,
                     isLeftBoard = true,
                     cut = dynamicCut,
-                    outlinePath = if (clippedBoard) fillInsideBoardPath else null,
+                    outlinePath = if (clippedBoard) {
+                        { size, path ->
+                            val wPx = effectiveBoardWidthPx(size.width)
+                            path.setShelfBookLeftCut(size, wPx, insideBoardCutPx(size, wPx))
+                        }
+                    } else {
+                        null
+                    },
                     frameStartOffset = {
                         if (clippedBoard) {
                             (it.width - effectiveBoardWidthPx(it.width)).coerceAtLeast(0f)
@@ -1684,38 +1747,6 @@ private fun ShelfBookCover(
                 AbsoluteCutCornerShape(topLeft = leftPaperCut, topRight = 0.dp, bottomRight = 0.dp, bottomLeft = leftPaperCut)
             }
             if (morph.leftPaperAlpha < 0.99f) {
-                val fillFlyleafClipPath: (Size, Path) -> Unit = { sz, outPath ->
-                    outPath.rewind()
-                    if (sz.width > 0f && sz.height > 0f) {
-                        val lipPx = with(density) { BOOK_LIP.toPx() }
-                        val totalW = sz.width.coerceAtLeast(1f)
-                        val wPx = effectiveBoardWidthPx(totalW)
-                        val maxFlyW = (totalW - lipPx).coerceAtLeast(1f)
-                        val minFlyW = with(density) { 10.dp.toPx() }.coerceAtMost(maxFlyW)
-                        val flyW = (wPx - lipPx).coerceIn(minFlyW, maxFlyW)
-                        val peekPx = with(density) { BOOK_LEFT_PEEK.toPx() }
-                        val baseFlyW = (peekPx - lipPx).coerceAtLeast(1f)
-                        val ratio = ((flyW - baseFlyW) / (maxFlyW - baseFlyW).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        val startCut = with(density) {
-                            if (morph.leftPaperAlpha < 0.02f) {
-                                BOOK_PEEK_CORNER_INNER.toPx()
-                            } else {
-                                minOf(pageCut.toPx(), (leftBoardWidth * 0.2f).coerceAtLeast(1.5.dp).toPx())
-                            }
-                        }
-                        val endCut = with(density) { pageCut.toPx() }
-                        val maxCut = minOf(flyW * 0.25f, sz.height / 3f).coerceAtLeast(0f)
-                        val cPx = (startCut + (endCut - startCut) * ratio).coerceIn(0f, maxCut)
-                        val left = (totalW - flyW).coerceAtLeast(0f)
-                        outPath.moveTo(totalW, 0f)
-                        outPath.lineTo(left + cPx, 0f)
-                        outPath.lineTo(left, cPx)
-                        outPath.lineTo(left, (sz.height - cPx).coerceAtLeast(cPx))
-                        outPath.lineTo(left + cPx, sz.height)
-                        outPath.lineTo(totalW, sz.height)
-                        outPath.close()
-                    }
-                }
                 ShelfBookFlyleaf(
                     wash = wash,
                     tint = tint,
@@ -1729,7 +1760,21 @@ private fun ShelfBookCover(
                             .fillMaxSize()
                             .padding(top = BOOK_LIP, bottom = BOOK_LIP)
                             .drawWithContent {
-                                fillFlyleafClipPath(size, flyleafClipPath)
+                                if (size.width <= 0f || size.height <= 0f) return@drawWithContent
+                                val lipPx = BOOK_LIP.toPx()
+                                val wPx = effectiveBoardWidthPx(size.width)
+                                val maxFlyW = (size.width - lipPx).coerceAtLeast(1f)
+                                val minFlyW = 10.dp.toPx().coerceAtMost(maxFlyW)
+                                val flyW = (wPx - lipPx).coerceIn(minFlyW, maxFlyW)
+                                val baseFlyW = (BOOK_LEFT_PEEK.toPx() - lipPx).coerceAtLeast(1f)
+                                val ratio = ((flyW - baseFlyW) / (maxFlyW - baseFlyW).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                val startCut = if (morph.leftPaperAlpha < 0.02f) BOOK_PEEK_CORNER_INNER else leftPaperCut
+                                val startCutPx = startCut.toPx()
+                                val maxCut = minOf(flyW * 0.25f, size.height / 3f).coerceAtLeast(0f)
+                                val pageCutPx = (startCutPx + (pageCut.toPx() - startCutPx) * ratio).coerceIn(0f, maxCut)
+                                if (flyleafKey.changed(size.width, size.height, flyW, pageCutPx)) {
+                                    flyleafClipPath.setShelfBookLeftCut(size, flyW, pageCutPx)
+                                }
                                 clipPath(flyleafClipPath) { this@drawWithContent.drawContent() }
                             }
                     },
@@ -4261,6 +4306,18 @@ private val BOOK_PEEK_CORNER_INNER = 1.5.dp
 private const val BOOK_BOARD_DARKEN = 0.45f
 private val BOOK_ELEVATION = 22.dp
 
+/**
+ * 起飞 / 落回期间封板投影高度的量化：按 1/4 dp 取整、≤0.05dp 直接归零。
+ * 阴影每变一点都要重算一次模糊，按下限 0.25dp 对齐既不改变那一圈投影的观感，又让停稳前后不再逐帧抖动。
+ */
+internal const val BOOK_SHADOW_ELEVATION_STEP_DP = 0.25f
+internal const val BOOK_SHADOW_ELEVATION_ZERO_DP = 0.05f
+
+internal fun quantizeBookShadowElevation(elevationDp: Float): Float {
+    if (!elevationDp.isFinite() || elevationDp <= BOOK_SHADOW_ELEVATION_ZERO_DP) return 0f
+    return floor(elevationDp / BOOK_SHADOW_ELEVATION_STEP_DP + 0.5f) * BOOK_SHADOW_ELEVATION_STEP_DP
+}
+
 /** 书芯侧面切口台：右 / 左页厚度与切口层数、底缘厚度；外缘微暖沉降宽度、装订线弯曲宽度、倒角减量。 */
 private val BOOK_STACK_RIGHT = 5.5.dp
 private val BOOK_LEFT_STACK = 3.5.dp
@@ -4350,4 +4407,20 @@ internal val BookSerifBold: FontFamily
  */
 internal fun warmShelfBookSerif(locale: Locale) {
     warmBookSerif(locale)
+}
+
+/**
+ * 提前在后台做好书页纸纹与精装布纹（128² / 64² 的程序纹理，各约几毫秒）：它们只在书第一次组合时才第一次被取用，
+ * 现做会压在起飞的第一帧上。「游戏盒」书架空闲时调用（见 `GameShelf` 的空闲预热）。
+ *
+ * 都是进程内共享的只读缓存（`by lazy` 自带同步），任何线程都可以调用；纹理按像素数组生成，
+ * 不读界面、不依赖 Compose 主题，提前做出来的结果与现做逐像素一致。
+ */
+internal fun warmShelfBookSurfaces() {
+    shelfPaperGrainLight
+    shelfPaperGrainDark
+    shelfPaperGrainLightBrush
+    shelfPaperGrainDarkBrush
+    shelfBookClothGrainImage
+    shelfBookClothGrainBrush
 }

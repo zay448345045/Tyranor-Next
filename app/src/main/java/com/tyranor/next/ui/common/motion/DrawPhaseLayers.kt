@@ -78,6 +78,8 @@ private val NoLayerBlock: androidx.compose.ui.graphics.GraphicsLayerScope.() -> 
  * 旋转 / 位移 / 缩放 / 透视距离 / 枢轴 / 渲染效果仍使用原来的 RenderNode 属性。
  *
  * 运行方式：Compose 的内容绘制失效时才重录内容层；进度更新只改属性，中间层进出时只重录指向子层的绘制指令。
+ * **所有来源都恒等时直通**（见 [DrawPhaseNode.draw]）：静止的页面不为整棵子树建图层、不录制自有层，
+ * 直接画进父显示列表；来源一起跳就在同一帧按原路径录制，外观不变。
  * 外面包一层恒等的 `graphicsLayer {}`，让 Compose 把这棵子树的显示列表缓存住——
  * 否则别处触发的整窗重绘会让这里每次都重新录制。
  *
@@ -160,6 +162,24 @@ internal class LayerSourceReads(dispatch: (() -> Unit) -> Unit) {
     }
 }
 
+/** 父显示列表只在绘制路径互换时才需要重录；同一次尚未执行的重录只请求一次。 */
+internal class DrawPhaseRecording {
+    var usesLayer = false
+        private set
+    private var recordingRequested = false
+
+    fun requestIfPathChanged(useLayer: Boolean): Boolean {
+        if (usesLayer == useLayer || recordingRequested) return false
+        recordingRequested = true
+        return true
+    }
+
+    fun didDraw(useLayer: Boolean) {
+        usesLayer = useLayer
+        recordingRequested = false
+    }
+}
+
 private class DrawPhaseNode(
     private var sources: Array<out LayerSource>,
 ) : Modifier.Node(), DrawModifierNode {
@@ -176,6 +196,7 @@ private class DrawPhaseNode(
     private var slots = Array(sources.size) { Slot() }
     private var drawSize = Size.Unspecified
     private var pixelsPerDp = 0f
+    private val recording = DrawPhaseRecording()
     private val intSize get() = IntSize(drawSize.width.toInt(), drawSize.height.toInt())
 
     private val refresh = ::refreshLayers
@@ -243,14 +264,30 @@ private class DrawPhaseNode(
         }
     }
 
-    /** 进度（快照状态）变了：更新图层后向此刻承载节点的 View 请求一帧；不重新录制内容。 */
     private fun refreshLayers() {
-        if (isAttached && drawSize != Size.Unspecified && applyParams()) requireView().invalidate()
+        if (!isAttached || drawSize == Size.Unspecified || slots.isEmpty()) return
+        readParams()
+        val useLayer = !allAtRest()
+        if (recording.requestIfPathChanged(useLayer)) {
+            // 父显示列表必须换掉直通绘制指令或自有图层引用；View.invalidate() 不会重录它。
+            invalidateDraw()
+        } else if (useLayer && recording.usesLayer && applyLayerParams()) {
+            // 同一路径内，既有的图层引用仍有效，只更新图层属性并请求新帧。
+            requireView().invalidate()
+        }
     }
 
-    /** 进度读取只记在本节点的观察里。返回是否有属性或绘制链发生变化。 */
-    private fun applyParams(): Boolean {
-        checkNotNull(binding).observe(readSources)
+    /** 所有层都处于恒等态（含输入尺寸）：这一帧不需要图层，可以直接把内容画进父显示列表。 */
+    private fun allAtRest(): Boolean {
+        for (slot in slots) if (!slot.params.isDefault) return false
+        return true
+    }
+
+    /** 进度读取只记在本节点的观察里。 */
+    private fun readParams() = checkNotNull(binding).observe(readSources)
+
+    /** 返回是否有属性或绘制链发生变化。 */
+    private fun applyLayerParams(): Boolean {
         var changed = false
         var inner: GraphicsLayer? = null
         for (i in slots.indices) {
@@ -297,15 +334,24 @@ private class DrawPhaseNode(
     override fun ContentDrawScope.draw() {
         if (slots.isEmpty()) {
             drawContent()
+            recording.didDraw(useLayer = false)
             return
         }
         val inputsChanged = drawSize != size || pixelsPerDp != density
         drawSize = size
         pixelsPerDp = density
+        if (inputsChanged) readParams()
+        // 所有变换都回到恒等态时，内容直接画进父显示列表，省去自有图层的合成。
+        if (allAtRest()) {
+            drawContent()
+            recording.didDraw(useLayer = false)
+            return
+        }
+        if (inputsChanged || !recording.usesLayer) applyLayerParams()
         // 必须用 DrawScope 里的成员扩展 GraphicsLayer.record(size) { }：它把本作用域的画布临时切到图层上，里面的 drawContent() 才会画进图层
         // （带 density / layoutDirection 的 GraphicsLayer.record 用的是图层自己的作用域，drawContent() 会直接画到外面、图层是空的）
         layerFor(slots.first()).record(intSize) { this@draw.drawContent() }
-        if (inputsChanged) applyParams()
         drawLayer(checkNotNull(slots.last().layer))
+        recording.didDraw(useLayer = true)
     }
 }

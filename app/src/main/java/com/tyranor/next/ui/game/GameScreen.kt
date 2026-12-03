@@ -95,6 +95,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -154,6 +155,7 @@ import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.model.filterGames
 import com.tyranor.next.core.game.model.GameSortKeys
+import com.tyranor.next.core.game.model.matchesTitleSearch
 import com.tyranor.next.core.game.model.sortGames
 import com.tyranor.next.core.cover.stableKey
 import com.tyranor.next.core.settings.AppSettingsStore
@@ -218,6 +220,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import com.tyranor.next.ui.common.motion.rememberLastNonNull
 import com.tyranor.next.ui.common.motion.bounceOnChange
@@ -458,21 +461,22 @@ private fun GameLibraryContent(
     val conditionSelection = AppSettingsStore.gameConditions.collectSettingAsState().value
     val conditions = conditionSelection.conditions
     val shelfCurrentUri = remember(conditionSelection) { mutableStateOf(AppSettingsStore.gameShelfFocusUri(context)) }
-    // 条件变化时重新创建滚动状态，避免 Lazy 布局按旧首卡键锚定到排序后的其它位置。
+    // 条件变化时重新创建滚动状态：列表一换批就回到顶部，并且整批卡片的列表条目身份一起重来。
+    // 不能复用同一个滚动状态 —— 复用后列表会把「同一批 uri 换了次序」当成条目在移动，
+    // Modifier.animateItem() 给几百张卡片同时起弹簧（实测 P50 5→14~18 ms、卡顿率 12%→43%）。
     val gridState = key(conditions) { rememberLazyStaggeredGridState() }
     val uniformGridState = key(conditions) { rememberLazyGridState() }
-    val sortedGames = remember(games, conditions.sortMode) { sortGames(games, conditions.sortMode) }
+    // 封面 / 绑定等与排序键无关的字段逐条更新时沿用上一次的排序次序，避免每张封面都整表重排。
+    val sortedGamesCache = remember { SortedGamesCache() }
+    val sortedGames = remember(games, conditions.sortMode) {
+        sortedGamesCache.sortedGames(games, conditions.sortMode)
+    }
+    val titleSearchCache = remember { GameTitleSearchCache() }
     LaunchedEffect(query) { onSearchQueryChanged(query) }
     val hits = dbSearchHitUris.takeIf { dbSearchQuery == query }
-    val searchedGames = remember(sortedGames, hits, query) {
-        val term = query.trim()
-        val titleKey = GameSortKeys.titleKey(term)
-        when {
-            term.isEmpty() -> sortedGames
-            hits != null -> sortedGames.filter { it.uri in hits }
-            // 等待 Room 时使用相同的标题键，避免两条路径匹配结果不同。
-            else -> sortedGames.filter { it.title.contains(term) || GameSortKeys.titleKey(it.title).contains(titleKey) }
-        }
+    val term = query.trim()
+    val searchedGames = remember(sortedGames, hits, term) {
+        titleSearchCache.search(sortedGames, term, hits)
     }
     val filteredGames = remember(searchedGames, conditions) {
         filterGames(searchedGames, conditions.engineFilter, conditions.playedFilter)
@@ -1101,6 +1105,22 @@ internal fun GameActionsSheet(
 }
 
 /**
+ * 操作面板的后台副作用（模块版本、待确认外置退出、游玩状态回读、运行模块刷新）统一错峰两帧：
+ * 开书起飞 / 操作抽屉升起的首帧只组合界面本身，这些 IO 与回写等到起飞动画已经在走再发。
+ * 只推迟取数，不动首帧已有的同步展示态，也不碰任何点击：启动按钮从第一帧起就可点。
+ *
+ * 带 120ms 兜底：宿主没有帧时钟（后台、测试、窗口尚未上屏）时不会把取数无限期挂住。
+ */
+internal suspend fun awaitGameActionsFirstFrame() {
+    withTimeoutOrNull(GAME_ACTIONS_WARMUP_TIMEOUT_MILLIS) {
+        withFrameNanos { }
+        withFrameNanos { }
+    }
+}
+
+private const val GAME_ACTIONS_WARMUP_TIMEOUT_MILLIS = 120L
+
+/**
  * 一位游戏的操作逻辑与它弹出的全部弹窗：启动（Artemis 补丁确认 → MV/MZ 存档格式确认 → 拉起，SystemNNN 走自己的
  * 交接）、启动文件、搜索封面、游玩状态、存档 / 补丁 / 引擎设置入口。[content] 只负责把 [GameActionsUi] 摆出来；
  * 抽屉与书架翻开的书共用这一份逻辑，不复制行为。
@@ -1127,6 +1147,7 @@ internal fun GameActions(
     var runtimeRefreshFailed by remember(game.uri) { mutableStateOf(false) }
     LaunchedEffect(game.uri, game.runtimeModulePackage) {
         if (game.engine == EngineType.RUNTIME_MODULE && !game.runtimeModulePackage.isNullOrBlank()) {
+            awaitGameActionsFirstFrame()
             runtimeRefreshRunning = true
             try {
                 runtimeRefreshFailed = withContext(Dispatchers.IO) {
@@ -1150,6 +1171,7 @@ internal fun GameActions(
     LaunchedEffect(game.uri, externalModule, sheetLifecycleOwner) {
         if (externalModule?.updateSource != null) {
             sheetLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                awaitGameActionsFirstFrame()
                 moduleUpdate = ExternalEngineUpdateChecker.check(context, externalModule)
             }
         }
@@ -1157,6 +1179,7 @@ internal fun GameActions(
     LaunchedEffect(game.uri, sheetLifecycleOwner) {
         sheetLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
+                awaitGameActionsFirstFrame()
                 hasPendingExternalExit = withContext(Dispatchers.IO) {
                     SaveSyncRuntime.pendingExternalExitConfirmations(context).any { it.uri == game.uri }
                 }
@@ -1217,6 +1240,8 @@ internal fun GameActions(
             PlayStatusSummaryCache.invalidate(game.uri)
             return@LaunchedEffect
         }
+        // 通道门与状态回读都是主线程外的取数，晚两帧再发：开书起飞 / 抽屉升起的首帧只组合界面，不被这些 IO 抢主线程
+        awaitGameActionsFirstFrame()
         // 逐源授权门下沉至 Dispatchers.IO：避免在主线程调度器上执行 Keystore 解密读取
         val localeTag = AppLocaleController.wrap(context).resources.configuration.locales[0].toLanguageTag()
         val cachedOrMiss = withContext(Dispatchers.IO) {
@@ -2590,8 +2615,115 @@ internal fun GameGrid(
     }
 }
 
-internal fun gameCardItemKey(game: ScanGame): String =
-    "${game.uri}\u0000${game.coverUri.orEmpty()}\u0000${game.coverSource.orEmpty()}"
+// 卡片身份只取稳定的游戏 uri：封面批量任务逐项更新时不能换掉 item 身份，
+// 否则命中的卡片会整卡销毁重建（入场动效重播、图片状态丢失），而封面本身由
+// GameCard 内按 coverUri 响应的 rememberCoverBitmap 原地刷新即可。
+internal fun gameCardItemKey(game: ScanGame): String = game.uri
+
+/** 在等 Room 时缓存标题键及命中位置，展示则始终取自当前排序列表。 */
+internal class GameTitleSearchCache(
+    private val titleKey: (String) -> String = GameSortKeys::titleKey,
+) {
+    private var titleSnapshot: List<ScanGame> = emptyList()
+    private var normalizedTitles: Array<String?> = emptyArray()
+    private var memoryTerm: String? = null
+    private var matchIndices: List<Int> = emptyList()
+    private var memoryMatches: List<ScanGame> = emptyList()
+
+    fun search(games: List<ScanGame>, term: String, roomHits: Set<String>?): List<ScanGame> {
+        if (term.isEmpty()) return games
+        if (roomHits != null) {
+            val roomMatches = games.filter { it.uri in roomHits }
+            // 只和已算好的同词结果比；有命中集时无需检查或重算标题。
+            return if (memoryTerm == term) {
+                reuseEquivalentSearchResult(memoryMatches, roomMatches) ?: roomMatches
+            } else {
+                roomMatches
+            }
+        }
+
+        val sameList = titleSnapshot === games
+        if (!sameList && !hasSameTitles(games)) {
+            normalizedTitles = arrayOfNulls(games.size)
+            memoryTerm = null
+        }
+        titleSnapshot = games
+        if (memoryTerm != term) {
+            val termKey = titleKey(term)
+            matchIndices = games.indices.filter { index ->
+                val title = games[index].title
+                matchesTitleSearch(title, term, termKey) {
+                    normalizedTitles[index] ?: titleKey(title).also { normalizedTitles[index] = it }
+                }
+            }
+            memoryTerm = term
+        } else if (sameList) {
+            return memoryMatches
+        }
+        memoryMatches = matchIndices.map { games[it] }
+        return memoryMatches
+    }
+
+    private fun hasSameTitles(games: List<ScanGame>): Boolean =
+        titleSnapshot.size == games.size && games.indices.all { index ->
+            val old = titleSnapshot[index]
+            val new = games[index]
+            old === new || (old.uri == new.uri && old.title == new.title)
+        }
+}
+
+/**
+ * 游戏库排序结果缓存：把「排序键没变、只是封面 / 绑定 / 启动文件等字段被替换」的列表更新
+ * 变成一次按上一轮次序的重排，跳过标题键计算与比较排序（逐张封面落库时原本会整表重排）。
+ *
+ * 只有 [games] 的元素顺序与全部排序键（标题 / 引擎 / 最近打开时间）都没变时才复用上一次
+ * 的次序；增删、改名、引擎或最近游玩时间变化都会退回 [sortGames]。排序函数可注入以便单测。
+ */
+internal class SortedGamesCache(
+    private val sort: (List<ScanGame>, String) -> List<ScanGame> = ::sortGames,
+) {
+    private var cachedMode: String? = null
+    private var cachedInput: List<ScanGame> = emptyList()
+    private var cachedSorted: List<ScanGame> = emptyList()
+
+    fun sortedGames(games: List<ScanGame>, sortMode: String): List<ScanGame> {
+        if (games === cachedInput && sortMode == cachedMode) return cachedSorted
+        val reuseOrder = sortMode == cachedMode && canReuseOrder(cachedInput, games)
+        val next = if (reuseOrder) {
+            reorderByUri(games) ?: sort(games, sortMode)
+        } else {
+            sort(games, sortMode)
+        }
+        cachedMode = sortMode
+        cachedInput = games
+        cachedSorted = next
+        return next
+    }
+
+    /** 逐项比较引用，只有被替换的元素才比较排序键；顺序变化（uri 序列不同）直接重新排序。 */
+    private fun canReuseOrder(before: List<ScanGame>, after: List<ScanGame>): Boolean {
+        if (before.size != after.size) return false
+        for (index in before.indices) {
+            val old = before[index]
+            val new = after[index]
+            if (old === new) continue
+            if (old.uri != new.uri) return false
+            if (old.title != new.title || old.engine != new.engine || old.openTime != new.openTime) return false
+        }
+        return true
+    }
+
+    /** 按上一轮排序后的 uri 次序映射新对象；缺少任一 uri 时返回 null 退回完整排序。 */
+    private fun reorderByUri(games: List<ScanGame>): List<ScanGame>? {
+        val byUri = HashMap<String, ScanGame>(games.size)
+        games.forEach { byUri[it.uri] = it }
+        val reordered = ArrayList<ScanGame>(cachedSorted.size)
+        for (game in cachedSorted) {
+            reordered += byUri[game.uri] ?: return null
+        }
+        return reordered
+    }
+}
 
 /**
  * Renders a stable-aspect library card with optional long press and engine badge.
@@ -2952,8 +3084,16 @@ private object CoverDecodedKeys {
 internal fun isCoverKnown(coverUri: String?): Boolean =
     coverUri != null && CoverAvailability.isKnown(coverUri)
 
-/** 不感知滚动的默认查询（首页/封面流等非网格调用方复用，避免默认参数每次新建 lambda）。 */
-/** 读取游戏封面。缓存命中时直接出图，未命中时在后台解码并在完成后更新状态。 */
+/**
+ * 读取游戏封面。缓存命中时直接出图，未命中时在后台解码并在完成后更新状态。
+ *
+ * 封面 uri 变化（批量刮削逐条落库）时，承载位图的状态随 [coverUri] 重建：新 uri 未命中缓存时
+ * 立刻回到占位 / 底色等待解码，不会先显示上一张封面；同 uri 只改档位 / 宽高比时沿用旧位图，
+ * 避免网格列数或密度变化时先闪一下占位。
+ *
+ * 不能直接用 `produceState`：它的 MutableState 在 key 变化时沿用旧值（initialValue 只在首次
+ * 组合生效），稳定 item key 下会留下陈旧封面。
+ */
 @Composable
 internal fun rememberCoverBitmap(
     coverUri: String?,
@@ -2966,30 +3106,30 @@ internal fun rememberCoverBitmap(
     val cacheKey = coverUri?.let { tier.cacheKey(it, aspect) }
     val cached = cacheKey?.let(CoverBitmapCache::get)
     val cachedImage = remember(cached) { cached?.asImageBitmap() }
-    return produceState<ImageBitmap?>(initialValue = cachedImage, coverUri, tier, aspect) {
+    val bitmapState = remember(coverUri) { mutableStateOf(cachedImage) }
+    LaunchedEffect(coverUri, tier, aspect) {
         val uri = coverUri
         if (uri.isNullOrBlank()) {
-            value = null
-            return@produceState
+            bitmapState.value = null
+            return@LaunchedEffect
         }
         if (cachedImage != null) {
-            // 缓存命中也要登记并显式写入当前 state value：当 coverUri 由 null 变为已缓存非空 URI 时，
-            // produceState 的 MutableState 沿用旧值而不会因 initialValue 自动重置
             CoverAvailability.markKnown(uri)
-            value = cachedImage
-            return@produceState
+            bitmapState.value = cachedImage
+            return@LaunchedEffect
         }
         val bitmap = CoverThumbnailLoader.load(context.applicationContext, uri, tier, aspect)
         if (bitmap == null) {
             // 已登记过的封面文件可能被删 / 损坏：撤销登记，否则卡片只剩底色、
             // 占位文字在重启前不会再出现；下次仍会重新尝试解码
             CoverAvailability.forget(uri)
-            value = null
-            return@produceState
+            bitmapState.value = null
+            return@LaunchedEffect
         }
         CoverAvailability.markKnown(uri)
-        value = bitmap.asImageBitmap()
+        bitmapState.value = bitmap.asImageBitmap()
     }
+    return bitmapState
 }
 
 @Composable
@@ -3134,11 +3274,18 @@ private fun coverCacheBytes(): Int {
 }
 
 /**
+ * 封面解码并发槽：低核设备（≤ 4 核，含 2 核低端机）从 4 降到 2，避免切排序 / 滚动列表时
+ * 解码线程和 UI 线程、RenderThread 抢同一批 CPU 核心；高核设备维持最多 4 路。
+ */
+internal fun coverDecodeParallelism(availableProcessors: Int = Runtime.getRuntime().availableProcessors()): Int =
+    if (availableProcessors <= 4) 2 else minOf(4, availableProcessors / 2)
+
+/**
  * 限制并发解码，避免游戏页首次组合时多个大图同时抢占 CPU/内存；相同 URI 共用一个任务。
  * 第二批等待者在获得许可后会再次检查缓存，进一步避免排队期间的重复解码。
  */
 internal object CoverThumbnailLoader {
-    private val coordinator = BoundedKeyedLoader<String>(parallelism = 4)
+    private val coordinator = BoundedKeyedLoader<String>(parallelism = coverDecodeParallelism())
 
     suspend fun load(
         context: android.content.Context,

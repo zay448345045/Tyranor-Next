@@ -3,6 +3,7 @@ package com.tyranor.next.ui.game
 import android.animation.ValueAnimator
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.animation.core.FloatSpringSpec
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
@@ -20,8 +21,10 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.shape.AbsoluteCutCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -29,13 +32,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -49,6 +52,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -57,6 +64,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -70,12 +79,22 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tyranor.next.core.game.playtime.GamePlaytimeStats
 import com.tyranor.next.ui.common.motion.MotionIntent
 import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.MotionSprings
@@ -86,13 +105,17 @@ import com.tyranor.next.ui.common.motion.rememberPagerSnapFling
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -293,6 +316,20 @@ internal class ShelfRail(viewport: Float, private val eyeHeight: Float) {
 }
 
 /**
+ * 横向离书架中心不超过 [screenLimit] px 的最远偏移（单位：本，正值）。
+ *
+ * 书位在 |offset| > 1 之后按 [pitch] 等距外推（[ShelfGeometry.centerX]），这里直接反解：
+ * 用来把「视口里会被画出来的书位」换算成离中心的距离（离屏缓存分帧放行的终点）。
+ */
+internal fun ShelfGeometry.offsetReach(screenLimit: Float): Float {
+    val limit = screenLimit.coerceAtLeast(0f)
+    if (limit <= 0f) return 0f
+    val inner = centerX(1f)
+    if (limit <= inner) return 1f
+    return 1f + (limit - inner) / pitch.coerceAtLeast(1f)
+}
+
+/**
  * 整排书（含两端外侧 [endPad]）停在各本时最宽的宽度（px），用来判断书不多时能不能整排放进屏幕。
  * 只看停稳位置：翻页途中两盒同时半转会短暂多占一点宽度，由 [rowShift] 的贴边平移兜住，不必为此把书转得更侧。
  */
@@ -337,7 +374,7 @@ internal fun Modifier.shelfSlot(
             val offset = state.shelfOffset(page)
             val railX = geometry.centerX(offset) + rowShift()
             val screenX = rail.screenX(railX)
-            if (viewport > 0f && abs(screenX) > viewport * 0.5f + geometry.coverWidth * 0.85f) {
+            if (!shelfSlotOnScreen(screenX, viewport, geometry.coverWidth)) {
                 return@layout
             }
             val shift = screenX - offset * slotPitch
@@ -357,6 +394,36 @@ internal fun Modifier.shelfSlot(
  */
 internal const val SHELF_ACTIVE_ZONE = 2.0f
 internal const val SHELF_ACTIVE_ZONE_CLAMP = 2.5f
+
+/**
+ * 书位判定的横向余量（封面宽的倍数）：`shelfSlot` 用它在视口两侧各多留一段，
+ * 免得两盒同时半转时贴边的书突然从布局里消失。
+ */
+internal const val SHELF_SLOT_CULL_MARGIN = 0.85f
+
+/**
+ * 这一本书此刻是否还落在书架视口里（[screenX] 相对书架中线，px）。
+ *
+ * `shelfSlot` 用它决定要不要 place：**没有被 place 的子项不会画出任何一笔**，
+ * 因此书脊 / 倒影的离屏层也不该为它建立（离屏层的纹理是整块分配，与是否被裁无关）。
+ * 书脊缓存、倒影条带与 [shelfSlot] 共用这一个判据，三处永远指向同一批书位。
+ */
+internal fun shelfSlotOnScreen(screenX: Float, viewport: Float, coverWidth: Float): Boolean =
+    viewport <= 0f || abs(screenX) <= viewport * 0.5f + coverWidth * SHELF_SLOT_CULL_MARGIN
+
+/**
+ * 柜体背光渐变（主题色环境光）在竖直方向的半径：`width × 0.75` 再按 `0.62` 压扁（见 `shelfCase`）。
+ *
+ * 它**明显高过柜体本身的高度**，所以光晕会溢出柜格。由此得到一条硬约束：
+ * **柜体不能套 `CompositingStrategy.Offscreen` 的停稳缓存**——离屏图层按节点自身边界裁切，
+ * 溢出到柜格外的那一段会被切成一条硬边（实测整页背景比原版偏暗 4–8 级）。
+ */
+internal fun shelfWallGlowVerticalRadius(widthPx: Float): Float =
+    widthPx * WALL_GLOW_RADIUS * WALL_GLOW_SQUASH
+
+/** 柜体背光是否溢出柜格高度（溢出即不得把柜体放进停稳缓存，见 [shelfWallGlowVerticalRadius]）。 */
+internal fun shelfWallGlowSpillsOutsideCase(widthPx: Float, caseHeightPx: Float): Boolean =
+    shelfWallGlowVerticalRadius(widthPx) > caseHeightPx * 0.5f
 
 /**
  * 斜轨上的透视：整格（盒子、倒影、接触阴影）以搁板线为基准按近大远小缩放，并随搁板线上下移动。
@@ -578,19 +645,6 @@ internal class ShelfBoxShapes(chamfer: Dp) {
 }
 
 /**
- * 封面倒角高光覆盖层：静态录制的切角高光（见 `drawShelfChamferGlints`）画在右侧（书脊在左时的开口那一侧），
- * 书脊换到右边时整层水平镜像过去（只改图层属性，不重录）。封面离开正中、不再裁出倒角（[shelfFrontFace]）时
- * 高光一起隐去，免得在直角上浮着几道斜线。
- */
-internal fun Modifier.shelfChamferGlint(offsetProvider: () -> Float, geometry: ShelfGeometry): Modifier =
-    graphicsLayer {
-        val offset = offsetProvider()
-        scaleX = if (geometry.yaw(offset) >= 0f) 1f else -1f
-        alpha = if (abs(offset) >= FRONT_CLIP_RANGE) 0f else 1f
-        compositingStrategy = CompositingStrategy.ModulateAlpha
-    }
-
-/**
  * 空气透视：离得越远（斜轨上越小）的书蒙上越厚一层与背景同色的雾，近处清晰、远处淡开。
  * 覆盖层只改透明度（直接调制，不开离屏缓冲）。
  */
@@ -605,23 +659,35 @@ internal fun Modifier.shelfRailFog(
 } else {
     graphicsLayer {
         val scale = rail.scale(geometry.centerX(state.shelfOffset(page)) + rowShift())
-        alpha = (RAIL_FOG * ((1f - scale) / (1f - RAIL_MIN_SCALE))).coerceIn(0f, RAIL_FOG)
+        alpha = shelfRailFogAlpha(scale)
         compositingStrategy = CompositingStrategy.ModulateAlpha
     }
 }
 
+/** 斜轨空气雾的不透明度：只看该处的透视缩放（书脊雾层与合并版正面装饰共用这一处实现）。 */
+internal fun shelfRailFogAlpha(scale: Float): Float =
+    (RAIL_FOG * ((1f - scale) / (1f - RAIL_MIN_SCALE))).coerceIn(0f, RAIL_FOG)
+
+/** 斜轨位置 [x] 处的空气雾不透明度。 */
+internal fun shelfRailFogAlpha(rail: ShelfRail, x: Float): Float = shelfRailFogAlpha(rail.scale(x))
+
 /**
- * 面的背光压暗覆盖层（铺满所在的面，自身底色为压暗色）：正面转得越侧越暗，书脊越朝外越亮。
- * 进度只写进本层的透明度，滚动时不重录任何内容。
+ * 面的背光压暗（单笔绘制，不另开图层）。
+ *
+ * 等价于原来的「整块纯色 + `graphicsLayer(alpha)` + `ModulateAlpha`」：`ModulateAlpha` 就是把这个透明度
+ * 乘进这一笔的画笔透明度，所以按预乘后的颜色直接画一笔结果完全相同，但少一个 RenderNode、
+ * 少一次图层属性更新。透明度低于半个 8 位色阶时直接不画（量化后本来就是 0）。
  */
-internal fun Modifier.shelfFaceShade(
+internal fun Modifier.shelfFaceShadeFill(
     offsetProvider: () -> Float,
     geometry: ShelfGeometry,
     spine: Boolean,
-): Modifier = graphicsLayer {
-    alpha = geometry.faceShade(offsetProvider(), spine)
-    // 覆盖层只有一块纯色，直接按透明度调制即可；默认策略在半透明时会为每一层开离屏缓冲
-    compositingStrategy = CompositingStrategy.ModulateAlpha
+    color: Color,
+): Modifier = drawBehind {
+    val shade = geometry.faceShade(offsetProvider(), spine)
+    if (shade > SHADE_ALPHA_EPSILON) {
+        drawRect(color.copy(alpha = color.alpha * shade))
+    }
 }
 
 /**
@@ -634,42 +700,155 @@ internal fun ShelfGeometry.faceShade(offset: Float, spine: Boolean): Float {
 }
 
 /**
- * 封面反光覆盖层：一道静止录制的斜向高光带，正对时停在左上，转开时整层顺着转动方向滑过封面
- * （位移写在图层属性里）。反光自己裁在封面这块矩形里：离正中远的面为了省开销不裁切（见 shelfFrontFace），
- * 平移出去的那截高光会从侧转的书旁边漏出来，像一块半透明的板子。
+ * 书盒正面的全部平面装饰（四边棱边、斜向反光带、倒角高光、背光压暗、斜轨空气雾）合成一笔绘制。
+ *
+ * 原来这五份各是一个 `Box` + 各自的 `graphicsLayer`（位移 / 镜像 / 透明度），每份都是独立 RenderNode：
+ * 一本盒子在 `flush layers` 与显示列表遍历里要各走 5~6 遍，三十本书就是一百多个只为「调一个透明度」而存在的节点。
+ * 合成一笔后一本书少 5~6 个节点，而**绘制顺序、每一笔的颜色与透明度、画布变换完全不变**：
+ * - 棱边本来就是直接绘制（无图层）；
+ * - 反光带的图层只做 `translationX`（仿射平移），改成 `translate` 后渐变在同一变换下采样，结果逐像素相同；
+ * - 倒角高光的图层只有 `scaleX = ±1`（绕中心镜像）与 `alpha`（`ModulateAlpha`，即逐笔乘透明度），
+ *   改成 `scale(-1, 1, center)` 与按 alpha 预乘的颜色完全等价；
+ * - 背光压暗的图层内容就是一整块 `ShelfFaceShade`，`ModulateAlpha` 等价于把透明度乘进这一笔；
+ * - 空气雾同理（斜轨放平时不组合，这里也跳过）。
+ *
+ * 偏移只在绘制阶段读取，滚动途中不重组、不重录显示列表。
  */
-internal fun Modifier.shelfFrontGloss(offsetProvider: () -> Float, gloss: Color): Modifier =
-    clipToBounds().graphicsLayer {
-        translationX = size.width * GLOSS_TRAVEL * offsetProvider().coerceIn(-1f, 1f)
-    }.shelfGlossOverlay(gloss)
+internal fun Modifier.shelfFrontChrome(
+    offsetProvider: () -> Float,
+    geometry: ShelfGeometry,
+    chamfer: Dp,
+    fog: Color,
+    /** 斜轨空气雾的不透明度；`null` 表示斜轨已放平，不画雾。 */
+    fogAlphaProvider: (() -> Float)?,
+    bevelLight: Color,
+    bevelDark: Color,
+    /** 压暗用的纯色（原 `shelfFaceShade` 图层的底色）。 */
+    shade: Color,
+    gloss: Color,
+    chamferLight: Color,
+    chamferDim: Color,
+): Modifier = drawWithCache {
+    val chamferPx = chamfer.toPx()
+    val width = size.width
+    val height = size.height
+    if (width <= 0f || height <= 0f) {
+        onDrawBehind { }
+    } else {
+        // 画刷与路径在尺寸/尺寸相关参数变化时构建一次，绘制阶段零分配（与原各覆盖层各自的缓存口径一致）
+        val bevelEdge = BEVEL_WIDTH.toPx()
+        val bevelBrushes = shelfBevelBrushes(size, bevelEdge, bevelLight, bevelDark)
+        val glossBrush = shelfGlossBrush(size, gloss)
+        val rightFaces = if (chamferPx > 0f) {
+            shelfChamferGlintFaces(
+                size = size,
+                chamferPx = chamferPx,
+                left = false,
+                line = CHAMFER_GLINT_WIDTH.toPx(),
+                facet = CHAMFER_FACET_WIDTH.toPx(),
+                light = chamferLight,
+                dim = chamferDim,
+            )
+        } else {
+            emptyArray()
+        }
+        onDrawBehind {
+            val offset = offsetProvider()
+            val yaw = geometry.yaw(offset)
+            drawRect(bevelBrushes[0], size = Size(bevelEdge, height))
+            drawRect(bevelBrushes[1], size = Size(width, bevelEdge))
+            drawRect(bevelBrushes[2], topLeft = Offset(width - bevelEdge, 0f), size = Size(bevelEdge, height))
+            drawRect(bevelBrushes[3], topLeft = Offset(0f, height - bevelEdge), size = Size(width, bevelEdge))
+            // 反光带：图层原本只改 translationX 且裁在封面内，这里同样裁切 + 平移后绘制同一条渐变
+            clipRect(0f, 0f, width, height) {
+                translate(left = width * GLOSS_TRAVEL * offset.coerceIn(-1f, 1f)) {
+                    drawRect(glossBrush)
+                }
+            }
+            // 倒角高光：只有接近正对、封面真的裁出倒角时才画；书脊换到右边时整层按中心水平镜像
+            if (rightFaces.isNotEmpty() && abs(offset) < FRONT_CLIP_RANGE) {
+                if (yaw >= 0f) {
+                    for ((path, color) in rightFaces) drawPath(path, color)
+                } else {
+                    scale(scaleX = -1f, scaleY = 1f, pivot = center) {
+                        for ((path, color) in rightFaces) drawPath(path, color)
+                    }
+                }
+            }
+            // 背光压暗：正面转得越侧越暗
+            val shadeAlpha = geometry.faceShade(offset, spine = false)
+            if (shadeAlpha > SHADE_ALPHA_EPSILON) {
+                drawRect(shade.copy(alpha = shade.alpha * shadeAlpha))
+            }
+            if (fogAlphaProvider != null) {
+                val fogAlpha = fogAlphaProvider()
+                if (fogAlpha > SHADE_ALPHA_EPSILON) {
+                    drawRect(fog.copy(alpha = fog.alpha * fogAlpha))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 屏外封面预热半径（单位：本）。
+ *
+ * 与 [shelfSlot] 的放置阈值同一口径（视口半宽 + 0.85 封面宽），再加 [SHELF_COVER_WARM_BUFFER_BOOKS] 本的缓冲：
+ * 真正会被画出来的书位一定落在门槛内，门槛外的书位（仍然参与组合与测量，但不会被放置、不会显示）
+ * 先不解码封面、不建横向预缩链、不算书脊色带。
+ */
+internal fun shelfCoverWarmSpanBooks(
+    geometry: ShelfGeometry,
+    viewport: Float,
+    rowShift: Float,
+    rail: ShelfRail,
+): Float = shelfSlotReachBooks(geometry, viewport, rowShift, rail) + SHELF_COVER_WARM_BUFFER_BOOKS
+
+/** 分帧放行覆盖最远可放置的书位，再留一本余量。 */
+internal fun shelfLayerAdmissionTargetBooks(
+    geometry: ShelfGeometry,
+    viewport: Float,
+    rowShift: Float,
+    rail: ShelfRail,
+): Float = shelfSlotReachBooks(geometry, viewport, rowShift, rail) + 1f
+
+private fun shelfSlotReachBooks(
+    geometry: ShelfGeometry,
+    viewport: Float,
+    rowShift: Float,
+    rail: ShelfRail,
+): Float {
+    val screenLimit = viewport * 0.5f + geometry.coverWidth * SHELF_SLOT_CULL_MARGIN
+    val start = rail.railX(-screenLimit) - rowShift
+    val end = rail.railX(screenLimit) - rowShift
+    return geometry.offsetReach(maxOf(abs(start), abs(end)))
+}
+
+/** 远处书位的预热缓冲：门槛外再留两本，快速甩动时进入可视范围的书已经开始（或已经完成）解码。 */
+internal const val SHELF_COVER_WARM_BUFFER_BOOKS = 2f
 
 /** 缓存封面斜向高光画刷，避免绘制阶段重复分配线性渐变。 */
 internal fun Modifier.shelfGlossOverlay(gloss: Color): Modifier = drawWithCache {
+    val brush = shelfGlossBrush(size, gloss)
+    onDrawBehind { drawRect(brush) }
+}
+
+/** 封面反光带的画刷（按尺寸构建一次即可复用）。 */
+internal fun shelfGlossBrush(size: Size, gloss: Color): Brush {
     val center = size.width * GLOSS_REST
     val band = size.width * GLOSS_WIDTH
-    val brush = Brush.linearGradient(
+    return Brush.linearGradient(
         0f to Color.Transparent,
         0.5f to gloss,
         1f to Color.Transparent,
         start = Offset(center - band, 0f),
         end = Offset(center + band, size.height * GLOSS_SLANT),
     )
-    onDrawBehind { drawRect(brush) }
 }
 
 /** 封面反光带停在正对位置时的样子（书架正中那一盒、翻开的书起飞时的封面共用）。 */
 internal fun DrawScope.drawShelfGloss(gloss: Color) {
-    val center = size.width * GLOSS_REST
-    val band = size.width * GLOSS_WIDTH
-    drawRect(
-        Brush.linearGradient(
-            0f to Color.Transparent,
-            0.5f to gloss,
-            1f to Color.Transparent,
-            start = Offset(center - band, 0f),
-            end = Offset(center + band, size.height * GLOSS_SLANT),
-        ),
-    )
+    drawRect(shelfGlossBrush(size, gloss))
 }
 
 /** 正面与书脊共用的那条棱在盒子内部坐标里的横坐标（内部宽 = 封面宽，盒子可见部分居中）。 */
@@ -686,6 +865,16 @@ private fun sharedEdge(geometry: ShelfGeometry, yaw: Float, turn: Float): Float 
  *
  * 视口内（含部分可见）的每本书均绘制倒影，透明度按距视口中心横向距离平滑衰减但不消失，
  * 并裁剪在接触线与搁板前缘之间。
+ *
+ * **倒影离屏缓存**：镜像书体 + 竖向遮罩合成一条「倒影条带」，录进这本书自己的 [GraphicsLayer]，
+ * 之后每帧只改线条图层的 alpha 并 blit 一次。背景粒子（30 / 120 fps）与整排平移都会让整窗重绘，
+ * 原实现每帧要为每本书重跑一次 `clipRect + saveLayer + drawContent + DstIn`（每本书一两个 FBO、
+ * 侧翼书 25 本以上）；缓存后静止的书只有一次 1:1 blit。
+ *
+ * 失效键只取会改变倒影**像素**的量：测量尺寸、镜面高度（含遮罩渐变）、抬起量（镜像平移）、
+ * 书体透明度、消散进度；纯水平的整排平移与视口淡化只作用在 blit 的 alpha 上，不进键。
+ * 书体本身在姿态 / 书脊 / 正面各自的图层里，录进倒影时画的是那些图层的引用，封面解码、
+ * 按压、换批落位、主题色变化都会照常即时反映。静止时条带原点取整，blit 是纯 1:1 平移。
  */
 internal fun Modifier.shelfReflection(
     state: PagerState,
@@ -703,21 +892,78 @@ internal fun Modifier.shelfReflection(
     shadow: Color,
     bodyAlpha: () -> Float = { 1f },
     groundAlpha: () -> Float = { 1f },
-): Modifier = drawWithCache {
-    val width = size.width
-    val height = size.height
-    if (width <= 0f || height <= 0f) {
-        return@drawWithCache onDrawWithContent { drawContent() }
-    }
-    val elevation = ElevationShadow()
-    val bodyPaint = Paint()
-    val reflectionPaint = Paint()
-    val bodyBounds = Rect(0f, 0f, width, height)
+    /** 删除消散的进度（0 = 没有消散）：碎屑直接画在书体图层之外，必须让它失效重录。 */
+    dissolveProgress: () -> Float = { 0f },
+    /**
+     * 这一本书的倒影条带此刻是否应该光栅进离屏纹理。
+     *
+     * 由书架的统一冷却状态驱动（拖动期 + 停稳后的短暂驻留），**不再**直接读 `state.isScrollInProgress`：
+     * 起滑 / 停稳瞬间一次性翻转全部书位的图层会让同一帧建毁几十张 FBO（实测 22.5 / 11.2 ms 单帧尖峰），
+     * 所以起滑后还要按离中心的距离**分帧放行**（见 [ShelfLayerWarmth.admits]），几帧内全部收敛；
+     * 停稳后先温热一段再放掉，反复拖动就只有第一次付这笔钱。
+     */
+    cached: () -> Boolean = { state.isScrollInProgress },
+    /**
+     * 这一本书的内容身份（游戏 uri）。书位被复用来画另一本书时（换筛选、换批），倒影条带里录的
+     * 是上一本书的图层，必须整条重录；平时它不变，不影响缓存命中。
+     */
+    contentIdentity: Any? = null,
+    /**
+     * 倒影离屏图层的复用池（见 [ShelfRecyclePool]）：高速快甩时离开视口的书把图层交回池里，
+     * 另一侧新滑进来的书直接借用，省掉每帧几十次原生缓冲的创建 / 释放。为 null 时按旧行为逐张释放。
+     */
+    layerPool: ShelfRecyclePool<GraphicsLayer>? = null,
+    /** 真机对照夹具记录实际走过的绘制与借还分支。 */
+    onReflectionPath: ((ShelfReflectionPath) -> Unit)? = null,
+    /** 与书位布局共用可见性，停止放置后即使不再绘制也能归还条带。 */
+    slotPlaced: (() -> Boolean)? = null,
+): Modifier = this.then(
+    ShelfReflectionElement(
+        state = state,
+        page = page,
+        geometry = geometry,
+        rowShift = rowShift,
+        rail = rail,
+        viewport = viewport,
+        offsetProvider = offsetProvider,
+        floorY = floorY,
+        bookHeight = bookHeight,
+        liftPx = liftPx,
+        reflectionHeight = reflectionHeight,
+        reflectionAlpha = reflectionAlpha,
+        shadow = shadow,
+        bodyAlpha = bodyAlpha,
+        groundAlpha = groundAlpha,
+        dissolveProgress = dissolveProgress,
+        cached = cached,
+        contentIdentity = contentIdentity,
+        layerPool = layerPool,
+        onReflectionPath = onReflectionPath,
+        slotPlaced = slotPlaced,
+    ),
+)
+
+internal enum class ShelfReflectionPath { Direct, Cold, Offscreen, PoolBorrow, PoolRecycle }
+
+/**
+ * 倒影条带在一次测量 / 一套书架几何下的静态部分：遮罩渐变、接触阴影画刷、条带整数原点与尺寸。
+ * 只在尺寸、密度、镜面高度、遮罩颜色等变化时重建；每帧读取时不分配。
+ */
+private class ShelfReflectionCacheParams(
+    val width: Float,
+    val height: Float,
+    val floorY: Float,
+    val geometry: ShelfGeometry,
+    val reflectionHeight: Float,
+    val shadow: Color,
+    val density: Float,
+    /** 重建序号：让「参数换了但数值恰好相同」也能让绘制缓存失效。 */
+    val generation: Int,
+) {
     val sideMargin = maxOf(geometry.coverWidth * 0.35f, width * 0.5f)
     val bleed = REFLECTION_MASK_BLEED * density
-    val maskStartY = floorY
     val maskEndY = floorY + reflectionHeight
-    val maskTopLeft = Offset(-sideMargin - bleed, maskStartY - bleed)
+    val maskTopLeft = Offset(-sideMargin - bleed, floorY - bleed)
     val maskSize = Size(width + (sideMargin + bleed) * 2f, reflectionHeight + bleed * 2f)
     val fullReflectionBounds = Rect(-sideMargin, floorY, width + sideMargin, maskEndY)
     val contactRadiusX = width * CONTACT_SPREAD / 2f
@@ -740,52 +986,368 @@ internal fun Modifier.shelfReflection(
             0f to Color.Black,
             0.48f to Color.Black.copy(alpha = 0.56f),
             1f to Color.Transparent,
-            startY = maskStartY,
+            startY = floorY,
             endY = maskEndY,
         )
     } else {
         null
     }
+    val bodyBounds = Rect(0f, 0f, width, height)
     val blurRadius = ELEVATION_BLUR * density
     val elevShift = ELEVATION_SHIFT * density
     val elevDrop = ELEVATION_DROP * density
     val elevBaseW = width * 0.84f
-    val elevBaseH = bookHeight * (1f + HERO_SCALE)
+    val elevBaseH = geometry.coverHeight * (1f + HERO_SCALE)
 
-    onDrawWithContent {
+    // 条带原点取整：静止时 blit 是纯 1:1 平移，不做重采样（小数偏移会让整条倒影被双线性插值糊一档）。
+    val stripLeft = floor(-sideMargin).toInt()
+    val stripTop = floor(floorY).toInt()
+    val stripRight = ceil(width + sideMargin).toInt()
+    val stripBottom = ceil(maskEndY).toInt()
+    val stripSize = IntSize(
+        (stripRight - stripLeft).coerceAtLeast(1),
+        (stripBottom - stripTop).coerceAtLeast(1),
+    )
+}
+
+/**
+ * 倒影条带的整块绘制：镜像书体 → 竖向遮罩 `DstIn`。条带原点取整后的平移由调用方负责。
+ *
+ * [maskAlpha] 是整条倒影的透明度。直绘时直接乘进遮罩那一笔（`DstIn` 正是把目标预乘色按源的
+ * alpha 整体乘一遍）。录进图层时传 1，整条透明度由 blit 的图层 alpha 完成。
+ * 两种乘法在实数运算中等价，光栅化与中间缓冲的舍入可能产生像素差。
+ */
+private fun DrawScope.drawReflectionStrip(
+    p: ShelfReflectionCacheParams,
+    overflow: Float,
+    paint: Paint,
+    maskAlpha: Float,
+    drawBody: () -> Unit,
+) {
+    val mask = p.maskBrush ?: return
+    clipRect(
+        left = -p.sideMargin,
+        top = p.floorY,
+        right = p.width + p.sideMargin,
+        bottom = p.maskEndY,
+    ) {
+        drawContext.canvas.saveLayer(p.fullReflectionBounds, paint)
+        withTransform({
+            if (overflow > 0f) translate(top = -overflow)
+            scale(1f, -1f, pivot = p.contactCenter)
+        }) {
+            drawBody()
+        }
+        drawRect(
+            brush = mask,
+            topLeft = p.maskTopLeft,
+            size = p.maskSize,
+            alpha = maskAlpha,
+            blendMode = BlendMode.DstIn,
+        )
+        drawContext.canvas.restore()
+    }
+}
+
+private class ShelfReflectionElement(
+    private val state: PagerState,
+    private val page: Int,
+    private val geometry: ShelfGeometry,
+    private val rowShift: () -> Float,
+    private val rail: ShelfRail,
+    private val viewport: Float,
+    private val offsetProvider: () -> Float,
+    private val floorY: Float,
+    private val bookHeight: Float,
+    private val liftPx: Float,
+    private val reflectionHeight: Float,
+    private val reflectionAlpha: Float,
+    private val shadow: Color,
+    private val bodyAlpha: () -> Float,
+    private val groundAlpha: () -> Float,
+    private val dissolveProgress: () -> Float,
+    private val cached: () -> Boolean,
+    private val contentIdentity: Any?,
+    private val layerPool: ShelfRecyclePool<GraphicsLayer>?,
+    private val onReflectionPath: ((ShelfReflectionPath) -> Unit)?,
+    private val slotPlaced: (() -> Boolean)?,
+) : ModifierNodeElement<ShelfReflectionCacheNode>() {
+    override fun create(): ShelfReflectionCacheNode = ShelfReflectionCacheNode(
+        state, page, geometry, rowShift, rail, viewport, offsetProvider, floorY, bookHeight,
+        liftPx, reflectionHeight, reflectionAlpha, shadow, bodyAlpha, groundAlpha, dissolveProgress,
+        cached, contentIdentity, layerPool, onReflectionPath, slotPlaced,
+    )
+
+    override fun update(node: ShelfReflectionCacheNode) {
+        node.update(
+            state, page, geometry, rowShift, rail, viewport, offsetProvider, floorY, bookHeight,
+            liftPx, reflectionHeight, reflectionAlpha, shadow, bodyAlpha, groundAlpha, dissolveProgress,
+            cached, contentIdentity, layerPool, onReflectionPath, slotPlaced,
+        )
+    }
+
+    override fun equals(other: Any?): Boolean = other is ShelfReflectionElement &&
+        other.state === state && other.page == page && other.geometry === geometry &&
+        other.rowShift === rowShift && other.rail === rail && other.viewport == viewport &&
+        other.offsetProvider === offsetProvider && other.floorY == floorY &&
+        other.bookHeight == bookHeight && other.liftPx == liftPx &&
+        other.reflectionHeight == reflectionHeight && other.reflectionAlpha == reflectionAlpha &&
+        other.shadow == shadow && other.bodyAlpha === bodyAlpha && other.groundAlpha === groundAlpha &&
+        other.dissolveProgress === dissolveProgress && other.cached === cached &&
+        other.contentIdentity == contentIdentity && other.layerPool === layerPool &&
+        other.onReflectionPath === onReflectionPath && other.slotPlaced === slotPlaced
+
+    override fun hashCode(): Int {
+        var result = state.hashCode()
+        result = 31 * result + page
+        result = 31 * result + geometry.hashCode()
+        result = 31 * result + System.identityHashCode(rowShift)
+        result = 31 * result + rail.hashCode()
+        result = 31 * result + System.identityHashCode(offsetProvider)
+        result = 31 * result + floorY.hashCode()
+        result = 31 * result + reflectionHeight.hashCode()
+        return result
+    }
+}
+
+private class ShelfReflectionCacheNode(
+    private var state: PagerState,
+    private var page: Int,
+    private var geometry: ShelfGeometry,
+    private var rowShift: () -> Float,
+    private var rail: ShelfRail,
+    private var viewport: Float,
+    private var offsetProvider: () -> Float,
+    private var floorY: Float,
+    private var bookHeight: Float,
+    private var liftPx: Float,
+    private var reflectionHeight: Float,
+    private var reflectionAlpha: Float,
+    private var shadow: Color,
+    private var bodyAlpha: () -> Float,
+    private var groundAlpha: () -> Float,
+    private var dissolveProgress: () -> Float,
+    private var cached: () -> Boolean,
+    private var contentIdentity: Any?,
+    private var layerPool: ShelfRecyclePool<GraphicsLayer>?,
+    private var onReflectionPath: ((ShelfReflectionPath) -> Unit)?,
+    private var slotPlaced: (() -> Boolean)?,
+) : Modifier.Node(), DrawModifierNode, ObserverModifierNode {
+
+    private val elevation = ElevationShadow()
+    private val bodyPaint = Paint()
+    private val reflectionPaint = Paint()
+    private var params: ShelfReflectionCacheParams? = null
+    private var paramsGeneration = 0
+    private val layer = ShelfAttachedLayer<GraphicsLayer>()
+    private var layerKey = Long.MIN_VALUE
+
+    /** 上一次绘制的字体度量：回收图层时要用公开的 `record(density, layoutDirection, size)` 清空录到的内容。 */
+    private var lastDensity: androidx.compose.ui.unit.Density? = null
+    private var lastLayoutDirection: androidx.compose.ui.unit.LayoutDirection =
+        androidx.compose.ui.unit.LayoutDirection.Ltr
+
+    fun update(
+        state: PagerState,
+        page: Int,
+        geometry: ShelfGeometry,
+        rowShift: () -> Float,
+        rail: ShelfRail,
+        viewport: Float,
+        offsetProvider: () -> Float,
+        floorY: Float,
+        bookHeight: Float,
+        liftPx: Float,
+        reflectionHeight: Float,
+        reflectionAlpha: Float,
+        shadow: Color,
+        bodyAlpha: () -> Float,
+        groundAlpha: () -> Float,
+        dissolveProgress: () -> Float,
+        cached: () -> Boolean,
+        contentIdentity: Any?,
+        layerPool: ShelfRecyclePool<GraphicsLayer>?,
+        onReflectionPath: ((ShelfReflectionPath) -> Unit)?,
+        slotPlaced: (() -> Boolean)?,
+    ) {
+        if (this.layerPool !== layerPool) releaseLayer()
+        if (this.contentIdentity !== contentIdentity) layerKey = Long.MIN_VALUE
+        this.contentIdentity = contentIdentity
+        this.state = state
+        this.page = page
+        this.geometry = geometry
+        this.rowShift = rowShift
+        this.rail = rail
+        this.viewport = viewport
+        this.offsetProvider = offsetProvider
+        this.floorY = floorY
+        this.bookHeight = bookHeight
+        this.liftPx = liftPx
+        this.reflectionHeight = reflectionHeight
+        this.reflectionAlpha = reflectionAlpha
+        this.shadow = shadow
+        this.bodyAlpha = bodyAlpha
+        this.groundAlpha = groundAlpha
+        this.dissolveProgress = dissolveProgress
+        this.cached = cached
+        this.layerPool = layerPool
+        this.onReflectionPath = onReflectionPath
+        this.slotPlaced = slotPlaced
+        if (layer.value != null) observeLayerRetention()
+    }
+
+    override fun onObservedReadsChanged() {
+        if (layer.value != null) observeLayerRetention()
+    }
+
+    private fun observeLayerRetention() {
+        var placed = false
+        var warm = false
+        observeReads {
+            placed = slotPlaced?.invoke() ?: true
+            warm = cached()
+        }
+        layer.reconcile(placed, warm, { it.compositingStrategy = LayerCompositingStrategy.Auto }, ::recycleLayer)
+    }
+
+    /**
+     * 离屏图层的去处：温热期（甩动中）交回复用池，另一侧刚滑进来的书直接借走，
+     * 不再每帧创建 / 释放几十张原生缓冲；池满、冷下来或池已关闭时当场还给系统，绝不占着不放。
+     */
+    override fun onDetach() = releaseLayer()
+
+    override fun onReset() = releaseLayer()
+
+    private fun releaseLayer() = layer.release(::recycleLayer)
+
+    private fun recycleLayer(target: GraphicsLayer) {
+        layerKey = Long.MIN_VALUE
+        target.compositingStrategy = LayerCompositingStrategy.Auto
+        val pool = layerPool
+        if (pool != null && pool.accepting) {
+            // 交回池里之前先把录到的内容换成一张透明（不拖住封面位图），
+            // 但尺寸不动：离屏缓冲留在 RenderNode 上，下一次借出的第一帧就能直接录制。
+            target.alpha = 1f
+            val recorded = target.size
+            val density = lastDensity
+            if (density != null && recorded.width > 0 && recorded.height > 0) {
+                target.record(density, lastLayoutDirection, recorded) {
+                    drawRect(Color.Transparent)
+                }
+            }
+            if (pool.recycle(target)) {
+                onReflectionPath?.invoke(ShelfReflectionPath.PoolRecycle)
+                return
+            }
+        }
+        requireGraphicsContext().releaseGraphicsLayer(target)
+    }
+
+    private fun layerForDraw(): GraphicsLayer = layer.value ?: layer.acquire {
+        layerKey = Long.MIN_VALUE
+        val borrowed = layerPool?.borrow()
+        if (borrowed != null) onReflectionPath?.invoke(ShelfReflectionPath.PoolBorrow)
+        borrowed ?: requireGraphicsContext().createGraphicsLayer()
+    }
+
+    private fun paramsFor(width: Float, height: Float, density: Float): ShelfReflectionCacheParams {
+        val current = params
+        if (current != null && current.width == width && current.height == height &&
+            current.density == density && current.geometry === geometry && current.floorY == floorY &&
+            current.reflectionHeight == reflectionHeight && current.shadow == shadow
+        ) {
+            return current
+        }
+        val next = ShelfReflectionCacheParams(
+            width = width,
+            height = height,
+            floorY = floorY,
+            geometry = geometry,
+            reflectionHeight = reflectionHeight,
+            shadow = shadow,
+            density = density,
+            generation = ++paramsGeneration,
+        )
+        params = next
+        return next
+    }
+
+    private fun recordStrip(
+        scope: ContentDrawScope,
+        target: GraphicsLayer,
+        p: ShelfReflectionCacheParams,
+        overflow: Float,
+    ) {
+        if (p.maskBrush == null) return
+        with(scope) {
+            target.record(p.stripSize) {
+                translate(-p.stripLeft.toFloat(), -p.stripTop.toFloat()) {
+                    // 条带原点取整后把内容挪回书本局部坐标：静止时绘制结果与直接画完全一致。
+                    drawReflectionStrip(p, overflow, reflectionPaint, maskAlpha = 1f) { scope.drawContent() }
+                }
+            }
+        }
+    }
+
+    /**
+     * 不进 [GraphicsLayer] 直接画倒影条带（拖动期正中翻转中的那一两本，见 [draw]）。
+     *
+     * 算式与 Wave 2 之前的直绘实现逐项相同：整条透明度乘进遮罩那一笔（`DstIn` 的目标按源的 alpha
+     * 整体乘一遍，与先遮罩再整组乘 alpha 数学等价），全程只有镜像本身需要一层 `saveLayer`。
+     * 既不白录一份显示列表，也不为「必定失效」的缓存多套一层 alpha 图层。
+     */
+    private fun ContentDrawScope.drawStripDirect(
+        p: ShelfReflectionCacheParams,
+        overflow: Float,
+        alpha: Float,
+    ) {
+        drawReflectionStrip(p, overflow, reflectionPaint, maskAlpha = alpha) { drawContent() }
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (slotPlaced?.invoke() == false) return
+        val width = size.width
+        val height = size.height
+        if (width <= 0f || height <= 0f) {
+            drawContent()
+            return
+        }
+        val p = paramsFor(width, height, density)
+        lastDensity = drawContext.density
+        lastLayoutDirection = layoutDirection
         val bAlpha = bodyAlpha().coerceIn(0f, 1f)
         val gAlpha = groundAlpha().coerceIn(0f, 1f)
-        if (bAlpha <= 0.001f && gAlpha <= 0.001f) return@onDrawWithContent
+        if (bAlpha <= 0.001f && gAlpha <= 0.001f) return
         val localOffset = offsetProvider()
         val hero = shelfHeroness(localOffset)
         // 被抽出来的那一盒悬在背板前：身后一团向右下方散开的模糊投影，随书离开/落回平滑淡出渐显
         if (hero > 0.02f && gAlpha > 0.005f) {
             val h = bookHeight * (1f + HERO_SCALE * hero)
-            val dx = elevShift * hero
+            val dx = p.elevShift * hero
             val shadowLeft = width * 0.08f + dx
             val shadowRight = width * 0.92f + dx
-            if (shadowRight > shadowLeft && blurRadius > 0.5f) {
+            if (shadowRight > shadowLeft && p.blurRadius > 0.5f) {
                 elevation.draw(
                     this,
                     left = shadowLeft,
-                    top = floorY - h - liftPx * hero + elevDrop,
+                    top = p.floorY - h - liftPx * hero + p.elevDrop,
                     right = shadowRight,
-                    bottom = floorY - liftPx * hero * 0.4f,
-                    radius = blurRadius,
+                    bottom = p.floorY - liftPx * hero * 0.4f,
+                    radius = p.blurRadius,
                     color = shadow.copy(alpha = (shadow.alpha * ELEVATION_STRENGTH * hero * gAlpha).coerceAtMost(1f)),
-                    baseW = elevBaseW,
-                    baseH = elevBaseH,
+                    baseW = p.elevBaseW,
+                    baseH = p.elevBaseH,
                 )
             }
         }
         // 接触阴影：书脚压在搁板线上的一道软影，渐变按椭圆压扁、边缘完全淡出，看不出轮廓。
         val contact = 1f - hero
-        if (contactBrush != null && contact > 0.01f && gAlpha > 0.005f) {
-            withTransform({ scale(1f, contactScaleY, pivot = contactCenter) }) {
+        if (p.contactBrush != null && contact > 0.01f && gAlpha > 0.005f) {
+            withTransform({ scale(1f, p.contactScaleY, pivot = p.contactCenter) }) {
                 drawCircle(
-                    brush = contactBrush,
-                    radius = contactRadiusX,
-                    center = contactCenter,
+                    brush = p.contactBrush,
+                    radius = p.contactRadiusX,
+                    center = p.contactCenter,
                     alpha = (contact * gAlpha).coerceIn(0f, 1f),
                 )
             }
@@ -794,11 +1356,11 @@ internal fun Modifier.shelfReflection(
             drawContent()
         } else if (bAlpha > 0.001f) {
             bodyPaint.alpha = bAlpha
-            drawContext.canvas.saveLayer(bodyBounds, bodyPaint)
+            drawContext.canvas.saveLayer(p.bodyBounds, bodyPaint)
             drawContent()
             drawContext.canvas.restore()
         }
-        if (maskBrush == null || gAlpha == 0f) return@onDrawWithContent
+        if (p.maskBrush == null || gAlpha == 0f) return
         val realOffset = state.shelfOffset(page)
         val railX = geometry.centerX(realOffset) + rowShift()
         val centerScreenX = viewport * 0.5f + rail.screenX(railX)
@@ -813,26 +1375,45 @@ internal fun Modifier.shelfReflection(
             hero = hero,
             groundAlpha = gAlpha,
         )
-        if (alpha <= 0.01f) return@onDrawWithContent
-        clipRect(left = -sideMargin, top = floorY, right = width + sideMargin, bottom = maskEndY) {
-            // 固定使用完整倒影离屏尺寸，避免每帧动态变更 Bounds 引发 Skia 反复创建与驱逐 Scratch RenderTarget
-            drawContext.canvas.saveLayer(fullReflectionBounds, reflectionPaint)
-            withTransform({
-                val overflow = shelfReflectionOverflow(liftPx * hero, reflectionHeight)
-                if (overflow > 0f) translate(top = -overflow)
-                scale(1f, -1f, pivot = contactCenter)
-            }) {
-                this@onDrawWithContent.drawContent()
-            }
-            drawRect(
-                brush = maskBrush,
-                topLeft = maskTopLeft,
-                size = maskSize,
-                alpha = alpha,
-                blendMode = BlendMode.DstIn,
-            )
-            drawContext.canvas.restore()
+        if (alpha <= 0.01f) return
+        val overflow = shelfReflectionOverflow(liftPx * hero, p.reflectionHeight)
+        // 正中翻转中的那一两本：`turn` / `overflow` / 透明度每帧都在变，缓存每一帧都失效，
+        // 录进去等于白录一次（一场 `drawContent` + `DstIn`）再多套一层 alpha 图层。
+        // 拖动期让它们直走「镜像那一层 `saveLayer` + 乘进遮罩的整条透明度」——
+        // 这正是 Wave 2 引入离屏缓存之前的直绘实现，逐项相同；只有姿态恒定的侧翼书
+        //（约 25 本，命中率近 100%）才进 `GraphicsLayer` 缓存。
+        // 停稳 / 冷态沿用录制路径，保留静态帧的合成顺序。
+        val warm = cached()
+        if (warm && state.isScrollInProgress && hero > SHELF_REFLECTION_HERO_TURN) {
+            drawStripDirect(p, overflow, alpha)
+            onReflectionPath?.invoke(ShelfReflectionPath.Direct)
+            return
         }
+        val key = p.generation.toLong() * 1_000_003L +
+            (overflow * 16f).roundToInt().toLong() * 1009L +
+            (bAlpha * 255f).roundToInt().toLong() * 31L +
+            (dissolveProgress().coerceIn(0f, 1f) * 255f).roundToInt().toLong()
+        val acquired = layer.value == null
+        val target = layerForDraw()
+        if (key != layerKey || target.size != p.stripSize) {
+            recordStrip(this, target, p, overflow)
+            layerKey = key
+        }
+        // 温热期强制缓存已遮罩的条带；冷却到期后把策略交回 Auto。
+        // 静止倒影的基础 alpha 也只有 0.34 或 0.42，Auto 仍会为整条 alpha 做离屏合成。
+        // 遮罩在内部 saveLayer 中以 DstIn 混合，再对合成后的条带应用 alpha，保留这一顺序以避免像素差。
+        val desired = if (warm) {
+            LayerCompositingStrategy.Offscreen
+        } else {
+            LayerCompositingStrategy.Auto
+        }
+        if (target.compositingStrategy != desired) target.compositingStrategy = desired
+        target.alpha = alpha
+        translate(p.stripLeft.toFloat(), p.stripTop.toFloat()) {
+            drawLayer(target)
+        }
+        onReflectionPath?.invoke(if (warm) ShelfReflectionPath.Offscreen else ShelfReflectionPath.Cold)
+        if (acquired) observeLayerRetention()
     }
 }
 
@@ -906,7 +1487,7 @@ private object ElevationShadowCache {
  * 悬浮投影的画笔：共享 1/4 分辨率预模糊高斯阴影位图并按目标框缩放直绘，
  * 彻底消除逐帧变化高度引起的 CPU BlurMaskFilter 重算与 SW Path Mask 纹理分配。
  */
-private class ElevationShadow {
+internal class ElevationShadow {
     private val paint = android.graphics.Paint(
         android.graphics.Paint.ANTI_ALIAS_FLAG or
             android.graphics.Paint.FILTER_BITMAP_FLAG or
@@ -990,6 +1571,25 @@ internal fun shelfBoardBackY(
     ).coerceAtLeast(1f)
     val backZ = focalLength + coverWidth.coerceAtLeast(0f) * SHELF_BACK_DEPTH_RATIO
     return floorY - eyeHeight * (1f - focalLength / backZ)
+}
+
+/**
+ * 停稳时把这段内容光栅进离屏纹理，每帧只 blit 一次：背景粒子（30 / 120 fps）会让整窗每秒重绘几十遍，
+ * 书架的柜体光晕、搁板、书脊与封面即使完全静止，原来也要每帧重放全部绘制指令。
+ *
+ * [atRest] 为假（拖动中、翻页途中、换批落位、消散、书盒起飞 / 落回的交接动画）时切回普通图层，走原来的绘制路径；
+ * 为真时离屏光栅一次，之后只改图层属性。书被抽出去翻开、摊在眼前读的时候书架自己不再变化，也算停稳
+ * （见 `GameShelf` 的 `shelfAtRest` 与 `ShelfBookStage.lentSettled`）：那一盒藏在书后面，缓存出来的画面与直绘一致。
+ * 用 Compose 自己的 [graphicsLayer]：子树里任何绘制失效
+ * 都会先落到最近的图层上（书盒姿态 / 书脊 / 正面各自成层），摆位变化则回到这一层重录，
+ * 封面解码、按压、文字替换、主题换色都照常即时更新，停稳缓存不会冻结任何动态内容。
+ */
+internal fun Modifier.shelfRestCache(atRest: () -> Boolean): Modifier = graphicsLayer {
+    compositingStrategy = if (atRest()) {
+        CompositingStrategy.Offscreen
+    } else {
+        CompositingStrategy.Auto
+    }
 }
 
 /**
@@ -1670,9 +2270,13 @@ internal fun DrawScope.drawShelfTrack(
  * 「普通」档书架直接用默认的翻页补间。
  */
 @Stable
-internal class ShelfKnobSeek {
+internal class ShelfKnobSeek(
+    private val pendingRecenter: MutableState<Boolean> = mutableStateOf(false),
+    private val currentListVersion: () -> Any,
+) {
     private var generation = 0
     private var job: Job? = null
+    private var seekListVersion: Any? = null
     var active by mutableStateOf(false)
         private set
     var targetPage by mutableStateOf<Int?>(null)
@@ -1686,29 +2290,58 @@ internal class ShelfKnobSeek {
         generation++
         job?.cancel()
         job = null
+        seekListVersion = null
         active = false
         targetPage = null
     }
 
-    suspend fun seek(state: PagerState, fling: ShelfGlideFling?, target: Int) {
+    suspend fun invalidatePreviousList() {
+        val previous = job ?: return
+        if (seekListVersion !== currentListVersion()) {
+            pendingRecenter.value = true
+            previous.cancelAndJoin()
+        }
+    }
+
+    suspend fun seek(state: PagerState, fling: ShelfGlideFling?, target: Int, listVersion: Any) {
         val last = state.pageCount - 1
         if (last < 0) return
-        val clamped = target.coerceIn(0, last)
+        seek(target.coerceIn(0, last), listVersion) { page ->
+            if (fling != null) {
+                state.scroll(MutatePriority.UserInput) {
+                    val pagerScroll = this
+                    val trackScroll = object : ScrollScope {
+                        override fun scrollBy(pixels: Float): Float {
+                            // 列表更新与校正副作用之间，旧动画帧也不能再推动书架。
+                            if (listVersion !== currentListVersion()) throw CancellationException()
+                            return pagerScroll.scrollBy(pixels)
+                        }
+                    }
+                    with(fling) { trackScroll.glideTo(page) }
+                }
+            } else {
+                state.animateScrollToPage(page)
+            }
+        }
+    }
+
+    suspend fun seek(target: Int, listVersion: Any, scrollTo: suspend (Int) -> Unit) {
+        if (listVersion !== currentListVersion()) return
+        pendingRecenter.value = false
         val gen = ++generation
         val previous = job
         job = currentCoroutineContext()[Job]
-        targetPage = clamped
+        seekListVersion = listVersion
+        targetPage = target
         previous?.cancel()
         active = true
         try {
-            if (fling != null && MotionMode.enhanced) {
-                state.scroll(MutatePriority.UserInput) { with(fling) { glideTo(clamped) } }
-            } else {
-                state.animateScrollToPage(clamped)
-            }
+            scrollTo(target)
         } finally {
             if (gen == generation) {
+                if (listVersion !== currentListVersion()) pendingRecenter.value = true
                 job = null
+                seekListVersion = null
                 active = false
                 targetPage = null
             }
@@ -1805,13 +2438,386 @@ internal fun rememberShelfInfoPage(pagerState: PagerState, knobSeek: ShelfKnobSe
     return (knobSeek.targetPage ?: info.shown).coerceIn(0, last)
 }
 
-@Composable
-internal fun rememberShelfKnobSeek(): ShelfKnobSeek = remember { ShelfKnobSeek() }
+/** 滚动中卡片换到下一本后，要停留这么久才值得为它重建一条 Room 观察流。 */
+internal const val SHELF_ADV_STATS_DWELL_MILLIS = 160L
 
-/** 进度轨道拖动松手后，书架吸附至最近整数页（增强档沿用 Q 弹吸附弹簧）。 */
-internal suspend fun PagerState.settleScrub(page: Int) {
-    if (MotionMode.enhanced) animateScrollToPage(page, animationSpec = pagerBouncySnap(0.5f))
-    else animateScrollToPage(page)
+/**
+ * ADV 卡片「游玩时长」订阅的节流闸门。
+ *
+ * 快速滑行 / 甩动时卡片每 80 ms 就换到下一本，每换一本都重建一条 `GamePlaytimeRepository.observe`
+ * 的 Room 观察流，等于每秒十几次重新查询、反复抢数据库锁。这里把订阅的切换放慢：
+ * 同一本要停留满 [SHELF_ADV_STATS_DWELL_MILLIS] 才算「真的在看它」，停稳则立即切过去
+ * （停稳后瞬时刷新，读数不会停在旧的一本上）。
+ */
+internal class ShelfAdvSubscription(
+    private val dwellMillis: Long = SHELF_ADV_STATS_DWELL_MILLIS,
+) {
+    /** 此刻已经订阅（Room 观察流正在跟着）的那一本书。 */
+    var subscribed: String? = null
+        private set
+
+    /**
+     * 卡片现在停在 [shown] 上：返回把订阅切过去之前还要等多久（0 = 立刻）。
+     * 已经订阅着这一本时返回 0，调用方不必重复计时。
+     */
+    fun onShown(shown: String, scrolling: Boolean): Long = when {
+        shown == subscribed -> 0L
+        scrolling -> dwellMillis
+        else -> 0L
+    }
+
+    /** 等待到期 / 停稳：确认把订阅切到 [shown]；返回是否真的换了（没换就不必重建订阅）。 */
+    fun confirm(shown: String): Boolean {
+        if (shown == subscribed) return false
+        subscribed = shown
+        return true
+    }
+}
+
+/** 书架自己的游玩时长缓存条数：只留最近翻过的这些本，够甩动时回读，不占内存。 */
+internal const val SHELF_PLAYTIME_MEMO_CAPACITY = 24
+
+/**
+ * 书架 ADV 卡片的游玩时长轻量内存缓存（最近 [capacity] 本，按最近使用淘汰）。
+ *
+ * 滚动中卡片换得比 Room 查询快得多：这个阶段不为每一本重建订阅，卡片先用这里最后一条真实读数；
+ * 停稳后订阅当前这一本并立刻刷新（[ShelfAdvSubscription]）。读数只会来自真实的观察结果，
+ * 并且书架在前台时游玩时长不可能变（游戏要跑起来书架必然不在前台），离开前台时整份缓存会清掉，
+ * 所以它既不会串到别的书，也不会陈旧。
+ */
+internal class ShelfPlaytimeMemo(initialUri: String, private val capacity: Int = SHELF_PLAYTIME_MEMO_CAPACITY) {
+    class Request(val uri: String, val foregroundGeneration: Int)
+
+    var request by mutableStateOf(Request(initialUri, foregroundGeneration = 0))
+        private set
+
+    var live by mutableStateOf<GamePlaytimeStats?>(null)
+        private set
+    private val entries = object : LinkedHashMap<String, GamePlaytimeStats>(capacity, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, GamePlaytimeStats>?): Boolean =
+            size > capacity
+    }
+
+    fun get(uri: String): GamePlaytimeStats? = synchronized(entries) { entries[uri] }
+
+    fun select(uri: String) {
+        if (request.uri == uri) return
+        live = null
+        request = Request(uri, request.foregroundGeneration)
+    }
+
+    fun record(request: Request, stats: GamePlaytimeStats) {
+        if (this.request !== request) return
+        synchronized(entries) { entries[request.uri] = stats }
+        live = stats
+    }
+
+    fun clear() {
+        synchronized(entries) { entries.clear() }
+        live = null
+        // 同一 URI 回到前台也要等新订阅实际发射，旧请求的结果一律丢弃。
+        request = Request(request.uri, request.foregroundGeneration + 1)
+    }
+
+    val size: Int get() = synchronized(entries) { entries.size }
+}
+
+@Composable
+internal fun rememberShelfPlaytimeMemo(initialUri: String): ShelfPlaytimeMemo {
+    val memo = remember { ShelfPlaytimeMemo(initialUri) }
+    // 书架离开前台（去玩游戏）之后时长可能已经变了：回来时这份缓存不再可信，先清掉。
+    // 缓存只在滚动中当「上一次真实读数」用，停稳时显示的一定是刚刚订阅到的新鲜读数。
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, memo) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) memo.clear()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            memo.clear()
+        }
+    }
+    return memo
+}
+
+@Composable
+internal fun rememberShelfKnobSeek(
+    pendingRecenter: MutableState<Boolean>,
+    currentListVersion: () -> Any,
+): ShelfKnobSeek {
+    val latestListVersion by rememberUpdatedState(currentListVersion)
+    return remember(pendingRecenter) { ShelfKnobSeek(pendingRecenter) { latestListVersion() } }
+}
+
+/**
+ * 底部进度轨道拖动的串行状态机（纯 Kotlin、主线程单写，便于 JVM 单测）：
+ * 过去拖动用 `Channel<Float>(CONFLATED)` 调两跳 `async { scrollToPage }`、松手另起 `scope.launch { settleScrub }`，
+ * 抬手与末帧移动落在同一帧时，迟到的 `scrollToPage(nearest, fraction)` 会抢占并取消松手吸附，
+ * 让书架失去 Q 弹回弹并卡死在两本书中间。
+ *
+ * 现在整段「拖动定位 → 松手 Q 弹吸附」收敛在同一轮状态里：一旦 [finish] 标记松手，
+ * 不再接收迟到的 [moveTo]，吸附一定在最后一帧定位之后顺序执行。
+ */
+internal class ShelfScrubState(private val listVersion: Any? = null) {
+    private var valid = true
+
+    fun canWrite(currentListVersion: Any?): Boolean = valid && listVersion === currentListVersion
+
+    fun invalidate() {
+        valid = false
+    }
+
+    /** 最新待落地的拖动位置（本）；NaN 表示当前没有未消费的拖动目标。 */
+    var pendingTarget: Float = Float.NaN
+        private set
+
+    /** 手指是否已抬起，进入松手吸附收尾。 */
+    var finished: Boolean = false
+        private set
+
+    /** 松手要吸附到的整数页（仅在 [finished] 为真后有效）。 */
+    var settlePage: Int = 0
+        private set
+
+    /** 松手瞬间带入吸附弹簧的原始速度（本 / 秒，已限幅）。 */
+    var settleVelocityPages: Float = 0f
+        private set
+
+    fun reset(initialTarget: Float = Float.NaN) {
+        pendingTarget = initialTarget
+        finished = false
+        settlePage = 0
+        settleVelocityPages = 0f
+    }
+
+    /** 拖动中写入新位置；已松手后直接忽略，绝不覆盖吸附收尾。 */
+    fun moveTo(target: Float): Boolean {
+        if (!valid || finished || !target.isFinite()) return false
+        pendingTarget = target
+        return true
+    }
+
+    /** 取出并清空当前待执行的拖动位置。 */
+    fun consumePendingTarget(): Float {
+        val value = pendingTarget
+        pendingTarget = Float.NaN
+        return value
+    }
+
+    /** 标记拖动结束并登记吸附目标；同一轮只收尾一次。 */
+    fun finish(page: Int, velocityPagesPerSec: Float): Boolean {
+        if (!valid || finished) return false
+        finished = true
+        settlePage = page
+        settleVelocityPages = clampScrubSettleVelocity(velocityPagesPerSec)
+        return true
+    }
+
+    fun finishAtNearest(position: Float): Boolean {
+        if (!position.isFinite() || !finish(position.roundToInt(), velocityPagesPerSec = 0f)) return false
+        pendingTarget = Float.NaN
+        return true
+    }
+}
+
+/** 拖动中单步走 `scrollBy` 的上限（本）：短距连续拖走增量路径保留预取，远距跳点直接定位。 */
+private const val SCRUB_INCREMENTAL_MAX_PAGES = 1.5f
+
+/** 松手前停顿超过这么久视为静止放手，不带滑动初速。 */
+internal const val SCRUB_VELOCITY_STALE_MILLIS = 65L
+
+/** 离目标页已在这个误差内（本）时，仍允许沿滑动方向带一点微 Q 弹冲过再收回。 */
+private const val SCRUB_SETTLE_DEADZONE_PAGES = 0.04f
+
+/** 平滑融合进度轨道拖动速度（本 / 秒）。 */
+internal fun blendScrubVelocity(current: Float, sample: Float): Float {
+    if (!sample.isFinite()) return current
+    return current + (sample - current) * 0.4f
+}
+
+/** 松手瞬间的有效拖动速度：停顿过久则归零，避免瞄准后松手还额外冲出去。 */
+internal fun resolveScrubReleaseVelocity(
+    dragVelocityPages: Float,
+    lastMoveUptimeMs: Long,
+    upUptimeMs: Long,
+): Float {
+    val idleMs = (upUptimeMs - lastMoveUptimeMs).coerceAtLeast(0L)
+    return if (!dragVelocityPages.isFinite() || idleMs > SCRUB_VELOCITY_STALE_MILLIS) 0f else dragVelocityPages
+}
+
+/** 把拖动速度限幅到与书架甩动到站同一量级（最多约 0.06 本 Q 弹冲过）。 */
+internal fun clampScrubSettleVelocity(velocityPagesPerSec: Float): Float =
+    if (!velocityPagesPerSec.isFinite()) 0f
+    else velocityPagesPerSec.coerceIn(-GLIDE_ARRIVAL_MAX_PAGES, GLIDE_ARRIVAL_MAX_PAGES)
+
+internal fun shelfScrubSnapSpec(animationsEnabled: Boolean): SpringSpec<Float>? =
+    if (animationsEnabled) pagerBouncySnap(0.5f) else null
+
+/**
+ * 计算真正送进松手吸附弹簧的初速（本 / 秒）：
+ * - 滑向目标（同号）或在目标极近处松手：保留限幅后的速度，给出与书架甩动一致的顺滑 Q 弹；
+ * - 远离目标（异号，例如向右拖到 2.48 还没过半就松手）：初速归零，防止冲过 2.5 让书目闪到下一页再弹回，
+ *   直接由 `pagerBouncySnap` 干脆拉回目标并带自然微回弹。
+ */
+internal fun effectiveScrubSettleVelocity(distancePages: Float, velocityPagesPerSec: Float): Float {
+    val clamped = clampScrubSettleVelocity(velocityPagesPerSec)
+    if (clamped == 0f) return 0f
+    if (abs(distancePages) > SCRUB_SETTLE_DEADZONE_PAGES && sign(clamped) != sign(distancePages)) {
+        return 0f
+    }
+    return clamped
+}
+
+/**
+ * 底部进度轨道拖动的单一连续滚动会话：
+ * 整段拖动与松手 Q 弹吸附在**同一个** `pagerState.scroll(MutatePriority.UserInput)` 内顺序执行——
+ * 1. 拖动期间 `pagerState.isScrollInProgress` 持续为真：书本随速度自然侧倾、书脊/倒影 FBO 缓存保持温热、
+ *    停稳缓存不抖动、ADV 信息卡节流同步生效；
+ * 2. 松手后在同一 `ScrollScope` 内直接衔接 `pagerBouncySnap(0.5f)` 吸附，并收清亚像素残差，
+ *    从机制上杜绝迟到的拖动定位抢占吸附或把书架留在两本书中间。
+ */
+@Stable
+internal class ShelfScrubController(
+    private val scope: CoroutineScope,
+    private val pendingRecenter: MutableState<Boolean>,
+    private val currentListVersion: () -> Any?,
+) {
+    private var session: ShelfScrubState? = null
+    private var sessionJob: Job? = null
+    private var invalidatedListJob: Job? = null
+    private val signal = Channel<Unit>(Channel.CONFLATED)
+
+    var active by mutableStateOf(false)
+        private set
+
+    fun begin(pagerState: PagerState, listVersion: Any? = null): ShelfScrubState? {
+        if (!listIsCurrent(listVersion)) return null
+        cancel()
+        pendingRecenter.value = false
+        val next = ShelfScrubState(listVersion)
+        session = next
+        active = true
+        sessionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                pagerState.scroll(MutatePriority.UserInput) {
+                    while (canWrite(next)) {
+                        val target = next.consumePendingTarget()
+                        if (!target.isNaN()) movePagerTo(pagerState, target)
+                        if (next.finished) {
+                            settleAfterScrub(pagerState, next)
+                            break
+                        }
+                        signal.receive()
+                    }
+                }
+            } finally {
+                next.invalidate()
+                if (session === next) {
+                    if (!listIsCurrent(listVersion)) pendingRecenter.value = true
+                    session = null
+                    sessionJob = null
+                    active = false
+                }
+            }
+        }
+        return next
+    }
+
+    fun listIsCurrent(listVersion: Any?): Boolean = listVersion === currentListVersion()
+
+    private fun canWrite(session: ShelfScrubState): Boolean =
+        this.session === session && session.canWrite(currentListVersion())
+
+    suspend fun invalidatePreviousList() {
+        val current = session
+        if (current != null && !canWrite(current)) {
+            pendingRecenter.value = true
+            invalidatedListJob = sessionJob
+            cancel()
+        }
+        // 焦点请求也会重启调用方的协程。等旧变更退出后才允许下一轮校正继续。
+        val invalidated = invalidatedListJob ?: return
+        invalidated.join()
+        if (invalidatedListJob === invalidated) invalidatedListJob = null
+    }
+
+    fun moveTo(session: ShelfScrubState, target: Float) {
+        if (canWrite(session) && session.moveTo(target)) signal.trySend(Unit)
+    }
+
+    fun finish(session: ShelfScrubState, page: Int, velocityPagesPerSec: Float) {
+        if (canWrite(session) && session.finish(page, velocityPagesPerSec)) signal.trySend(Unit)
+    }
+
+    fun finishAtNearest(pagerState: PagerState, session: ShelfScrubState? = this.session) {
+        if (session != null && canWrite(session) && session.finishAtNearest(pagerState.pagePosition())) {
+            signal.trySend(Unit)
+        }
+    }
+
+    fun cancel() {
+        session?.invalidate()
+        session = null
+        sessionJob?.cancel()
+        sessionJob = null
+        active = false
+        signal.tryReceive()
+    }
+
+    private fun ScrollScope.movePagerTo(pagerState: PagerState, targetPos: Float) {
+        val last = pagerState.pageCount - 1
+        if (last < 0) return
+        val clamped = targetPos.coerceIn(0f, last.toFloat())
+        val pageSize = (pagerState.layoutInfo.pageSize + pagerState.layoutInfo.pageSpacing).toFloat()
+        val deltaPages = clamped - pagerState.pagePosition()
+        if (abs(deltaPages) < 1e-4f) return
+        if (pageSize > 0f && abs(deltaPages) <= SCRUB_INCREMENTAL_MAX_PAGES) {
+            val deltaPx = deltaPages * pageSize
+            val consumed = scrollBy(deltaPx)
+            if (abs(consumed - deltaPx) <= 1f) return
+        }
+        val nearest = clamped.roundToInt().coerceIn(0, last)
+        val fraction = (clamped - nearest).coerceIn(-0.5f, 0.5f)
+        with(pagerState) { updateCurrentPage(nearest, fraction) }
+    }
+
+    private suspend fun ScrollScope.settleAfterScrub(pagerState: PagerState, session: ShelfScrubState) {
+        val last = pagerState.pageCount - 1
+        if (last < 0 || !canWrite(session)) return
+        val goal = session.settlePage.coerceIn(0, last)
+        val pageSize = (pagerState.layoutInfo.pageSize + pagerState.layoutInfo.pageSpacing).toFloat()
+        val snapSpec = shelfScrubSnapSpec(ValueAnimator.areAnimatorsEnabled())
+        if (pageSize > 0f && snapSpec != null) {
+            val distancePages = goal - pagerState.pagePosition()
+            val distancePx = distancePages * pageSize
+            val velocityPx = effectiveScrubSettleVelocity(distancePages, session.settleVelocityPages) * pageSize
+            if (abs(distancePx) >= 0.5f || abs(velocityPx) >= 1f) {
+                var previous = 0f
+                animate(0f, distancePx, velocityPx, snapSpec) { value, _ ->
+                    if (canWrite(session)) previous += scrollBy(value - previous)
+                }
+            }
+        }
+        if (canWrite(session) && (pagerState.currentPage != goal || pagerState.currentPageOffsetFraction != 0f)) {
+            with(pagerState) { updateCurrentPage(goal, 0f) }
+        }
+    }
+}
+
+@Composable
+internal fun rememberShelfScrubController(
+    pagerState: PagerState,
+    pendingRecenter: MutableState<Boolean> = remember(pagerState) { mutableStateOf(false) },
+    currentListVersion: () -> Any? = { null },
+): ShelfScrubController {
+    val scope = rememberCoroutineScope()
+    val latestListVersion by rememberUpdatedState(currentListVersion)
+    val controller = remember(scope, pagerState, pendingRecenter) {
+        ShelfScrubController(scope, pendingRecenter) { latestListVersion() }
+    }
+    DisposableEffect(controller) { onDispose { controller.cancel() } }
+    return controller
 }
 
 /**
@@ -2306,6 +3312,22 @@ internal fun rememberShelfFling(state: PagerState): TargetedFlingBehavior {
     }
 }
 
+/** 仅在前景图层读取，包含还在等待错峰入场的书盒。 */
+@Stable
+internal class ShelfBatchArrivalState {
+    private val arrivals = mutableStateListOf<State<Boolean>>()
+
+    val active: Boolean get() = arrivals.any { it.value }
+
+    fun track(arrival: State<Boolean>) {
+        arrivals.add(arrival)
+    }
+
+    fun forget(arrival: State<Boolean>) {
+        arrivals.remove(arrival)
+    }
+}
+
 /**
  * 搜索 / 筛选换了一批书：新出现的书不是一下子冒出来，而是从搁板上「立起来」——自下而上浮现（透明度 + 抬升 + 放大，带一点弹性），
  * 离正中（或离这一行行首）越远越晚一拍，一批书依次落座。书架与藏书阁共用。
@@ -2315,14 +3337,34 @@ internal fun rememberShelfFling(state: PagerState): TargetedFlingBehavior {
  * [rank] 是这本书在这一批里的先后（0 = 最先）。「普通」档不播。
  */
 @Composable
-internal fun Modifier.shelfBatchArrival(changedAt: Long, rank: Int): Modifier {
+internal fun Modifier.shelfBatchArrival(
+    changedAt: Long,
+    rank: Int,
+    arrivals: ShelfBatchArrivalState? = null,
+): Modifier {
     val enhanced = MotionMode.enhanced
-    val arrives = enhanced && changedAt != 0L && SystemClock.uptimeMillis() - changedAt < SHELF_ARRIVAL_WINDOW_MILLIS
+    val arrives = enhanced && changedAt != 0L &&
+        SystemClock.uptimeMillis() - changedAt < SHELF_ARRIVAL_WINDOW_MILLIS && ValueAnimator.areAnimatorsEnabled()
     val arrival = remember { Animatable(if (arrives) 0f else 1f) }
-    LaunchedEffect(arrival) {
-        if (arrival.value < 1f) {
-            delay(rank.coerceIn(0, SHELF_ARRIVAL_MAX_RANK) * SHELF_ARRIVAL_STAGGER_MILLIS)
-            arrival.animateTo(1f, SHELF_ARRIVAL)
+    val pending = if (arrivals != null) remember { mutableStateOf(arrives) } else null
+    if (arrivals != null && pending != null) {
+        DisposableEffect(arrivals, pending) {
+            if (pending.value) arrivals.track(pending)
+            onDispose { arrivals.forget(pending) }
+        }
+    }
+    LaunchedEffect(arrival, enhanced) {
+        try {
+            if (arrival.value != 1f) {
+                if (enhanced && ValueAnimator.areAnimatorsEnabled()) {
+                    delay(rank.coerceIn(0, SHELF_ARRIVAL_MAX_RANK) * SHELF_ARRIVAL_STAGGER_MILLIS)
+                    arrival.animateTo(1f, SHELF_ARRIVAL)
+                } else {
+                    arrival.snapTo(1f)
+                }
+            }
+        } finally {
+            pending?.value = false
         }
     }
     return if (!enhanced) this else graphicsLayer {
@@ -2617,17 +3659,26 @@ internal fun rememberTrackKnobLift(pressed: Boolean): State<Float> =
     )
 
 /**
- * 打字机：ADV 对话框的台词一个字一个字地出来（约 35ms 一字，整句最长 0.9 秒）；换一句从头再打。
- * 「普通」档直接显示整句。返回当前应显示的前缀长度，只在字数变化时触发重组。
+ * ADV 对话框的打字机按 [text] 保留显示进度。开启 [animate] 时，新台词从头逐字显示
+ * （约 22 毫秒一字，整句最长 450 毫秒）。
+ *
+ * 书架滚动时直接显示全文，并将这句台词的进度推进到末尾。停稳后同一句台词继续显示全文，
+ * 只有换新台词时才从头播放打字动效。
  */
 @Composable
-internal fun rememberTypewriterLength(text: String): Int {
-    if (!MotionMode.enhanced) return text.length
-    val shown = remember(text) { Animatable(0f) }
-    LaunchedEffect(text) {
-        val millis = (text.length * TYPE_MILLIS_PER_CHAR).coerceAtMost(TYPE_MAX_MILLIS)
-        shown.animateTo(text.length.toFloat(), tween(millis, easing = LinearEasing))
+internal fun rememberTypewriterLength(text: String, animate: Boolean = true): Int {
+    val target = text.length.toFloat()
+    val shown = remember(text) { Animatable(if (animate) 0f else target) }
+    LaunchedEffect(text, animate) {
+        if (!animate) {
+            if (shown.value != target) shown.snapTo(target)
+        } else if (shown.value < target) {
+            val remaining = (text.length - shown.value.toInt()).coerceAtLeast(0)
+            val millis = (remaining * TYPE_MILLIS_PER_CHAR).coerceAtMost(TYPE_MAX_MILLIS)
+            shown.animateTo(target, tween(millis, easing = LinearEasing))
+        }
     }
+    if (!animate) return text.length
     val length by remember(shown) { derivedStateOf { shown.value.toInt() } }
     return length.coerceIn(0, text.length)
 }
@@ -2672,6 +3723,12 @@ internal const val SHELF_HERO_MAX_ZOOM = 1f + HERO_SCALE
 
 /** 空气透视：最远处的雾有多浓。 */
 private const val RAIL_FOG = 0.24f
+
+/**
+ * 背光压暗 / 空气雾的可绘制下限：低于半个 8 位色阶时量化后本来就是 0，
+ * 直接跳过这一笔（与「画了但 alpha 为 0」逐像素一致，省掉一次填充）。
+ */
+private const val SHADE_ALPHA_EPSILON = 0.5f / 255f
 
 /** 当前那盒的停靠位置（相对书架中心，× 书架宽；负 = 偏左）。书架放平后停在正中。 */
 internal const val RAIL_ANCHOR = 0f
@@ -2726,6 +3783,18 @@ private const val REFLECTION_VIEWPORT_MARGIN_RATIO = 0.15f
 
 /** 倒影遮罩向离屏层外多盖出的宽度（dp）。 */
 private const val REFLECTION_MASK_BLEED = 2f
+
+/**
+ * 倒影缓存里「正中翻转中」的判定（`hero` 大于它就不再录进 `GraphicsLayer`）：
+ * `hero` 只在离中心 0.85 本以内非零，随手一转就每帧都在变。
+ */
+internal const val SHELF_REFLECTION_HERO_TURN = 0.001f
+
+/**
+ * 倒影离屏图层的复用上限（张）。一张条带只是封面宽多一点、倒影高这么一条，
+ * 几 MB 封顶；温热期（甩动中）留一小把周转，停稳冷却到期 / 离开书架时全部还给系统。
+ */
+internal const val SHELF_REFLECTION_POOL_CAPACITY = 12
 
 /** 接触阴影高度相对倒影高度的比例，宽度相对盒子宽度的比例。 */
 private const val SHADOW_HEIGHT_RATIO = 0.42f

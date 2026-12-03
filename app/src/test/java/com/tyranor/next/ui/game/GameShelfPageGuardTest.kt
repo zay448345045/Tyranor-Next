@@ -1,9 +1,16 @@
 package com.tyranor.next.ui.game
 
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.runtime.mutableStateOf
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.GameFilterOptions
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.model.sortGames
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,7 +36,7 @@ class GameShelfPageGuardTest {
 
     @Test
     fun shelfPageKeyReturnsUriWithinBoundsAndFallsBackToIndexWhenListShrunk() {
-        // sortGames 在 JVM 上通过 Arrays.asList 返回定长 java.util.Arrays$ArrayList。
+        // sortGames 返回新列表；本测试只按下标读取，不依赖底层列表类型。
         val threeGames = sortGames(
             listOf(
                 game(2),
@@ -231,5 +238,162 @@ class GameShelfPageGuardTest {
         assertEquals(1 to 0f, secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
         assertTrue(secondGuard.applied)
         assertNull(secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
+    }
+
+    @Test
+    fun refreshedListCentersAnInterruptedTrackDragEvenWhenTheMeasuredPageIsUnchanged() {
+        val previous = List(6) { game(it) }
+        val updated = previous.toMutableList().apply { this[5] = game(6) }
+        val measuredUri = previous[4].uri
+
+        assertNull(shelfPageAdjustment(updated, page = 4, measuredUri = measuredUri))
+        val target = shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedTrackScroll = true)
+        val guard = ShelfPageAdjustmentGuard(target)
+        assertEquals(4 to 0f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+        assertNull(guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+
+        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0f, interruptedTrackScroll = true))
+        assertNull(shelfListPageAdjustment(updated, 4, measuredUri, 0.25f, interruptedTrackScroll = false))
+        assertNull(shelfListPageAdjustment(emptyList(), 4, measuredUri, 0.25f, interruptedTrackScroll = true))
+    }
+
+    @Test
+    fun refreshedListCancelsTrackTapEvenWhenTheMeasuredPageNeedsNoAdjustment() = runTest {
+        val previous = List(9) { game(it) }
+        val updated = previous.toMutableList().apply { this[8] = game(9) }
+        val oldVersion = Any()
+        var listVersion = oldVersion
+        val knobSeek = ShelfKnobSeek { listVersion }
+        var page = 4
+        val measuredUri = previous[page].uri
+        val seek = launch(start = CoroutineStart.UNDISPATCHED) {
+            knobSeek.seek(target = 8, listVersion = oldVersion) { target ->
+                delay(100)
+                page = target
+            }
+        }
+        assertEquals(8, knobSeek.targetPage)
+
+        listVersion = Any()
+        knobSeek.invalidatePreviousList()
+        assertTrue(seek.isCancelled)
+        assertFalse(knobSeek.active)
+        assertNull(knobSeek.targetPage)
+        assertNull(shelfListPageAdjustment(updated, page, measuredUri, 0f, interruptedTrackScroll = true))
+        // 刷新前排队、刷新后才启动的点按也不能写入旧下标。
+        knobSeek.seek(target = 8, listVersion = oldVersion) { page = it }
+        assertEquals(4, page)
+        assertEquals(measuredUri, updated[page].uri)
+    }
+
+    @Test
+    fun consecutiveRefreshesRecenterAnInterruptedTrackTapAfterTheSeekExits() = runTest {
+        val original = List(9) { game(it) }
+        val firstRefresh = original.dropLast(1) + game(9)
+        val secondRefresh = firstRefresh.dropLast(1) + game(10)
+        val page = 4
+        val measuredUri = original[page].uri
+        val originalVersion = Any()
+        var listVersion = originalVersion
+        val pendingRecenter = mutableStateOf(false)
+        val knobSeek = ShelfKnobSeek(pendingRecenter) { listVersion }
+        val pager = PagerState(currentPage = page) { original.size }
+        fun guardFor(games: List<ScanGame>) = ShelfPageAdjustmentGuard(
+            games, pager.currentPage, measuredUri, pager.currentPageOffsetFraction, pendingRecenter,
+        ) { pager.currentPageOffsetFraction }
+
+        val seek = launch(start = CoroutineStart.UNDISPATCHED) {
+            knobSeek.seek(target = 8, listVersion = originalVersion) {
+                pager.requestScrollToPage(page, 0.25f)
+                awaitCancellation()
+            }
+        }
+
+        listVersion = Any()
+        val firstGuard = guardFor(firstRefresh)
+        knobSeek.invalidatePreviousList()
+        assertTrue(seek.isCompleted)
+        assertFalse(knobSeek.active)
+        assertEquals(page to 0f, firstGuard.consumeIfReady(interactive = true, hasPendingFocus = false))
+
+        // 首轮守卫已取到目标，但第二次刷新发生在 Pager 提交归中前。
+        listVersion = Any()
+        val secondGuard = guardFor(secondRefresh)
+        knobSeek.invalidatePreviousList()
+        knobSeek.seek(target = 8, listVersion = originalVersion) { error("Stale track tap ran") }
+        assertTrue(pendingRecenter.value)
+        assertNull(shelfPageAdjustment(secondRefresh, pager.currentPage, measuredUri))
+        assertEquals(0.25f, pager.currentPageOffsetFraction, 0f)
+        val (centeredPage, centeredOffset) = checkNotNull(
+            secondGuard.consumeIfReady(interactive = true, hasPendingFocus = false),
+        )
+        pager.requestScrollToPage(centeredPage, centeredOffset)
+        assertEquals(page, pager.currentPage)
+        assertEquals(measuredUri, secondRefresh[pager.currentPage].uri)
+        assertEquals(0f, pager.currentPageOffsetFraction, 0f)
+
+        knobSeek.seek(target = 6, listVersion = listVersion) { assertFalse(pendingRecenter.value) }
+    }
+
+    @Test
+    fun unchangedListLetsTrackTapContinueToItsTarget() = runTest {
+        val listVersion = Any()
+        val knobSeek = ShelfKnobSeek { listVersion }
+        val pages = mutableListOf(4)
+        val seek = launch(start = CoroutineStart.UNDISPATCHED) {
+            knobSeek.seek(target = 8, listVersion = listVersion) { target ->
+                delay(50)
+                pages += 6
+                delay(50)
+                pages += target
+            }
+        }
+
+        knobSeek.invalidatePreviousList()
+        assertTrue(knobSeek.active)
+        seek.join()
+        assertEquals(listOf(4, 6, 8), pages)
+        assertFalse(knobSeek.active)
+        assertNull(knobSeek.targetPage)
+    }
+
+    @Test
+    fun reorderKeepsTheMeasuredUriWhenTheOldTrackGestureEndsLate() {
+        val previous = listOf(game(0), game(1), game(2))
+        val reordered = listOf(previous[2], previous[0], previous[1])
+        val oldVersion = Any()
+        val newVersion = Any()
+        val oldSession = ShelfScrubState(oldVersion)
+        assertTrue(oldSession.moveTo(2.4f))
+
+        val measuredUri = previous[1].uri
+        val target = shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedTrackScroll = true)
+        val guard = ShelfPageAdjustmentGuard(target)
+        assertFalse(oldSession.canWrite(newVersion))
+        oldSession.invalidate()
+
+        assertEquals(2 to 0f, guard.consumeIfReady(interactive = true, hasPendingFocus = false))
+        assertFalse(oldSession.finish(1, 0f))
+        assertEquals(measuredUri, reordered[2].uri)
+        assertEquals(2 to 0.2f, shelfListPageAdjustment(reordered, 1, measuredUri, 0.2f, interruptedTrackScroll = false))
+    }
+
+    @Test
+    fun foregroundRemainsLiveUntilTheLastBatchArrivalFinishesOrLeaves() {
+        val batch = ShelfBatchArrivalState()
+        val first = mutableStateOf(true)
+        val staggered = mutableStateOf(true)
+        assertFalse(batch.active)
+        batch.track(first)
+        batch.track(staggered)
+        first.value = false
+        assertTrue(batch.active)
+        staggered.value = false
+        assertFalse(batch.active)
+        val interrupted = mutableStateOf(true)
+        batch.track(interrupted)
+        assertTrue(batch.active)
+        batch.forget(interrupted)
+        assertFalse(batch.active)
     }
 }

@@ -562,6 +562,13 @@ kotlin {
     jvmToolchain(17)
 }
 
+// Compose 稳定性清单（纯文本，见 app/compose_compiler_config.conf）：
+// core 层不能引 Compose 注解，只读模型（ScanGame / 游玩时长快照 / EngineType）的稳定性在这里声明，
+// 让 UI 侧对它们的参数比较用 equals 跳过而不是「未知类型 → 每次重组」。
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+}
+
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
