@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 修复 Ethornell / BGI 游戏仅在 `system.en.arc`、`system.cn.arc` 等语言归档中提供 `ipl._bp` 时无法入库或通过启动预检的问题。普通 `system.arc` 优先，实际语言由上游运行库选择。
+
 - 修复真实游戏从「从途中开始」读档时中止的问题：存档或 `BGI.gdb` 保存的字体编号可能来自 Windows 字体枚举并超出宿主字体表。游戏脚本文本绘制路径不再因未登记的非负字体编号中止，继续使用宿主字体渲染（该编号不参与命名字体变换）；负值与测量、注册路径仍按原错误处理。字体 intern 与注册保持严格，`B0:CF` 仍清空字体文件资源但不重置已登记字体表。隔离包已验证可进入读档界面；同源带临时诊断的构建上用户已手动确认载入不闪退，最终库重跑读档界面冒烟。
 
 - Ethornell 宿主失败上报改为有界数值字段（`origin`/`capability`/`stage`/`errno`），原子写失败按阶段编码；顶层 `BGIError.txt` 与 `bgi-resource/savedata/**` 归入游戏私有 user-root。`unsupported` 分类按数值 origin 判定，不再依赖 trace 文本。
