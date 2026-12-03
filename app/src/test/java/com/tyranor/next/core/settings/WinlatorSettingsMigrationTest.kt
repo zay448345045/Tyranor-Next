@@ -3,6 +3,13 @@ package com.tyranor.next.core.settings
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.game.model.ScanGame
+import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_BOX64_PRESET
+import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_CONTAINER_ID
+import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_CONTAINER_NAME
+import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_GRAPHICS_DRIVER
+import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_SCREEN_SIZE
 import com.tyranor.next.core.settings.EngineSettingsStore.Winlator
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
@@ -42,14 +49,8 @@ class WinlatorSettingsMigrationTest {
             if (failCleanup) error("Winlator cleanup failed")
         }
         val before = prefs.values.toMap()
-        val expected = Winlator(
-            containerId = 3,
-            graphicsDriver = "turnip,zink",
-            screenSize = "1280x720",
-            box64Preset = "CUSTOM-2",
-        )
 
-        assertEquals(expected, EngineSettingsStore.loadWinlator(prefs.context))
+        assertEquals(Winlator(containerId = 3), EngineSettingsStore.loadWinlator(prefs.context))
         assertEquals(before, prefs.values)
         assertEquals(0, prefs.appliedEdits)
 
@@ -57,6 +58,29 @@ class WinlatorSettingsMigrationTest {
         assertEquals(Winlator(containerId = 3), EngineSettingsStore.loadWinlator(prefs.context))
         assertEquals(3, prefs.values["winlator_legacy_clean_version"])
         assertEquals(1, prefs.appliedEdits)
+    }
+
+    @Test
+    fun savingDraftAfterCleanupFailsDoesNotRestoreLegacyValues() {
+        var failCleanup = true
+        val prefs = legacyPreferences {
+            if (failCleanup) error("Winlator cleanup failed")
+        }
+        val draft = EngineSettingsStore.loadWinlator(prefs.context).copy(containerName = "Updated container")
+
+        failCleanup = false
+        EngineSettingsStore.saveWinlator(prefs.context, draft)
+
+        assertEquals(1, prefs.appliedEdits)
+        assertFalse(prefs.values.containsKey("winlator_exec_args"))
+        assertFalse(prefs.values.containsKey("winlator_legacy_keys_cleaned"))
+        assertFalse(prefs.values.containsKey("winlator_legacy_keys_cleaned_v2"))
+        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
+        assertEquals(3, prefs.values[KEY_WINLATOR_CONTAINER_ID])
+        assertEquals("Updated container", prefs.values[KEY_WINLATOR_CONTAINER_NAME])
+        assertEquals("", prefs.values[KEY_WINLATOR_GRAPHICS_DRIVER])
+        assertEquals("", prefs.values[KEY_WINLATOR_SCREEN_SIZE])
+        assertEquals("", prefs.values[KEY_WINLATOR_BOX64_PRESET])
     }
 
     @Test
@@ -80,11 +104,13 @@ class WinlatorSettingsMigrationTest {
         val saved = Winlator(graphicsDriver = "turnip,zink", screenSize = "1280x720", box64Preset = "CUSTOM-1")
 
         EngineSettingsStore.saveWinlator(prefs.context, saved)
-        assertEquals(2, prefs.appliedEdits)
+        assertEquals(1, prefs.appliedEdits)
+        assertFalse(prefs.values.containsKey("winlator_exec_args"))
+        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
+
         EngineSettingsStore.cleanupLegacyWinlatorKeys(prefs.context)
         assertEquals(saved, EngineSettingsStore.loadWinlator(prefs.context))
-        assertFalse(prefs.values.containsKey("winlator_exec_args"))
-        assertEquals(2, prefs.appliedEdits)
+        assertEquals(1, prefs.appliedEdits)
     }
 
     @Test
@@ -96,6 +122,23 @@ class WinlatorSettingsMigrationTest {
 
         assertEquals(before, prefs.values)
         assertEquals(0, prefs.appliedEdits)
+    }
+
+    @Test
+    fun resolverLoadsWinlatorPreferencesOnlyForWinlatorTargets() {
+        val prefs = legacyPreferences()
+        val before = prefs.values.toMap()
+        // A blank URI selects the no-override path without opening the Room database.
+        val psp = ScanGame(title = "PSP game", uri = "", engine = EngineType.PSP, launchTarget = "")
+
+        assertEquals(Winlator(), EngineSettingsResolver.resolve(prefs.context, psp, gameDir = null).winlator)
+        assertEquals(before, prefs.values)
+        assertEquals(0, prefs.appliedEdits)
+
+        val pc = psp.copy(title = "PC game", engine = EngineType.PC)
+        assertEquals(Winlator(containerId = 3), EngineSettingsResolver.resolve(prefs.context, pc, gameDir = null).winlator)
+        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
+        assertEquals(1, prefs.appliedEdits)
     }
 
     @Test
@@ -135,11 +178,12 @@ class WinlatorSettingsMigrationTest {
 
     private fun legacyPreferences(beforeApply: () -> Unit = {}) = TestPreferences(
         mutableMapOf(
-            EngineSettingsStore.KEY_WINLATOR_CONTAINER_ID to 3,
-            EngineSettingsStore.KEY_WINLATOR_GRAPHICS_DRIVER to "turnip,zink",
-            EngineSettingsStore.KEY_WINLATOR_SCREEN_SIZE to "1280x720",
-            EngineSettingsStore.KEY_WINLATOR_BOX64_PRESET to "CUSTOM-2",
+            KEY_WINLATOR_CONTAINER_ID to 3,
+            KEY_WINLATOR_GRAPHICS_DRIVER to "turnip,zink",
+            KEY_WINLATOR_SCREEN_SIZE to "1280x720",
+            KEY_WINLATOR_BOX64_PRESET to "CUSTOM-2",
             "winlator_exec_args" to "-legacy",
+            "winlator_legacy_keys_cleaned" to true,
             "winlator_legacy_keys_cleaned_v2" to true,
             "winlator_legacy_clean_version" to 2,
         ),
@@ -156,6 +200,7 @@ class WinlatorSettingsMigrationTest {
         private val preferences = proxy<SharedPreferences> { method, args ->
             when (method) {
                 "getInt", "getString", "getBoolean" -> values[args[0] as String] ?: args[1]
+                "getAll" -> values.toMap()
                 "edit" -> editor()
                 else -> error(method)
             }

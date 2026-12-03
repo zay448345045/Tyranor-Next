@@ -3659,21 +3659,26 @@ internal fun rememberTrackKnobLift(pressed: Boolean): State<Float> =
     )
 
 /**
- * 打字机：ADV 对话框的台词一个字一个字地出来（约 22ms 一字，整句最长 0.45 秒）；换一句从头再打。
+ * ADV 对话框的打字机按 [text] 保留显示进度。开启 [animate] 时，新台词从头逐字显示
+ * （约 22 毫秒一字，整句最长 450 毫秒）。
  *
- * [animate] 为假（书架正在高速滚动 / 甩动）时直接返回整句：滚动中卡片每 80 ms 换一本，
- * 逐字打字会让这张 1008×264 的卡每秒重排几十遍（每字一次重组 + 文本重排）；
- * 停稳的瞬间这个参数翻回真，[remember] 会新建一支从 0 开始的动画，于是整句按原节奏重新打一遍——
- * 文字内容与终态（整句）与一直逐字打出来时完全相同。
+ * 书架滚动时直接显示全文，并将这句台词的进度推进到末尾。停稳后同一句台词继续显示全文，
+ * 只有换新台词时才从头播放打字动效。
  */
 @Composable
 internal fun rememberTypewriterLength(text: String, animate: Boolean = true): Int {
-    if (!animate) return text.length
-    val shown = remember(text, animate) { Animatable(0f) }
+    val target = text.length.toFloat()
+    val shown = remember(text) { Animatable(if (animate) 0f else target) }
     LaunchedEffect(text, animate) {
-        val millis = (text.length * TYPE_MILLIS_PER_CHAR).coerceAtMost(TYPE_MAX_MILLIS)
-        shown.animateTo(text.length.toFloat(), tween(millis, easing = LinearEasing))
+        if (!animate) {
+            if (shown.value != target) shown.snapTo(target)
+        } else if (shown.value < target) {
+            val remaining = (text.length - shown.value.toInt()).coerceAtLeast(0)
+            val millis = (remaining * TYPE_MILLIS_PER_CHAR).coerceAtMost(TYPE_MAX_MILLIS)
+            shown.animateTo(target, tween(millis, easing = LinearEasing))
+        }
     }
+    if (!animate) return text.length
     val length by remember(shown) { derivedStateOf { shown.value.toInt() } }
     return length.coerceIn(0, text.length)
 }

@@ -1088,16 +1088,24 @@ object EngineSettingsStore {
         } catch (e: Exception) {
             runCatching { Log.w("EngineSettingsStore", "Failed to clean up legacy Winlator settings", e) }
         }
+        // 清理失败时使用容器默认值，避免设置草稿重新保存同名旧值。
+        val legacyPending = p.getInt(KEY_WINLATOR_LEGACY_CLEANED, 0) < WINLATOR_LEGACY_CLEAN_VERSION
         val d = Winlator()
         Winlator(
             containerId = p.getInt(KEY_WINLATOR_CONTAINER_ID, d.containerId).coerceAtLeast(0),
             containerName = p.getString(KEY_WINLATOR_CONTAINER_NAME, d.containerName).orEmpty().trim(),
-            graphicsDriver = normalizeWinlatorGraphicsDriver(p.getString(KEY_WINLATOR_GRAPHICS_DRIVER, d.graphicsDriver)),
+            graphicsDriver = if (legacyPending) d.graphicsDriver else {
+                normalizeWinlatorGraphicsDriver(p.getString(KEY_WINLATOR_GRAPHICS_DRIVER, d.graphicsDriver))
+            },
             dxwrapper = normalizeWinlatorDxWrapper(p.getString(KEY_WINLATOR_DXWRAPPER, d.dxwrapper)),
-            screenSize = normalizeWinlatorScreenSize(p.getString(KEY_WINLATOR_SCREEN_SIZE, d.screenSize)),
+            screenSize = if (legacyPending) d.screenSize else {
+                normalizeWinlatorScreenSize(p.getString(KEY_WINLATOR_SCREEN_SIZE, d.screenSize))
+            },
             lcAll = normalizeWinlatorLcAll(p.getString(KEY_WINLATOR_LC_ALL, d.lcAll)),
             tz = normalizeWinlatorTz(p.getString(KEY_WINLATOR_TZ, d.tz)),
-            box64Preset = normalizeWinlatorBox64Preset(p.getString(KEY_WINLATOR_BOX64_PRESET, d.box64Preset)),
+            box64Preset = if (legacyPending) d.box64Preset else {
+                normalizeWinlatorBox64Preset(p.getString(KEY_WINLATOR_BOX64_PRESET, d.box64Preset))
+            },
             save = p.getBoolean(KEY_WINLATOR_SAVE, d.save),
         )
     }
@@ -1115,17 +1123,23 @@ object EngineSettingsStore {
     private fun cleanupLegacyWinlatorKeys(p: SharedPreferences) {
         if (p.getInt(KEY_WINLATOR_LEGACY_CLEANED, 0) >= WINLATOR_LEGACY_CLEAN_VERSION) return
         val editor = p.edit()
+        removeLegacyWinlatorKeys(editor)
+        editor.apply()
+    }
+
+    private fun removeLegacyWinlatorKeys(editor: SharedPreferences.Editor) {
         WINLATOR_LEGACY_KEYS.forEach(editor::remove)
         // 旧轮次的布尔标记一并移除（v1/v2）
         editor.remove("winlator_legacy_keys_cleaned")
         editor.remove("winlator_legacy_keys_cleaned_v2")
         editor.putInt(KEY_WINLATOR_LEGACY_CLEANED, WINLATOR_LEGACY_CLEAN_VERSION)
-        editor.apply()
     }
 
     fun saveWinlator(c: Context, w: Winlator): Unit = withWinlatorPrefs(c) { p ->
-        cleanupLegacyWinlatorKeys(p)
         p.edit().apply {
+            if (p.getInt(KEY_WINLATOR_LEGACY_CLEANED, 0) < WINLATOR_LEGACY_CLEAN_VERSION) {
+                removeLegacyWinlatorKeys(this)
+            }
             putInt(KEY_WINLATOR_CONTAINER_ID, w.containerId.coerceAtLeast(0))
             putString(KEY_WINLATOR_CONTAINER_NAME, w.containerName.trim())
             putString(KEY_WINLATOR_GRAPHICS_DRIVER, normalizeWinlatorGraphicsDriver(w.graphicsDriver))
