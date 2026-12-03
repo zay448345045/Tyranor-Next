@@ -278,6 +278,12 @@ internal fun GameShelf(
         val target = adjustmentGuard.consumeIfReady(interactiveNow, hasPendingFocus)
         if (target != null) {
             pagerState.requestScrollToPage(target.first, target.second)
+        } else if (pendingRecenter.value && interactiveNow && !hasPendingFocus && games.isNotEmpty()) {
+            // 若外部焦点请求（如藏书阁）在未对齐前消失并丢弃了原旧 URI 校正，仍须把残留分数偏移归中到当前整数页。
+            val offset = pagerState.currentPageOffsetFraction
+            if (offset.isFinite() && abs(offset) > 1e-4f) {
+                pagerState.requestScrollToPage(pagerState.currentPage.coerceIn(0, games.lastIndex), 0f)
+            }
         }
         if (pendingRecenter.value && interactiveNow && !hasPendingFocus && games.isNotEmpty()) {
             // 请求只会安排重测，等实际落到整数页后再清除待归中状态。

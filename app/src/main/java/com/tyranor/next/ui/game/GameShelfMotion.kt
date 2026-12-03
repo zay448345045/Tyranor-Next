@@ -2307,7 +2307,7 @@ internal class ShelfKnobSeek(
         val last = state.pageCount - 1
         if (last < 0) return
         seek(target.coerceIn(0, last), listVersion) { page ->
-            if (fling != null && MotionMode.enhanced) {
+            if (fling != null) {
                 state.scroll(MutatePriority.UserInput) {
                     val pagerScroll = this
                     val trackScroll = object : ScrollScope {
@@ -3660,7 +3660,6 @@ internal fun rememberTrackKnobLift(pressed: Boolean): State<Float> =
 
 /**
  * 打字机：ADV 对话框的台词一个字一个字地出来（约 22ms 一字，整句最长 0.45 秒）；换一句从头再打。
- * 「普通」档直接显示整句。
  *
  * [animate] 为假（书架正在高速滚动 / 甩动）时直接返回整句：滚动中卡片每 80 ms 换一本，
  * 逐字打字会让这张 1008×264 的卡每秒重排几十遍（每字一次重组 + 文本重排）；
@@ -3669,7 +3668,7 @@ internal fun rememberTrackKnobLift(pressed: Boolean): State<Float> =
  */
 @Composable
 internal fun rememberTypewriterLength(text: String, animate: Boolean = true): Int {
-    if (!MotionMode.enhanced || !animate) return text.length
+    if (!animate) return text.length
     val shown = remember(text, animate) { Animatable(0f) }
     LaunchedEffect(text, animate) {
         val millis = (text.length * TYPE_MILLIS_PER_CHAR).coerceAtMost(TYPE_MAX_MILLIS)
