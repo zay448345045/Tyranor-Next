@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -66,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -2784,6 +2788,12 @@ private fun NotesPaper(
     val rule = TextColor.copy(alpha = 0.13f)
     val margin = CurrentBookPaperPalette.dangerInk.copy(alpha = 0.22f)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val retainHorizontalDrag = remember(density, ime) {
+        derivedStateOf { editing && ime.getBottom(density) > 0 }
+    }
     val scroll = rememberScrollState()
     val label = stringResource(R.string.game_book_notes_label)
     val placeholder = stringResource(R.string.game_book_notes_placeholder)
@@ -2817,6 +2827,8 @@ private fun NotesPaper(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (growing) Modifier else Modifier.fillMaxHeight().verticalScroll(scroll))
+                .onFocusChanged { editing = it.hasFocus }
+                .shelfBookRetainHorizontalDrag(retainHorizontalDrag)
                 .semantics { contentDescription = label },
             decorationBox = { field ->
                 Box(Modifier.fillMaxWidth().heightIn(min = paperHeight).padding(start = 14.dp, end = 4.dp)) {
