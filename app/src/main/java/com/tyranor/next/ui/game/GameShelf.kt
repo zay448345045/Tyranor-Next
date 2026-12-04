@@ -218,7 +218,7 @@ import kotlinx.coroutines.launch
  * - 一排书立成一条水平直线、贴着下方对话框；居中的一盒正面朝外、被「抽出」（抬起、放大、外倾），封面底部浮着
  *   一枚单层的 ▶ 玻璃小球，点一下直接启动；其余侧转露出书脊（封面色调 + 书名——中日文逐字竖排、西文整行侧转——
  *   + 烟灰书腰与序号），每盒高矮略有不同、有的微微歪着；上次游玩的那一本封面上挂一根小书签丝带；
- * - 游戏很少时盒子转得浅一些，两侧也露出封面，不会只剩一排孤零零的书脊；
+ * - 两侧游戏盒始终以标准书脊角度陈列；
  * - 下方是 ADV 对话框：名牌写引擎，正文是游戏名与一句打字机台词（短短一句，没有说明与角标），再下面是累计时长 /
  *   上次游玩 / 最近一次三格数据；宽屏时左边另有「我的书架」卡；
  * - 最下面是一根似有似无的进度轨道（静止时很淡，滑动 / 拖动时浮现），拖动快速定位，气泡提示正在经过的游戏。
@@ -589,15 +589,10 @@ private fun ShelfStage(
     BoxWithConstraints(modifier.shelfCatalogStageRecede(catalog, LocalDensity.current.density), contentAlignment = Alignment.BottomCenter) {
         if (maxWidth < 1.dp || maxHeight < 1.dp) return@BoxWithConstraints
         // 封面宽取「容器宽度一定比例」与「可用高度能容下的宽度」的较小值：横屏 / 平板时书脊更多、盒子不被裁切。
-        // 游戏很少时盒子大一点，撑起画面。
         // 平板竖屏（又宽又高的舞台）：封面放大、整座书架抬高——原来按手机的比例放，封面只占舞台一半高，
         // 上面是一大片空，书架贴着下面的对话框，上下都显得空
         val tall = maxWidth >= TALL_STAGE_MIN_WIDTH && maxHeight >= maxWidth * TALL_STAGE_MIN_ASPECT
-        val widthRatio = when {
-            tall -> COVER_WIDTH_RATIO_TALL
-            games.size <= FEW_GAMES -> COVER_WIDTH_RATIO_FEW
-            else -> COVER_WIDTH_RATIO
-        }
+        val widthRatio = if (tall) COVER_WIDTH_RATIO_TALL else COVER_WIDTH_RATIO
         val heightBudget = if (tall) maxHeight * TALL_STAGE_FILL else maxHeight
         val compactScale = shelfStageScale(heightBudget)
         val lift = LIFT * compactScale
@@ -615,23 +610,20 @@ private fun ShelfStage(
         } else {
             0.dp
         }
-        val spineDepth = (coverWidth * SPINE_RATIO).coerceIn(MIN_SPINE, MAX_SPINE)
+        val spineDepth = (coverWidth * SPINE_RATIO).coerceIn(MIN_SPINE, MAX_SPINE).coerceAtMost(coverWidth)
         val density = LocalDensity.current
         val count = games.size
         val viewport = with(density) { maxWidth.toPx() }
         val endPad = with(density) { (BOOKEND_WIDTH.dp + BOOKEND_CLEARANCE.dp + ROW_END_MARGIN).toPx() }
-        val geometry = remember(coverWidth, spineDepth, count, viewport, endPad, density) {
+        val geometry = remember(coverWidth, coverHeight, spineDepth, density) {
             with(density) {
-                fittingShelfGeometry(count, viewport, endPad) { turn ->
-                    ShelfGeometry(
-                        coverWidth = coverWidth.toPx(),
-                        coverHeight = coverHeight.toPx(),
-                        spineDepth = spineDepth.toPx(),
-                        gap = SPINE_GAP.toPx(),
-                        restGap = REST_GAP.toPx(),
-                        maxTurn = turn,
-                    )
-                }
+                ShelfGeometry(
+                    coverWidth = coverWidth.toPx(),
+                    coverHeight = coverHeight.toPx(),
+                    spineDepth = spineDepth.toPx(),
+                    gap = SPINE_GAP.toPx(),
+                    restGap = REST_GAP.toPx(),
+                )
             }
         }
         // 手指拖过「一本」的距离 = 正中那一盒移到相邻位置走过的距离：盒子与手指同速移动（跟手、不飘），
@@ -975,27 +967,6 @@ private fun ShelfStage(
             }
         }
     }
-}
-
-/**
- * 书不多时，挑能让整排书（含书立）完整放进屏幕的最浅转角：平板上几本书大方地摊开、两侧也看得到封面，
- * 手机上转得深一些但一本不缺；无论如何都放不下（书多）时才收成标准的一排书脊。
- */
-private inline fun fittingShelfGeometry(
-    count: Int,
-    viewport: Float,
-    endPad: Float,
-    build: (Float) -> ShelfGeometry,
-): ShelfGeometry {
-    if (count in 2..FIT_SEARCH_MAX_BOOKS) {
-        var degrees = OPEN_TURN_DEGREES
-        while (degrees < SPINE_TURN_DEGREES) {
-            val candidate = build(Math.toRadians(degrees).toFloat())
-            if (candidate.maxRowWidth(count, endPad) <= viewport) return candidate
-            degrees += TURN_SEARCH_STEP
-        }
-    }
-    return build(SHELF_SPINE_TURN)
 }
 
 /** 一本书的封面解码是否已经进入预热半径：只在越过门槛时翻转一次，滚动途中不引起重组。 */
@@ -3865,10 +3836,9 @@ private fun shelfSpeedLabel(speed: Float): String = when {
     else -> "1/10"
 }
 
-/** 封面宽高比（宽 / 高 = 3 / 4）与宽度上限（容器宽度比例；游戏很少时更大）与下限。 */
+/** 封面宽高比（宽 / 高 = 3 / 4）、舞台宽度占比与完整舞台下的最小封面宽度。 */
 internal const val SHELF_COVER_ASPECT_RATIO = 0.75f
 private const val COVER_WIDTH_RATIO = 0.5f
-private const val COVER_WIDTH_RATIO_FEW = 0.5f
 private val MIN_COVER_WIDTH = 96.dp
 private val MIN_INFO_HEIGHT = 150.dp
 private val SINGLE_GAME_SPACER = 16.dp
@@ -3886,17 +3856,7 @@ private const val TALL_STAGE_RAISE = 0.5f
 /** 占位字号的参照封面宽度：书架上正中那一盒手机竖屏时字号为 bodyMedium × 它与这个宽度之比。 */
 private val PLACEHOLDER_REFERENCE_WIDTH = 150.dp
 
-/**
- * 「游戏很少」的上限（盒子略大）；书不多时自适应转角的搜索范围：最浅 / 标准书脊角度、步长（度），
- * 以及参与搜索的最多本数（再多肯定放不下，直接用书脊排列）。
- */
-private const val FEW_GAMES = 5
-private const val OPEN_TURN_DEGREES = 58.0
-private const val SPINE_TURN_DEGREES = 86.0
-private const val TURN_SEARCH_STEP = 2.0
-private const val FIT_SEARCH_MAX_BOOKS = 16
-
-/** 书脊厚度（封面宽比例）及上下限。 */
+/** 书脊厚度（封面宽比例）及常规上下限；极小舞台上厚度最多等于封面宽度。 */
 private const val SPINE_RATIO = 0.15f
 private val MIN_SPINE = 22.dp
 private val MAX_SPINE = 36.dp
