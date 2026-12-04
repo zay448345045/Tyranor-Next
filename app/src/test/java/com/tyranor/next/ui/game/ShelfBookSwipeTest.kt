@@ -3,6 +3,9 @@ package com.tyranor.next.ui.game
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import com.tyranor.next.ui.common.AppDialogSpec
 import com.tyranor.next.ui.game.ShelfBookSwipeAction.Close
 import com.tyranor.next.ui.game.ShelfBookSwipeAction.SwitchTab
@@ -21,6 +24,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -108,6 +112,52 @@ class ShelfBookSwipeTest {
         for (slop in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
             assertFalse("slop=$slop", shelfBookIsHorizontal(x = 16f, y = 0f, slop = slop))
         }
+    }
+
+    @Test
+    fun singlePointerMoveAndReleaseDoNotCancelSwipe() {
+        val original = PointerId(1)
+        for (pressed in listOf(true, false)) {
+            assertFalse(shelfBookHasOtherPressedPointer(listOf(pointerChange(original, pressed)), original))
+        }
+    }
+
+    @Test
+    fun otherPressedPointerCancelsSwipeEvenWhenOriginalLifts() {
+        val original = PointerId(1)
+        val secondDown = pointerChange(PointerId(2), pressed = true, previousPressed = false)
+        val secondHeld = pointerChange(PointerId(2), pressed = true)
+        assertTrue(shelfBookHasOtherPressedPointer(listOf(pointerChange(original, pressed = true), secondDown), original))
+        assertTrue(shelfBookHasOtherPressedPointer(listOf(pointerChange(original, pressed = false), secondHeld), original))
+    }
+
+    @Test
+    fun releasedOtherPointerDoesNotBlockOriginalPointer() {
+        val original = PointerId(1)
+        val secondUp = pointerChange(PointerId(2), pressed = false)
+        for (pressed in listOf(true, false)) {
+            assertFalse(shelfBookHasOtherPressedPointer(listOf(pointerChange(original, pressed), secondUp), original))
+        }
+    }
+
+    @Test
+    fun bookWidePointerTrackingKeepsGestureCancelledUntilNextTouchSequence() {
+        val pointers = ShelfBookSwipePointers()
+        val original = PointerId(1)
+        val second = PointerId(2)
+        pointers.update(listOf(pointerChange(original, pressed = true, previousPressed = false)))
+        assertFalse(pointers.cancelled)
+
+        pointers.update(listOf(pointerChange(original, pressed = true), pointerChange(second, pressed = true, previousPressed = false)))
+        assertTrue(pointers.cancelled)
+        pointers.update(listOf(pointerChange(original, pressed = true), pointerChange(second, pressed = false)))
+        pointers.update(listOf(pointerChange(original, pressed = true)))
+        assertTrue(pointers.cancelled)
+        pointers.update(listOf(pointerChange(original, pressed = false)))
+        assertTrue(pointers.cancelled)
+
+        pointers.update(listOf(pointerChange(original, pressed = true, previousPressed = false)))
+        assertFalse(pointers.cancelled)
     }
 
     @Test
@@ -243,6 +293,45 @@ class ShelfBookSwipeTest {
     }
 
     @Test
+    fun slowDragTakenOverDuringReboundClosesCoverAndTurnsBackTopLeaf() = runTest {
+        val scope = withBookFrameClock()
+        val motion = ShelfBookMotion(scope, true, ShelfBookStage(), "book", false) { true }
+        var dismissals = 0
+        motion.dismissAction = { dismissals++ }
+        val pages = ShelfBookPages(scope, enhanced = true) { true }
+        val first = ShelfBookLeaf(null)
+        val top = ShelfBookLeaf(null)
+        pages.push(first)
+        pages.push(top)
+        advanceUntilIdle()
+
+        motion.dragBy(delta = 30f, span = 100f)
+        pages.dragStart()
+        pages.dragBy(delta = 30f, span = 100f)
+        motion.dragEnd(velocity = 0f, span = 100f, distance = 30f)
+        pages.dragEnd(velocity = 0f, span = 100f, distance = 30f)
+        assertFalse(motion.closing)
+        assertFalse(top.leaving)
+        assertEquals(0.70f, motion.cover.value, 0.0001f)
+        assertEquals(0.70f, first.turn.value, 0.0001f)
+
+        motion.dragBy(delta = 15f, span = 100f)
+        pages.dragStart()
+        pages.dragBy(delta = 15f, span = 100f)
+        runCurrent()
+        assertEquals(0.55f, motion.cover.value, 0.0001f)
+        assertEquals(0.55f, first.turn.value, 0.0001f)
+
+        motion.dragEnd(velocity = 0f, span = 100f, distance = 15f)
+        pages.dragEnd(velocity = 0f, span = 100f, distance = 15f)
+        assertTrue(motion.closing)
+        assertTrue(top.leaving)
+        advanceUntilIdle()
+        assertEquals(1, dismissals)
+        assertEquals(listOf(first), pages.leaves)
+    }
+
+    @Test
     fun shortSlowDragAndFastReversalRestoreCoverAndLeaf() = runTest {
         for (animated in listOf(false, true)) {
             val scope = withBookFrameClock()
@@ -273,7 +362,7 @@ class ShelfBookSwipeTest {
     }
 
     @Test
-    fun netNegativeDragCannotCommitEvenWhenTheVisualTurnClampedAtAnEndpoint() = runTest {
+    fun dragBackToOrPastStartCannotCommitEvenWhenTheVisualTurnClampedAtAnEndpoint() = runTest {
         for (animated in listOf(false, true)) {
             val scope = withBookFrameClock()
             val motion = ShelfBookMotion(scope, true, ShelfBookStage(), "book", false) { animated }
@@ -281,29 +370,36 @@ class ShelfBookSwipeTest {
             val leaf = ShelfBookLeaf(null)
             pages.push(leaf)
             advanceUntilIdle()
-            pages.dragStart()
-            for (delta in listOf(-150f, 130f)) {
-                motion.dragBy(delta, span = 100f)
-                pages.dragBy(delta, span = 100f)
-            }
-            if (animated) {
-                assertEquals(0f, motion.cover.value, 0f)
-                assertEquals(0f, pages.toc.value, 0f)
-            }
+            for (distance in listOf(-20f, 0f)) {
+                pages.dragStart()
+                for (delta in listOf(-150f, distance + 150f)) {
+                    motion.dragBy(delta, span = 100f)
+                    pages.dragBy(delta, span = 100f)
+                }
+                if (animated) {
+                    assertEquals(0f, motion.cover.value, 0f)
+                    assertEquals(0f, pages.toc.value, 0f)
+                }
 
-            motion.dragEnd(velocity = 900f, span = 100f, distance = -20f)
-            pages.dragEnd(velocity = 900f, span = 100f, distance = -20f)
-            advanceUntilIdle()
+                motion.dragEnd(velocity = 900f, span = 100f, distance)
+                pages.dragEnd(velocity = 900f, span = 100f, distance)
+                advanceUntilIdle()
 
-            assertFalse(motion.closing)
-            assertEquals(1f, motion.cover.value, 0f)
-            assertEquals(listOf(leaf), pages.leaves)
-            assertEquals(1f, pages.toc.value, 0f)
+                assertFalse(motion.closing)
+                assertEquals(1f, motion.cover.value, 0f)
+                assertEquals(listOf(leaf), pages.leaves)
+                assertEquals(1f, pages.toc.value, 0f)
+            }
         }
     }
 
     @Test
-    fun invalidReleaseSpanRestoresCoverAndLeafWithoutDismissing() = runTest {
+    fun invalidReleaseInputRestoresCoverAndLeafWithoutDismissing() = runTest {
+        val invalidFloats = listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        val releases = (listOf(0f, -100f) + invalidFloats).map { Triple(900f, it, 55f) } +
+            invalidFloats.map { Triple(it, 100f, 55f) } +
+            invalidFloats.map { Triple(900f, 100f, it) } +
+            Triple(Float.MAX_VALUE, Float.MIN_VALUE, 55f)
         for (animated in listOf(false, true)) {
             val scope = withBookFrameClock()
             val motion = ShelfBookMotion(scope, true, ShelfBookStage(), "book", false) { animated }
@@ -312,15 +408,15 @@ class ShelfBookSwipeTest {
             pages.push(leaf)
             advanceUntilIdle()
 
-            for (span in listOf(0f, -100f, Float.NaN)) {
+            for ((velocity, span, distance) in releases) {
                 motion.dragBy(delta = 55f, span = 100f)
                 pages.dragStart()
                 pages.dragBy(delta = 55f, span = 100f)
-                motion.dragEnd(velocity = 900f, span, distance = 55f)
-                pages.dragEnd(velocity = 900f, span, distance = 55f)
+                motion.dragEnd(velocity, span, distance)
+                pages.dragEnd(velocity, span, distance)
                 advanceUntilIdle()
 
-                assertFalse("span=$span", motion.closing)
+                assertFalse("velocity=$velocity, span=$span, distance=$distance", motion.closing)
                 assertEquals(1f, motion.cover.value, 0f)
                 assertEquals(listOf(leaf), pages.leaves)
                 assertFalse(leaf.leaving)
@@ -380,6 +476,18 @@ class ShelfBookSwipeTest {
 
     private fun swipe(region: ShelfBookSwipeRegion, tab: ShelfBookTab?, rightward: Boolean): ShelfBookSwipeAction? =
         shelfBookSwipeAction(region, tab, rightward, leafOpen = false)
+
+    private fun pointerChange(id: PointerId, pressed: Boolean, previousPressed: Boolean = true) = PointerInputChange(
+        id = id,
+        uptimeMillis = 16L,
+        position = Offset(20f, 0f),
+        pressed = pressed,
+        pressure = 1f,
+        previousUptimeMillis = 0L,
+        previousPosition = Offset.Zero,
+        previousPressed = previousPressed,
+        isInitiallyConsumed = false,
+    )
 
     private fun ownsSwipe(
         region: ShelfBookSwipeRegion,

@@ -66,8 +66,8 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
@@ -686,20 +686,23 @@ internal class ShelfBookMotion(
         }
     }
 
-    /** 松手：封面合过一大半或往右甩得够快就合上，否则弹回摊平。 */
+    /** 松手：按封面剩余开度与速度决定合书，否则弹回摊平。 */
     fun dragEnd(velocity: Float, span: Float, distance: Float) {
         if (closing) return
         if (!span.isValidSpan()) {
             dragCancel()
             return
         }
-        val coverVelocity = (-velocity / span).takeIf { it.isFinite() } ?: 0f
-        val remaining = 1f - distance / span
-        if (shelfBookDragCommits(remaining, coverVelocity)) {
+        val coverVelocity = -velocity / span
+        val animated = canAnimate()
+        val remaining = if (animated) cover.value else 1f - distance / span
+        if (distance.isFinite() && distance > 0f && shelfBookDragCommits(remaining, coverVelocity)) {
             close(coverVelocity)
-        } else if (canAnimate()) {
+        } else if (animated) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                val returnVelocity = shelfBookTurnVelocity(cover.value, coverVelocity, BOOK_COVER_OPEN)
+                val returnVelocity = shelfBookTurnVelocity(
+                    cover.value, coverVelocity.takeIf { it.isFinite() } ?: 0f, BOOK_COVER_OPEN,
+                )
                 cover.animateTo(1f, BOOK_COVER_OPEN, initialVelocity = returnVelocity)
             }
         } else {
@@ -709,7 +712,7 @@ internal class ShelfBookMotion(
 
     fun dragCancel() {
         if (!enhanced || closing) return
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (canAnimate()) cover.animateTo(1f, BOOK_COVER_OPEN) else cover.snapTo(1f)
         }
     }
@@ -1176,7 +1179,7 @@ internal class ShelfBookPages(
         }
     }
 
-    /** 松手：翻回过半或往右甩得够快就关闭这一页（带手势末速度衔接），否则弹回翻开。 */
+    /** 松手：按下层书页剩余开度与速度决定关闭这一页，否则弹回翻开。 */
     fun dragEnd(velocity: Float, span: Float, distance: Float) {
         val current = drag ?: return
         drag = null
@@ -1185,14 +1188,15 @@ internal class ShelfBookPages(
             openPage(current.below)
             return
         }
-        val turnVelocity = (-velocity / span).takeIf { it.isFinite() } ?: 0f
-        val remaining = 1f - distance / span
+        val turnVelocity = -velocity / span
+        val remaining = if (canAnimate()) current.below.value else 1f - distance / span
         if (current.leaf.spec?.dismissEnabled != false &&
+            distance.isFinite() && distance > 0f &&
             shelfBookDragCommits(remaining, turnVelocity)
         ) {
             dismissTop(turnVelocity)
         } else {
-            openPage(current.below, turnVelocity)
+            openPage(current.below, turnVelocity.takeIf { it.isFinite() } ?: 0f)
         }
     }
 
@@ -1930,14 +1934,33 @@ internal fun shelfBookSwipeOwnsPage(
     return region != ShelfBookSwipeRegion.SpreadLeft || leftInteractive
 }
 
+/** 双页各自只收到命中本页的指针，由整本书的根节点在 Initial 阶段记录多指触摸。 */
+internal class ShelfBookSwipePointers {
+    var cancelled = false
+        private set
+
+    fun update(changes: List<PointerInputChange>) {
+        if (changes.none { it.previousPressed }) cancelled = false
+        if (changes.count { it.pressed || it.previousPressed } > 1) cancelled = true
+    }
+}
+
+internal fun Modifier.trackShelfBookSwipePointers(pointers: ShelfBookSwipePointers): Modifier = pointerInput(pointers) {
+    awaitPointerEventScope {
+        while (true) pointers.update(awaitPointerEvent(PointerEventPass.Initial).changes)
+    }
+}
+
 /** Main 阶段先让子控件消费移动，同时持续采集 slop 前速度样本；纵向和斜向拖动一旦越过 slop 就让给正文滚动。 */
 private suspend fun AwaitPointerEventScope.awaitShelfBookHorizontalSlop(
     down: PointerInputChange,
     tracker: VelocityTracker? = null,
+    pointers: ShelfBookSwipePointers? = null,
 ): PointerInputChange? {
+    if (pointers?.cancelled == true || shelfBookHasOtherPressedPointer(currentEvent.changes, down.id)) return null
     val slop = viewConfiguration.touchSlop
     while (true) {
-        val change = awaitShelfBookUnconsumedPointer(down.id) ?: return null
+        val change = awaitShelfBookUnconsumedPointer(down.id, pointers) ?: return null
         if (!change.pressed) return null
         tracker?.addPointerInputChange(change)
         val offset = change.position - down.position
@@ -1947,14 +1970,26 @@ private suspend fun AwaitPointerEventScope.awaitShelfBookHorizontalSlop(
     }
 }
 
-private suspend fun AwaitPointerEventScope.awaitShelfBookUnconsumedPointer(id: PointerId): PointerInputChange? =
-    awaitPointerEvent().changes.firstOrNull { it.id == id }?.takeIf { !it.isConsumed }
+internal fun shelfBookHasOtherPressedPointer(changes: List<PointerInputChange>, id: PointerId): Boolean =
+    changes.any { it.id != id && it.pressed }
 
-private suspend fun AwaitPointerEventScope.consumeShelfBookHorizontalDrag(start: PointerInputChange) {
+private suspend fun AwaitPointerEventScope.awaitShelfBookUnconsumedPointer(
+    id: PointerId,
+    pointers: ShelfBookSwipePointers? = null,
+): PointerInputChange? {
+    val changes = awaitPointerEvent().changes
+    if (pointers?.cancelled == true || shelfBookHasOtherPressedPointer(changes, id)) return null
+    return changes.firstOrNull { it.id == id && !it.isConsumed }
+}
+
+private suspend fun AwaitPointerEventScope.consumeShelfBookHorizontalDrag(
+    start: PointerInputChange,
+    pointers: ShelfBookSwipePointers? = null,
+) {
     var change = start
     while (change.pressed) {
         change.consume()
-        change = awaitShelfBookUnconsumedPointer(start.id) ?: return
+        change = awaitShelfBookUnconsumedPointer(start.id, pointers) ?: return
     }
     change.consume()
 }
@@ -1977,8 +2012,9 @@ internal fun Modifier.shelfBookSwipe(
     morph: ShelfBookLayoutMorph,
     region: ShelfBookSwipeRegion,
     pageWidth: State<Float>,
+    pointers: ShelfBookSwipePointers,
     tabs: ShelfBookTabMotion? = null,
-): Modifier = pointerInput(motion, pages, morph, region, pageWidth, tabs) {
+): Modifier = pointerInput(motion, pages, morph, region, pageWidth, pointers, tabs) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val leaf = pages.leaves.lastOrNull()
@@ -2001,7 +2037,7 @@ internal fun Modifier.shelfBookSwipe(
         )
         if (!ownsPage(checkCover = true)) return@awaitEachGesture
         val tracker = VelocityTracker().apply { addPointerInputChange(down) }
-        var change = awaitShelfBookHorizontalSlop(down, tracker) ?: return@awaitEachGesture
+        var change = awaitShelfBookHorizontalSlop(down, tracker, pointers) ?: return@awaitEachGesture
         if (!ownsPage(checkCover = true)) return@awaitEachGesture
         val slop = viewConfiguration.touchSlop
         val firstDelta = change.position.x - down.position.x
@@ -2010,7 +2046,7 @@ internal fun Modifier.shelfBookSwipe(
         val span = pageWidth.value * BOOK_DRAG_SPAN
         if (action == null || !span.isValidSpan()) {
             // 边界滑动或尺寸异常仍取消点按，避免松手时触发手指下的条目。
-            consumeShelfBookHorizontalDrag(change)
+            consumeShelfBookHorizontalDrag(change, pointers)
             return@awaitEachGesture
         }
         val direction = if (rightward) 1f else -1f
@@ -2025,7 +2061,7 @@ internal fun Modifier.shelfBookSwipe(
                     ShelfBookSwipeAction.TurnBack -> pages.dragBy(delta, span)
                     is ShelfBookSwipeAction.SwitchTab -> Unit
                 }
-                change = awaitShelfBookUnconsumedPointer(down.id) ?: return@awaitEachGesture
+                change = awaitShelfBookUnconsumedPointer(down.id, pointers) ?: return@awaitEachGesture
                 if (!ownsPage(checkCover = false)) return@awaitEachGesture
                 tracker.addPointerInputChange(change)
                 delta = change.position.x - change.previousPosition.x

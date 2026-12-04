@@ -555,6 +555,7 @@ private fun ShelfBookScene(
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
     val keyboard = WindowInsets.ime
     val tablet = isTabletScreen()
+    val swipePointers = remember { ShelfBookSwipePointers() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val insetTop = insets.calculateTopPadding()
         val insetBottom = insets.calculateBottomPadding()
@@ -618,13 +619,14 @@ private fun ShelfBookScene(
                         }
                     }
                 }
+                .trackShelfBookSwipePointers(swipePointers)
                 // 点书外的空白直接合上收起整本书（禁止关闭或未保存拦截除外）。
-                .pointerInput(motion, pages) {
+                .pointerInput(motion, pages, swipePointers) {
                     detectTapGestures {
-                        pages.closeBook { motion.close() }
+                        if (!swipePointers.cancelled) pages.closeBook { motion.close() }
                     }
                 }
-                .shelfBookSwipe(motion, pages, morph, ShelfBookSwipeRegion.Leaf, pageWidth = latestPageWidth),
+                .shelfBookSwipe(motion, pages, morph, ShelfBookSwipeRegion.Leaf, latestPageWidth, swipePointers),
         ) {
             // 键盘弹起（书页里的输入框）：双页与书体整本一起往上让，最多让到状态栏下
             Box(
@@ -645,6 +647,7 @@ private fun ShelfBookScene(
                             motion, pages, morph,
                             region = if (spread) ShelfBookSwipeRegion.SpreadRight else ShelfBookSwipeRegion.Single,
                             pageWidth = latestPageWidth,
+                            pointers = swipePointers,
                             tabs = if (spread) null else tabMotion,
                         )
                         .shelfBookFlight(motion),
@@ -694,6 +697,7 @@ private fun ShelfBookScene(
                             .shelfBookSwipe(
                                 motion, pages, morph, ShelfBookSwipeRegion.SpreadLeft,
                                 pageWidth = latestPageWidth,
+                                pointers = swipePointers,
                                 tabs = leftTabMotion,
                             )
                             .shelfBookMorphLeftSlot(morph, ShelfBookLayoutMode.Spread, motion, pages),

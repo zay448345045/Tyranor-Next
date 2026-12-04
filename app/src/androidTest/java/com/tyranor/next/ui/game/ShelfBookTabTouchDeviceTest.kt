@@ -3,14 +3,20 @@ package com.tyranor.next.ui.game
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -20,6 +26,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -60,5 +67,54 @@ class ShelfBookTabTouchDeviceTest {
         assertTrue("Outgoing blue ink should still draw over the incoming red layer", middle.blue > middle.red)
         frame.performTouchInput { click() }
         compose.runOnIdle { assertEquals(listOf(ShelfBookTab.About), clicks) }
+    }
+
+    @Test
+    fun secondFingerOnOppositePageCancelsTheCoverSwipe() {
+        lateinit var motion: ShelfBookMotion
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            motion = remember(scope) { ShelfBookMotion(scope, true, ShelfBookStage(), "book", false) { true } }
+            val pages = remember(scope) { ShelfBookPages(scope, enhanced = true) { true } }
+            val frame = remember { shelfBookFrame(600.dp, 420.dp, 0.dp, 0.dp, tablet = true) }
+            val morph = remember(scope, frame) { ShelfBookLayoutMorph(scope, enhanced = true, frame) }
+            val pointers = remember { ShelfBookSwipePointers() }
+            val pageWidth = rememberUpdatedState(with(LocalDensity.current) { 120.dp.toPx() })
+            Box(Modifier.size(240.dp, 160.dp).testTag("spread").trackShelfBookSwipePointers(pointers)) {
+                Box(
+                    Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.5f).fillMaxHeight()
+                        .shelfBookSwipe(motion, pages, morph, ShelfBookSwipeRegion.SpreadRight, pageWidth, pointers),
+                )
+            }
+        }
+        val spread = compose.onNodeWithTag("spread")
+        spread.performTouchInput {
+            down(0, Offset(width * 0.55f, centerY))
+            down(1, Offset(width * 0.25f, centerY))
+            up(1)
+            moveTo(0, Offset(width * 0.9f, centerY))
+            up(0)
+        }
+        compose.runOnIdle { assertFalse(motion.closing) }
+
+        spread.performTouchInput {
+            down(0, Offset(width * 0.55f, centerY))
+            moveTo(0, Offset(width * 0.9f, centerY))
+        }
+        compose.runOnIdle { assertTrue(motion.cover.value < 0.62f) }
+        spread.performTouchInput { down(1, Offset(width * 0.25f, centerY)) }
+        compose.waitUntil(timeoutMillis = 3_000) { motion.cover.value == 1f }
+        spread.performTouchInput {
+            up(0)
+            up(1)
+        }
+        compose.runOnIdle { assertFalse(motion.closing) }
+
+        spread.performTouchInput {
+            down(0, Offset(width * 0.55f, centerY))
+            moveTo(0, Offset(width * 0.9f, centerY))
+            up(0)
+        }
+        compose.runOnIdle { assertTrue(motion.closing) }
     }
 }
