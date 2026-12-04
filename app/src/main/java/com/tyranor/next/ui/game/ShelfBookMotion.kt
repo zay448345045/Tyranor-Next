@@ -10,6 +10,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
@@ -25,6 +28,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -61,8 +65,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
@@ -672,32 +682,39 @@ internal class ShelfBookMotion(
 
     /** 手指往右拖了 [delta] 像素：封面跟着合回来，拖过 [span] 像素合到底。 */
     fun dragBy(delta: Float, span: Float) {
-        if (!canAnimate() || closing || span <= 0f) return
+        if (!canAnimate() || closing || !span.isValidSpan() || !delta.isFinite()) return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             cover.snapTo((cover.value - delta / span).coerceIn(0f, 1f))
         }
     }
 
-    /** 松手：封面合过一大半或往右甩得够快就合上，否则弹回摊平。 */
-    fun dragEnd(velocity: Float, span: Float) {
-        if (closing || span <= 0f) return
-        if (!canAnimate()) {
+    /** 松手：按封面剩余开度与速度决定合书，否则弹回摊平。 */
+    fun dragEnd(velocity: Float, span: Float, distance: Float) {
+        if (closing) return
+        if (!span.isValidSpan()) {
             dragCancel()
             return
         }
         val coverVelocity = -velocity / span
-        if (cover.value < BOOK_DRAG_CLOSE_AT || coverVelocity < -BOOK_DRAG_CLOSE_SPEED) {
+        val animated = canAnimate()
+        val remaining = if (animated) cover.value else 1f - distance / span
+        if (distance.isFinite() && distance > 0f && shelfBookDragCommits(remaining, coverVelocity)) {
             close(coverVelocity)
-        } else {
+        } else if (animated) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                cover.animateTo(1f, BOOK_COVER_OPEN, initialVelocity = coverVelocity)
+                val returnVelocity = shelfBookTurnVelocity(
+                    cover.value, coverVelocity.takeIf { it.isFinite() } ?: 0f, BOOK_COVER_OPEN,
+                )
+                cover.animateTo(1f, BOOK_COVER_OPEN, initialVelocity = returnVelocity)
             }
+        } else {
+            dragCancel()
         }
     }
 
     fun dragCancel() {
         if (!enhanced || closing) return
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (canAnimate()) cover.animateTo(1f, BOOK_COVER_OPEN) else cover.snapTo(1f)
         }
     }
@@ -1148,43 +1165,40 @@ internal class ShelfBookPages(
     }
 
     fun dragStart() {
-        if (!canAnimate()) return
         val leaf = leaves.lastOrNull() ?: return
         if (leaf.leaving) return
         val below = turnOf(leaves.lastIndex)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { below.stop() }
+        if (canAnimate()) scope.launch(start = CoroutineStart.UNDISPATCHED) { below.stop() }
         drag = PageDrag(leaf, below)
     }
 
     /** 往右拖：最上面那一页下面的那一页跟着手指翻回来，拖过 [span] 像素翻到底。 */
     fun dragBy(delta: Float, span: Float) {
         val current = drag ?: return
-        if (!canAnimate()) {
-            dragCancel()
-            return
-        }
-        if (span <= 0f || !ownsTop(current)) return
+        if (!canAnimate() || !span.isValidSpan() || !delta.isFinite() || !ownsTop(current)) return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             current.below.snapTo((current.below.value - delta / span).coerceIn(0f, 1f))
         }
     }
 
-    /** 松手：翻回过半或往右甩得够快就关闭这一页（带手势末速度衔接），否则弹回翻开。 */
-    fun dragEnd(velocity: Float, span: Float) {
+    /** 松手：按下层书页剩余开度与速度决定关闭这一页，否则弹回翻开。 */
+    fun dragEnd(velocity: Float, span: Float, distance: Float) {
         val current = drag ?: return
         drag = null
         if (!ownsTop(current)) return
-        if (span <= 0f || !canAnimate()) {
+        if (!span.isValidSpan()) {
             openPage(current.below)
             return
         }
         val turnVelocity = -velocity / span
+        val remaining = if (canAnimate()) current.below.value else 1f - distance / span
         if (current.leaf.spec?.dismissEnabled != false &&
-            (current.below.value < BOOK_DRAG_CLOSE_AT || turnVelocity < -BOOK_DRAG_CLOSE_SPEED)
+            distance.isFinite() && distance > 0f &&
+            shelfBookDragCommits(remaining, turnVelocity)
         ) {
             dismissTop(turnVelocity)
         } else {
-            openPage(current.below, turnVelocity)
+            openPage(current.below, turnVelocity.takeIf { it.isFinite() } ?: 0f)
         }
     }
 
@@ -1834,6 +1848,21 @@ private const val BOOK_SPREAD_LEFT_START = 0.60f
 /** 往右拖合书：封面合过这一点（剩余开度）就合上；或往右甩得够快（每秒多少个「全开」）。 */
 private const val BOOK_DRAG_CLOSE_AT = 0.62f
 private const val BOOK_DRAG_CLOSE_SPEED = 1.4f
+/** 往右拖多远（× 书页宽）封面合到底。 */
+private const val BOOK_DRAG_SPAN = 1.1f
+/** 判定为横向书页滑动所需的水平/纵向位移最小比值（防斜滑误触纵向滚动）。 */
+private const val BOOK_SWIPE_HORIZONTAL_RATIO = 1.25f
+/** 切栏拖动不靠快甩时所需的最小横向距离（× touchSlop）。 */
+private const val BOOK_TAB_SWIPE_SLOPS = 3f
+
+private fun Float.isValidSpan(): Boolean = isFinite() && this > 0f
+
+internal fun shelfBookDragCommits(remaining: Float, velocity: Float): Boolean {
+    if (!remaining.isFinite() || !velocity.isFinite()) return false
+    // 明显往回快甩取消时不提交；未前移（remaining >= 1f）时不因末速度抖动误提交。
+    if (velocity > BOOK_DRAG_CLOSE_SPEED) return false
+    return remaining < BOOK_DRAG_CLOSE_AT || (remaining < 1f && velocity < -BOOK_DRAG_CLOSE_SPEED)
+}
 
 /**
  * 翻开的书里的分栏：目录（游戏抽屉操作 + 启动）、导读（NextMoe 作品资料）、攻略（NextMoe 选项路线）、
@@ -1841,6 +1870,236 @@ private const val BOOK_DRAG_CLOSE_SPEED = 1.4f
  * 单页时右页列出全部五栏，双页时右页固定是目录、左页列出其余四栏。
  */
 internal enum class ShelfBookTab { Contents, About, Guide, Notes, Manage }
+
+internal val SHELF_BOOK_SPREAD_LEFT_TABS = ShelfBookTab.entries - ShelfBookTab.Contents
+
+internal enum class ShelfBookSwipeRegion { Leaf, Single, SpreadLeft, SpreadRight }
+
+internal sealed interface ShelfBookSwipeAction {
+    data object TurnBack : ShelfBookSwipeAction
+    data object Close : ShelfBookSwipeAction
+    data class SwitchTab(val tab: ShelfBookTab) : ShelfBookSwipeAction
+}
+
+internal fun shelfBookSwipeAction(
+    region: ShelfBookSwipeRegion,
+    selected: ShelfBookTab?,
+    rightward: Boolean,
+    leafOpen: Boolean,
+): ShelfBookSwipeAction? {
+    if (leafOpen) {
+        return if (region == ShelfBookSwipeRegion.Leaf && rightward) ShelfBookSwipeAction.TurnBack else null
+    }
+    val tabs = when (region) {
+        ShelfBookSwipeRegion.Leaf -> return null
+        ShelfBookSwipeRegion.SpreadRight -> return if (rightward) ShelfBookSwipeAction.Close else null
+        ShelfBookSwipeRegion.Single -> ShelfBookTab.entries
+        ShelfBookSwipeRegion.SpreadLeft -> SHELF_BOOK_SPREAD_LEFT_TABS
+    }
+    val index = tabs.indexOf(selected ?: return null)
+    if (index < 0) return null
+    if (index == 0 && rightward) return ShelfBookSwipeAction.Close
+    val adjacent = tabs.getOrNull(index + if (rightward) -1 else 1) ?: return null
+    return ShelfBookSwipeAction.SwitchTab(adjacent)
+}
+
+internal fun shelfBookIsHorizontal(x: Float, y: Float, slop: Float): Boolean =
+    x.isFinite() && y.isFinite() && slop.isValidSpan() &&
+        abs(x) >= slop && abs(x) >= abs(y) * BOOK_SWIPE_HORIZONTAL_RATIO
+
+internal fun shelfBookTabSwipeCommits(distance: Float, velocity: Float, span: Float, slop: Float): Boolean {
+    if (!span.isValidSpan() || !slop.isValidSpan() || !distance.isFinite() || !velocity.isFinite()) return false
+    val speedThreshold = span * BOOK_DRAG_CLOSE_SPEED
+    if (velocity < -speedThreshold) return false
+    return distance >= slop * BOOK_TAB_SWIPE_SLOPS || (distance > slop && velocity > speedThreshold)
+}
+
+internal fun shelfBookSwipeOwnsPage(
+    region: ShelfBookSwipeRegion,
+    leaving: Boolean,
+    resumed: Boolean,
+    leafOpen: Boolean,
+    leafLeaving: Boolean,
+    sameLeaf: Boolean,
+    spread: Boolean,
+    hasGhost: Boolean,
+    isMorphing: Boolean,
+    sameTab: Boolean,
+    coverVisible: Boolean = true,
+    leftInteractive: Boolean = true,
+): Boolean {
+    if (leaving || !resumed || !sameLeaf) return false
+    if (region == ShelfBookSwipeRegion.Leaf) return leafOpen && !leafLeaving
+    if (leafOpen || hasGhost || isMorphing || !sameTab) return false
+    if (spread != (region != ShelfBookSwipeRegion.Single)) return false
+    if (!coverVisible) return false
+    return region != ShelfBookSwipeRegion.SpreadLeft || leftInteractive
+}
+
+/** 各交互区只收到命中本区的指针，根节点在 Initial 阶段记录整本书是否出现过多指。 */
+internal class ShelfBookSwipePointers {
+    var cancelled = false
+        private set
+
+    fun update(changes: List<PointerInputChange>) {
+        if (changes.none { it.previousPressed }) cancelled = false
+        if (changes.count { it.pressed || it.previousPressed } > 1) cancelled = true
+    }
+}
+
+internal fun Modifier.trackShelfBookSwipePointers(pointers: ShelfBookSwipePointers): Modifier = pointerInput(pointers) {
+    awaitPointerEventScope {
+        while (true) pointers.update(awaitPointerEvent(PointerEventPass.Initial).changes)
+    }
+}
+
+internal suspend fun PointerInputScope.detectShelfBookSinglePointerTap(
+    pointers: ShelfBookSwipePointers,
+    onTap: () -> Unit,
+) {
+    detectTapGestures { if (!pointers.cancelled) onTap() }
+}
+
+/** Main 阶段先让子控件消费移动，同时持续采集 slop 前速度样本；纵向和斜向拖动一旦越过 slop 就让给正文滚动。 */
+private suspend fun AwaitPointerEventScope.awaitShelfBookHorizontalSlop(
+    down: PointerInputChange,
+    tracker: VelocityTracker? = null,
+    pointers: ShelfBookSwipePointers? = null,
+): PointerInputChange? {
+    if (pointers?.cancelled == true || shelfBookHasOtherPressedPointer(currentEvent.changes, down.id)) return null
+    val slop = viewConfiguration.touchSlop
+    while (true) {
+        val change = awaitShelfBookUnconsumedPointer(down.id, pointers) ?: return null
+        if (!change.pressed) return null
+        tracker?.addPointerInputChange(change)
+        val offset = change.position - down.position
+        if (max(abs(offset.x), abs(offset.y)) >= slop) {
+            return change.takeIf { shelfBookIsHorizontal(offset.x, offset.y, slop) }
+        }
+    }
+}
+
+internal fun shelfBookHasOtherPressedPointer(changes: List<PointerInputChange>, id: PointerId): Boolean =
+    changes.any { it.id != id && it.pressed }
+
+private suspend fun AwaitPointerEventScope.awaitShelfBookUnconsumedPointer(
+    id: PointerId,
+    pointers: ShelfBookSwipePointers? = null,
+): PointerInputChange? {
+    val changes = awaitPointerEvent().changes
+    if (pointers?.cancelled == true || shelfBookHasOtherPressedPointer(changes, id)) return null
+    return changes.firstOrNull { it.id == id && !it.isConsumed }
+}
+
+private suspend fun AwaitPointerEventScope.consumeShelfBookHorizontalDrag(
+    start: PointerInputChange,
+    pointers: ShelfBookSwipePointers? = null,
+) {
+    var change = start
+    while (change.pressed) {
+        change.consume()
+        change = awaitShelfBookUnconsumedPointer(start.id, pointers) ?: return
+    }
+    change.consume()
+}
+
+/** 给正在编辑且软键盘打开的书笺保留横向拖动；输入框先处理，剩余的横拖也留在编辑区。 */
+internal fun Modifier.shelfBookRetainHorizontalDrag(enabled: State<Boolean>): Modifier = pointerInput(enabled) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (!enabled.value) return@awaitEachGesture
+        val start = awaitShelfBookHorizontalSlop(down) ?: return@awaitEachGesture
+        if (!enabled.value) return@awaitEachGesture
+        consumeShelfBookHorizontalDrag(start)
+    }
+}
+
+/** 手势从落指到松手只归一页和一个动作，切栏与翻回分别接入已有的运动控制器。 */
+internal fun Modifier.shelfBookSwipe(
+    motion: ShelfBookMotion,
+    pages: ShelfBookPages,
+    morph: ShelfBookLayoutMorph,
+    region: ShelfBookSwipeRegion,
+    pageWidth: State<Float>,
+    pointers: ShelfBookSwipePointers,
+    tabs: ShelfBookTabMotion? = null,
+): Modifier = pointerInput(motion, pages, morph, region, pageWidth, pointers, tabs) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val leaf = pages.leaves.lastOrNull()
+        val selected = tabs?.selected
+        fun ownsPage(checkCover: Boolean): Boolean = shelfBookSwipeOwnsPage(
+            region = region,
+            leaving = motion.leaving,
+            resumed = pages.resumed(),
+            leafOpen = leaf != null,
+            leafLeaving = leaf?.leaving == true,
+            sameLeaf = pages.leaves.lastOrNull() === leaf,
+            spread = morph.currentMode == ShelfBookLayoutMode.Spread,
+            hasGhost = pages.ghost != null,
+            isMorphing = morph.isMorphing,
+            sameTab = tabs?.selected == selected,
+            coverVisible = !checkCover || motion.isCoverInsideVisible(morph),
+            leftInteractive = morph.isInteractiveLeftMode(ShelfBookLayoutMode.Spread) &&
+                (!checkCover || (pages.toc.value <= 0.5f &&
+                    shelfBookSpreadLeftRevealAlpha(motion.cover.value, motion.coverRotationY(morph)) > 0.001f)),
+        )
+        if (!ownsPage(checkCover = true)) return@awaitEachGesture
+        val tracker = VelocityTracker().apply { addPointerInputChange(down) }
+        var change = awaitShelfBookHorizontalSlop(down, tracker, pointers) ?: return@awaitEachGesture
+        if (!ownsPage(checkCover = true)) return@awaitEachGesture
+        val slop = viewConfiguration.touchSlop
+        val firstDelta = change.position.x - down.position.x
+        val rightward = firstDelta > 0f
+        val action = shelfBookSwipeAction(region, selected, rightward, leafOpen = leaf != null)
+        val span = pageWidth.value * BOOK_DRAG_SPAN
+        if (action == null || !span.isValidSpan()) {
+            // 边界滑动或尺寸异常仍取消点按，避免松手时触发手指下的条目。
+            consumeShelfBookHorizontalDrag(change, pointers)
+            return@awaitEachGesture
+        }
+        val direction = if (rightward) 1f else -1f
+        var delta = firstDelta - slop * direction
+        var released = false
+        if (action == ShelfBookSwipeAction.TurnBack) pages.dragStart()
+        try {
+            while (change.pressed) {
+                change.consume()
+                when (action) {
+                    ShelfBookSwipeAction.Close -> motion.dragBy(delta, span)
+                    ShelfBookSwipeAction.TurnBack -> pages.dragBy(delta, span)
+                    is ShelfBookSwipeAction.SwitchTab -> Unit
+                }
+                change = awaitShelfBookUnconsumedPointer(down.id, pointers) ?: return@awaitEachGesture
+                if (!ownsPage(checkCover = false)) return@awaitEachGesture
+                tracker.addPointerInputChange(change)
+                delta = change.position.x - change.previousPosition.x
+            }
+            change.consume()
+            val velocity = tracker.calculateVelocity().x
+            val offset = change.position - down.position
+            val dragDistance = offset.x - slop
+            released = true
+            when (action) {
+                ShelfBookSwipeAction.Close -> motion.dragEnd(velocity, span, dragDistance)
+                ShelfBookSwipeAction.TurnBack -> pages.dragEnd(velocity, span, dragDistance)
+                is ShelfBookSwipeAction.SwitchTab -> {
+                    if (shelfBookTabSwipeCommits(offset.x * direction, velocity * direction, span, slop)) {
+                        tabs?.switchTo(action.tab)
+                    }
+                }
+            }
+        } finally {
+            if (!released) {
+                when (action) {
+                    ShelfBookSwipeAction.Close -> motion.dragCancel()
+                    ShelfBookSwipeAction.TurnBack -> pages.dragCancel()
+                    is ShelfBookSwipeAction.SwitchTab -> Unit
+                }
+            }
+        }
+    }
+}
 
 /** 切换栈中某一层所处角色：正浮现的新页或正在散墨退场的旧页。 */
 internal enum class ShelfBookTabRole { Entering, Exiting }

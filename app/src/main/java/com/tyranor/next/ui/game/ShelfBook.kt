@@ -9,7 +9,6 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -103,7 +102,6 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.FirstBaseline
@@ -558,6 +556,7 @@ private fun ShelfBookScene(
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
     val keyboard = WindowInsets.ime
     val tablet = isTabletScreen()
+    val swipePointers = remember { ShelfBookSwipePointers() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val insetTop = insets.calculateTopPadding()
         val insetBottom = insets.calculateBottomPadding()
@@ -574,7 +573,7 @@ private fun ShelfBookScene(
         val rightPaperSize = pageLayout?.let { with(density) { shelfBookPaperSize(it, left = false) } }
         val leftPaperSize = pageLayout?.let { with(density) { shelfBookPaperSize(it, left = true) } }
         val screenHeight = maxHeight
-        val latestDragSpan by rememberUpdatedState(with(density) { frame.pageWidth.toPx() } * BOOK_DRAG_SPAN)
+        val latestPageWidth = rememberUpdatedState(with(density) { frame.pageWidth.toPx() })
         val glowCenter = with(density) {
             val centerX = when (frame.layoutMode) {
                 ShelfBookLayoutMode.Spread -> frame.gutterX
@@ -621,47 +620,12 @@ private fun ShelfBookScene(
                         }
                     }
                 }
+                .trackShelfBookSwipePointers(swipePointers)
                 // 点书外的空白直接合上收起整本书（禁止关闭或未保存拦截除外）。
-                .pointerInput(motion, pages) {
-                    detectTapGestures {
-                        pages.closeBook { motion.close() }
-                    }
+                .pointerInput(motion, pages, swipePointers) {
+                    detectShelfBookSinglePointerTap(swipePointers) { pages.closeBook { motion.close() } }
                 }
-                // 书上任何地方往右拖：翻到了后面的页时那一页跟着手指翻回来，在目录页时封面跟着手指合回来
-                .pointerInput(motion, pages) {
-                    val tracker = VelocityTracker()
-                    var active = false
-                    var turning = false
-                    var dragSpan = 0f
-                    fun cancelDrag() {
-                        if (!active) return
-                        active = false
-                        if (turning) pages.dragCancel() else motion.dragCancel()
-                    }
-                    try {
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                tracker.resetTracking()
-                                active = true
-                                turning = pages.turned
-                                dragSpan = latestDragSpan
-                                if (turning) pages.dragStart()
-                            },
-                            onDragEnd = {
-                                active = false
-                                val velocity = tracker.calculateVelocity().x
-                                if (turning) pages.dragEnd(velocity, dragSpan) else motion.dragEnd(velocity, dragSpan)
-                            },
-                            onDragCancel = ::cancelDrag,
-                        ) { change, amount ->
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            change.consume()
-                            if (turning) pages.dragBy(amount, dragSpan) else motion.dragBy(amount, dragSpan)
-                        }
-                    } finally {
-                        cancelDrag()
-                    }
-                },
+                .shelfBookSwipe(motion, pages, morph, ShelfBookSwipeRegion.Leaf, latestPageWidth, swipePointers),
         ) {
             // 键盘弹起（书页里的输入框）：双页与书体整本一起往上让，最多让到状态栏下
             Box(
@@ -678,6 +642,13 @@ private fun ShelfBookScene(
                     Modifier
                         .offset(x = frame.gutterX, y = frame.top)
                         .size(frame.pageWidth, frame.pageHeight)
+                        .shelfBookSwipe(
+                            motion, pages, morph,
+                            region = if (spread) ShelfBookSwipeRegion.SpreadRight else ShelfBookSwipeRegion.Single,
+                            pageWidth = latestPageWidth,
+                            pointers = swipePointers,
+                            tabs = if (spread) null else tabMotion,
+                        )
                         .shelfBookFlight(motion),
                 ) {
                     ShelfBookBody(
@@ -685,6 +656,7 @@ private fun ShelfBookScene(
                         ui = ui,
                         motion = motion,
                         pages = pages,
+                        swipePointers = swipePointers,
                         host = host,
                         stage = stage,
                         tabMotion = tabMotion,
@@ -722,6 +694,12 @@ private fun ShelfBookScene(
                         modifier = Modifier
                             .offset(x = frame.gutterX - leftWidth, y = frame.top)
                             .size(leftWidth, frame.pageHeight)
+                            .shelfBookSwipe(
+                                motion, pages, morph, ShelfBookSwipeRegion.SpreadLeft,
+                                pageWidth = latestPageWidth,
+                                pointers = swipePointers,
+                                tabs = leftTabMotion,
+                            )
                             .shelfBookMorphLeftSlot(morph, ShelfBookLayoutMode.Spread, motion, pages),
                     )
                 }
@@ -760,6 +738,7 @@ private fun ShelfBookBody(
     ui: GameActionsUi,
     motion: ShelfBookMotion,
     pages: ShelfBookPages,
+    swipePointers: ShelfBookSwipePointers,
     host: ShelfBookHost,
     stage: ShelfBookStage,
     tabMotion: ShelfBookTabMotion,
@@ -883,6 +862,7 @@ private fun ShelfBookBody(
         game = game,
         motion = motion,
         pages = pages,
+        swipePointers = swipePointers,
         stage = stage,
         small = small,
         shape = boardShape,
@@ -1578,6 +1558,7 @@ private fun ShelfBookCover(
     game: ScanGame,
     motion: ShelfBookMotion,
     pages: ShelfBookPages,
+    swipePointers: ShelfBookSwipePointers,
     stage: ShelfBookStage,
     small: ImageBitmap?,
     shape: AbsoluteCutCornerShape,
@@ -1812,10 +1793,9 @@ private fun ShelfBookCover(
                         .align(Alignment.CenterEnd)
                         .width(leftBoardWidth)
                         .fillMaxHeight()
-                        .pointerInput(motion, morph, pages) {
-                            detectTapGestures {
-                                if (!motion.isCoverInsideVisible(morph)) return@detectTapGestures
-                                pages.dismissOrClose { motion.close() }
+                        .pointerInput(motion, morph, pages, swipePointers) {
+                            detectShelfBookSinglePointerTap(swipePointers) {
+                                if (motion.isCoverInsideVisible(morph)) pages.dismissOrClose { motion.close() }
                             }
                         },
                 )
@@ -1998,7 +1978,7 @@ private fun ShelfBookSpreadLeftPage(
             val header: @Composable () -> Unit = {
                 ShelfBookLeftRunningHead(game, stage)
                 ShelfBookRightHeaderSlot(
-                    tabs = SPREAD_LEFT_TABS,
+                    tabs = SHELF_BOOK_SPREAD_LEFT_TABS,
                     tabMotion = tabMotion,
                     canInteract = { latestEnabled && motion.interact() },
                     tabWeight = { 1f },
@@ -2571,7 +2551,7 @@ private fun ShelfBookPage(
         val renderHeaderAndBody: @Composable (Boolean, Modifier) -> Unit = { isCompact, bodyModifier ->
             ShelfBookHalfTitle(game, stage, showPosition = showHeaderPosition, modifier = Modifier.shelfBookInk(motion, 1))
             ShelfBookRightHeaderSlot(
-                tabs = SINGLE_PAGE_TABS,
+                tabs = ShelfBookTab.entries,
                 tabMotion = tabMotion,
                 canInteract = canSwitch,
                 tabWeight = { morph.horizontalTabWeight },
@@ -2605,10 +2585,6 @@ private fun ShelfBookPage(
         }
     }
 }
-
-/** 单页时右页的分栏（全部五栏）与双页时左页的分栏（目录固定在右页，其余四栏）。 */
-private val SINGLE_PAGE_TABS: List<ShelfBookTab> = ShelfBookTab.entries
-private val SPREAD_LEFT_TABS: List<ShelfBookTab> = ShelfBookTab.entries - ShelfBookTab.Contents
 
 /** 分栏的名字（也用作翻到下一页时左上角「‹ 目录 / ‹ 导读 …」的回链）。 */
 @Composable
@@ -4294,9 +4270,6 @@ private val BOOK_SPACIOUS_SIDE_MARGIN = 20.dp
 private val BOOK_SPACIOUS_V_MARGIN = 22.dp
 private val BOOK_MAX_PAGE_WIDTH = 440.dp
 private val BOOK_MIN_HEIGHT = 120.dp
-
-/** 往右拖多远（× 书页宽）封面合到底。 */
-private const val BOOK_DRAG_SPAN = 1.1f
 
 /** 封板：比书页大出的一圈飘口、颜色（封面主色压暗多少）、书飞起来时的投影高度、窄方屏左折翼外角倒角。 */
 private val BOOK_LIP = 6.dp

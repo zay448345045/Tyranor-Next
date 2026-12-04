@@ -149,11 +149,10 @@ internal class ShelfGeometry(
     val spineDepth: Float,
     val gap: Float,
     restGap: Float,
-    /** 书脊朝外时盒子转过的角度（弧度）。游戏很少时转得浅一些，两侧也露出封面。 */
-    val maxTurn: Float = SHELF_SPINE_TURN,
-    /** 正中那一盒并不完全正对，而是侧转这么多（弧度）露出左侧书脊——一眼看得出是有厚度的盒子。 */
-    val heroYaw: Float = HERO_YAW,
 ) {
+    val maxTurn: Float = SHELF_SPINE_TURN
+    val heroYaw: Float = HERO_YAW
+
     /** 书脊朝外时一只盒子占的可见宽度：书脊 + 一条斜着的封面边。 */
     val spineVisible: Float = visibleWidth(maxTurn)
 
@@ -177,17 +176,11 @@ internal class ShelfGeometry(
     private val faceRadius: Float = kotlin.math.hypot(coverWidth, spineDepth)
     private val bevel: Float = kotlin.math.atan2(spineDepth, coverWidth)
 
-    /**
-     * 右侧的书转到正中时书脊要从右侧换到左侧：书脊朝外的角度够深时，先转到书脊正对屏幕（封面侧立成一条线）的那一刻换边，
-     * 再把封面从书脊右侧转出来，与左侧的书对称、宽度一路只收不胀；转得浅（书少、两侧也露封面）时直接经过正对换边更短。
-     */
-    private val rightTurnsViaSpine: Boolean = maxTurn > HALF_PI - heroYaw
-
     /** 转过 [turn] 时盒子在屏幕上的可见宽度（正面投影 + 书脊投影）。 */
     fun visibleWidth(turn: Float): Float = coverWidth * cos(turn) + spineDepth * sin(turn)
 
     /**
-     * 偏移 [offset]（本）的盒子在屏幕上应有的宽度（排布用，含姿态缩放）：从正中那一盒到书脊按 smoothstep 收窄，
+     * 偏移 [offset]（本）的盒子在屏幕上应有的宽度（排布用，含姿态缩放）：在正中那一盒与书脊的宽度之间按 smoothstep 过渡，
      * 两端变化率都为零。左右两侧对称，且 d 与 d - 1 两盒的宽度之和恒等于「正中一盒 + 一本书脊」，
      * 所以翻页途中相邻两盒之间的缝不会被挤没。
      */
@@ -201,24 +194,26 @@ internal class ShelfGeometry(
     /**
      * 盒子实际的朝向（弧度，带方向）：正 = 书脊在左、封面朝右，负 = 书脊在右、封面朝左。
      * 两侧的书封面均朝向画面中心（单点透视向中心收拢）：左侧由 [boxWidth] 反解，正中是 [heroYaw]（露出左侧书脊）、
-     * 一本以外是 +[maxTurn]；右侧一本以外是 -[maxTurn]，换边见 [rightTurnsViaSpine]。换边都发生在两种画法
-     * 看起来完全一样的那一刻（书脊正对或封面正对），看不到跳变。
+     * 一本以外是 +[maxTurn]；右侧一本以外是 -[maxTurn]。右侧的书转到正中时先转到书脊正对屏幕，
+     * 在封面侧立成一条线时平滑换边，再从书脊右侧转出封面。
      */
     fun yaw(offset: Float): Float {
         val u = min(abs(offset), 1f)
         val direct = directYaw(u)
         if (offset <= 0f) return direct
-        if (rightTurnsViaSpine) {
-            val progress = ((direct - heroYaw) / (maxTurn - heroYaw).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
-            val angle = heroYaw + (PI_F - maxTurn - heroYaw) * progress
-            return if (angle <= HALF_PI) angle else angle - PI_F
-        }
-        return direct * (1f - 2f * smoothstep(u / RIGHT_FLIP_RANGE))
+        val progress = ((direct - heroYaw) / (maxTurn - heroYaw)).coerceIn(0f, 1f)
+        val angle = heroYaw + (PI_F - maxTurn - heroYaw) * progress
+        return if (angle <= HALF_PI) angle else angle - PI_F
     }
 
     private fun directYaw(u: Float): Float {
+        // 书脊太厚时，投影在正中角度之后还会继续变宽，无法沿用单调递减的反解。
+        // 此时直接过渡转角，让左右共用同一个正中起点，并在一本处回到标准书脊角度。
+        if (bevel > heroYaw || faceRadius < 1e-4f) {
+            return heroYaw + (maxTurn - heroYaw) * smoothstep(u)
+        }
         val projected = boxWidth(u) / shelfPoseScale(u)
-        val c = (projected / faceRadius.coerceAtLeast(1e-4f)).coerceIn(cos(maxTurn - bevel), cos(heroYaw - bevel))
+        val c = (projected / faceRadius).coerceIn(cos(maxTurn - bevel), cos(heroYaw - bevel))
         return (bevel + kotlin.math.acos(c)).coerceIn(heroYaw, maxTurn)
     }
 
@@ -327,25 +322,6 @@ internal fun ShelfGeometry.offsetReach(screenLimit: Float): Float {
     val inner = centerX(1f)
     if (limit <= inner) return 1f
     return 1f + (limit - inner) / pitch.coerceAtLeast(1f)
-}
-
-/**
- * 整排书（含两端外侧 [endPad]）停在各本时最宽的宽度（px），用来判断书不多时能不能整排放进屏幕。
- * 只看停稳位置：翻页途中两盒同时半转会短暂多占一点宽度，由 [rowShift] 的贴边平移兜住，不必为此把书转得更侧。
- */
-internal fun ShelfGeometry.maxRowWidth(count: Int, endPad: Float): Float {
-    if (count <= 0) return 0f
-    var widest = 0f
-    var position = 0f
-    while (position <= count - 1f) {
-        val first = -position
-        val last = count - 1 - position
-        val left = centerX(first) - halfWidth(first)
-        val right = centerX(last) + halfWidth(last)
-        widest = maxOf(widest, right - left + 2f * endPad)
-        position += 1f
-    }
-    return widest
 }
 
 /** 第 [page] 本相对书架中心的偏移（本）：正 = 在右侧。 */
@@ -574,7 +550,7 @@ internal fun shelfViewportReflectionAlpha(
 
 /**
  * 书脊面：宽 [ShelfGeometry.spineDepth]，与正面共用一条棱。盒子在左侧时书脊在左、封面朝向书架中心，在右侧时书脊在右、
- * 封面朝向书架中心；正对时书脊侧立成一条线，直接不画。
+ * 封面朝向书架中心；换边时书脊正对屏幕。
  *
  * 只改图层属性（位移 / 转角 / 透明度），书脊内容只录制一次；背光压暗另用 [shelfFaceShade] 覆盖层。
  * 书脊是直角、不裁切：它是这本书的装订边，和封面是一体的，切了角就像两块拼起来的（倒角只在封面开口那一侧）；
@@ -597,7 +573,6 @@ internal fun Modifier.shelfSpineFace(
         translationX = edge
         transformOrigin = TransformOrigin(0f, 0.5f)
     }
-    alpha = if (turn < HIDDEN_SPINE_TURN) 0f else 1f
 }
 
 /**
@@ -632,7 +607,7 @@ internal fun Modifier.shelfFrontFace(
 /**
  * 封面的裁切形状：只有封面开口那一侧（离书脊最远的竖边）上下两个角斜切成倒角，像精装书 / 游戏盒的切角；
  * 与书脊相接那一侧是直角——书脊是同一本书的装订边。书脊在左 / 在右各一套，转向时随书脊换边切换
- * （换边时书脊正好侧立成一条线，看不出切换）。左右按屏幕绝对方向（几何本身就是按绝对坐标算的）。
+ * （换边时封面正好侧立成一条线，看不出切换）。左右按屏幕绝对方向（几何本身就是按绝对坐标算的）。
  */
 @Immutable
 internal class ShelfBoxShapes(chamfer: Dp) {
@@ -3686,9 +3661,6 @@ internal fun rememberTypewriterLength(text: String, animate: Boolean = true): In
 /** 书脊朝外时盒子转过的角度：留一条封面边，看得出是立体的盒子。 */
 internal val SHELF_SPINE_TURN = Math.toRadians(86.0).toFloat()
 
-/** 转角小于这个值时书脊几乎侧立成一条线，直接不画。 */
-private const val HIDDEN_SPINE_TURN = 0.02f
-
 /** 水平搁板顶面后缘透视延深参数（与盒高、视口宽及封面宽联动）。 */
 private const val BOARD_EYE_HEIGHT_RATIO = 0.28f
 private const val BOARD_FOCAL_HEIGHT_RATIO = 3.8f
@@ -3735,9 +3707,6 @@ internal const val RAIL_ANCHOR = 0f
 
 /** 正中那一盒侧转露出书脊的角度。 */
 internal val HERO_YAW = Math.toRadians(16.0).toFloat()
-
-/** 转得浅时右侧的书经过正对换边：在离正中这么多本以内转完（这一段封面几乎正对，宽度变化很小）。 */
-private const val RIGHT_FLIP_RANGE = 0.3f
 
 
 /** 悬浮投影：模糊半径、向右偏移、向下错开（dp）与浓度倍数。 */

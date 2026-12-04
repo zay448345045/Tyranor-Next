@@ -96,7 +96,7 @@ class ShelfBookLayoutTest {
 
         pages.remove(child)
         pages.dragBy(100f, 100f)
-        pages.dragEnd(4_000f, 100f)
+        pages.dragEnd(velocity = 4_000f, span = 100f, distance = 150f)
         advanceUntilIdle()
 
         assertEquals(listOf(parent), pages.leaves)
@@ -886,7 +886,7 @@ class ShelfBookLayoutTest {
         pages.dragBy(delta = 60f, span = 100f)
         assertEquals(0.4f, pages.toc.value, 1e-4f)
 
-        pages.dragEnd(velocity = 900f, span = 100f)
+        pages.dragEnd(velocity = 900f, span = 100f, distance = 60f)
         advanceUntilIdle()
 
         assertEquals(1, dismissed)

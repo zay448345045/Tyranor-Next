@@ -26,7 +26,7 @@ import org.junit.Test
 import kotlin.math.abs
 
 /**
- * 游戏页「书架」卡片风格的纯几何：盒子位置、朝向、翻页途中互不穿插、整排平移、自适应转角判定、书脊竖排文字、
+ * 游戏页「书架」卡片风格的纯几何：盒子位置、朝向、翻页途中互不穿插、整排平移、书脊竖排文字、
  * 西文书名判定、每本书的个性与进度旋钮的浓度。
  * 只测数值性质（对称、单调、停稳间距、连续、不重叠），不涉及绘制。
  */
@@ -69,14 +69,30 @@ class GameShelfGeometryTest {
         assertEquals(0f, shelfReflectionOverflow(18f, 260f * 0.14f), 0f)
     }
 
-    private fun geometry(maxTurn: Float = SHELF_SPINE_TURN) = ShelfGeometry(
+    private fun geometry() = ShelfGeometry(
         coverWidth = 500f,
         coverHeight = 667f,
         spineDepth = 75f,
         gap = 8f,
         restGap = 30f,
-        maxTurn = maxTurn,
     )
+
+    /** 手机竖屏、手机横屏、平板竖屏、平板横屏与短窗的生产尺寸。 */
+    private fun productionGeometries() = listOf(
+        180f to 3f,
+        shelfCoverWidthForHeight(300.dp).value to 2.75f,
+        496f to 2f,
+        shelfCoverWidthForHeight(800.dp).value to 2f,
+        shelfCoverWidthForHeight(220.dp).value to 3f,
+    ).map { (coverWidthDp, density) ->
+        ShelfGeometry(
+            coverWidth = coverWidthDp * density,
+            coverHeight = coverWidthDp / SHELF_COVER_ASPECT_RATIO * density,
+            spineDepth = (coverWidthDp * 0.15f).coerceIn(22f, 36f) * density,
+            gap = 3f * density,
+            restGap = 12f * density,
+        )
+    }
 
     @Test
     fun centerIsZeroAndLayoutIsSymmetric() {
@@ -113,13 +129,11 @@ class GameShelfGeometryTest {
     }
 
     @Test
-    fun dragPitchKeepsTheActualCenterToNeighbourDistanceAcrossShelfTurns() {
-        for (turn in listOf(Math.toRadians(58.0).toFloat(), SHELF_SPINE_TURN)) {
-            val geometry = geometry(maxTurn = turn)
-            val neighbourDistance = geometry.centerX(1f) - geometry.centerX(0f)
-            assertEquals(neighbourDistance, geometry.dragPitch, 1e-3f)
-            assertTrue(geometry.dragPitch >= geometry.pitch)
-        }
+    fun dragPitchKeepsTheActualCenterToNeighbourDistance() {
+        val g = geometry()
+        val neighbourDistance = g.centerX(1f) - g.centerX(0f)
+        assertEquals(neighbourDistance, g.dragPitch, 1e-3f)
+        assertTrue(g.dragPitch >= g.pitch)
     }
 
     @Test
@@ -135,6 +149,7 @@ class GameShelfGeometryTest {
     @Test
     fun restPosesShowHeroYawAndSpines() {
         val g = geometry()
+        assertEquals(SHELF_SPINE_TURN, g.maxTurn, 0f)
         assertEquals(g.heroYaw, g.yaw(0f), 1e-4f)
         // 单点透视向中心收拢：右侧书书脊在右（yaw < 0），左侧书书脊在左（yaw > 0）
         assertEquals(-g.maxTurn, g.yaw(1f), 1e-4f)
@@ -145,6 +160,28 @@ class GameShelfGeometryTest {
         assertEquals(g.spineVisible, g.visibleWidth(abs(g.yaw(1f))), 1e-3f)
     }
 
+    @Test
+    fun tinyStagesKeepFiniteYawAndMeetAtTheHeroAngle() {
+        for ((coverWidth, spineDepth) in listOf(
+            17f to 22f,
+            shelfCoverWidthForHeight(40.dp).value to 22f,
+            22f to 22f,
+            43.49f to 22f,
+            0f to 0f,
+        )) {
+            val g = ShelfGeometry(coverWidth, coverWidth / SHELF_COVER_ASPECT_RATIO, spineDepth, 3f, 12f)
+            val dimensions = "cover=$coverWidth, spine=$spineDepth"
+            for (step in -200..200) {
+                assertTrue("$dimensions, step=$step", g.yaw(step / 100f).isFinite())
+            }
+            assertEquals(dimensions, g.heroYaw, g.yaw(0f), 0f)
+            assertEquals(dimensions, g.yaw(0f), g.yaw(-0.001f), 1e-5f)
+            assertEquals(dimensions, g.yaw(0f), g.yaw(0.001f), 1e-5f)
+            assertEquals(dimensions, g.maxTurn, g.yaw(-1f), 1e-6f)
+            assertEquals(dimensions, -g.maxTurn, g.yaw(1f), 1e-6f)
+        }
+    }
+
     /** 盒子在屏幕上真实画出来的宽度：朝向决定的投影宽度 × 姿态缩放（与 shelfBoxPose 同一个函数）。 */
     private fun ShelfGeometry.drawnWidth(offset: Float): Float =
         visibleWidth(abs(yaw(offset))) * shelfPoseScale(offset)
@@ -152,18 +189,18 @@ class GameShelfGeometryTest {
     @Test
     fun neighboursNeverOverlapWhileTurning() {
         // 翻页途中任意位置，相邻两盒真实画出来的宽度都不重叠（曾在折叠到一半时互相压住约 28dp）
-        for (degrees in listOf(58.0, 64.0, 70.0, 74.0, 80.0, 86.0)) {
-            val g = geometry(maxTurn = Math.toRadians(degrees).toFloat())
-            var position = 0f
-            while (position <= 1f) {
-                for (k in -3..3) {
-                    val right = k - position
-                    val left = right - 1f
-                    val clearance = (g.centerX(right) - g.drawnWidth(right) / 2f) -
-                        (g.centerX(left) + g.drawnWidth(left) / 2f)
-                    assertTrue("books at $left / $right overlap by ${-clearance} at $degrees°", clearance > 0f)
+        for (g in productionGeometries() + geometry()) {
+            for (count in listOf(2, 3, 9, 30)) {
+                for (step in 0..(count - 1) * 100) {
+                    val position = step / 100f
+                    for (page in 1 until count) {
+                        val right = page - position
+                        val left = right - 1f
+                        val clearance = (g.centerX(right) - g.drawnWidth(right) / 2f) -
+                            (g.centerX(left) + g.drawnWidth(left) / 2f)
+                        assertTrue("cover=${g.coverWidth}, $count books, offsets $left/$right, gap=$clearance", clearance > 0f)
+                    }
                 }
-                position += 0.005f
             }
         }
     }
@@ -171,34 +208,62 @@ class GameShelfGeometryTest {
     @Test
     fun turningIsContinuous() {
         // 右侧的书换边时朝向会从 +90° 跳到 -90°（两种画法完全一样），但画出来的宽度与位置都是连续的
-        for (degrees in listOf(58.0, 86.0)) {
-            val g = geometry(maxTurn = Math.toRadians(degrees).toFloat())
-            var d = -1.5f
-            var previousWidth = g.drawnWidth(d)
-            var previousX = g.centerX(d)
-            d += 0.001f
-            while (d <= 1.5f) {
-                val width = g.drawnWidth(d)
-                val x = g.centerX(d)
-                assertTrue("width jumps at d=$d ($degrees°)", abs(width - previousWidth) < g.coverWidth * 0.02f)
-                assertTrue("position jumps at d=$d ($degrees°)", abs(x - previousX) < g.coverWidth * 0.02f)
-                previousWidth = width
-                previousX = x
-                d += 0.001f
+        val g = geometry()
+        var previousWidth = g.drawnWidth(-1.5f)
+        var previousX = g.centerX(-1.5f)
+        for (step in -1499..1500) {
+            val d = step / 1000f
+            val width = g.drawnWidth(d)
+            val x = g.centerX(d)
+            assertTrue("width jumps at d=$d", abs(width - previousWidth) < g.coverWidth * 0.02f)
+            assertTrue("position jumps at d=$d", abs(x - previousX) < g.coverWidth * 0.02f)
+            previousWidth = width
+            previousX = x
+        }
+    }
+
+    @Test
+    fun adjacentBooksUseTheSameSpineTurnAtEitherEndOfTheShelf() {
+        val halfPi = Math.PI.toFloat() / 2f
+        for (g in productionGeometries() + geometry()) {
+            for (count in listOf(2, 3, 9)) {
+                for (page in 0 until count - 1) {
+                    var previousRightYaw = g.yaw(1f)
+                    var spineCrossings = 0
+                    for (step in 0..1024) {
+                        val position = page + step / 1024f
+                        val leftYaw = g.yaw(page - position)
+                        val rightYaw = g.yaw(page + 1 - position)
+                        assertTrue(leftYaw in g.heroYaw..g.maxTurn)
+                        assertTrue(abs(rightYaw) >= g.heroYaw - 1e-4f)
+                        if (previousRightYaw < 0f && rightYaw > 0f) {
+                            assertEquals(-halfPi, previousRightYaw, 0.002f)
+                            assertEquals(halfPi, rightYaw, 0.002f)
+                            spineCrossings++
+                        }
+                        previousRightYaw = rightYaw
+                    }
+                    assertEquals("cover=${g.coverWidth}, $count books, page=$page", 1, spineCrossings)
+                }
             }
         }
     }
 
     @Test
     fun rowShiftCentersARowThatFits() {
-        val g = geometry(maxTurn = Math.toRadians(60.0).toFloat())
+        val g = geometry()
         val endPad = 40f
-        val viewport = g.maxRowWidth(2, endPad) + 100f
-        for (position in listOf(0f, 0.5f, 1f)) {
-            val shift = g.rowShift(position, 2, viewport, endPad)
-            val left = g.centerX(-position) - g.halfWidth(-position) - endPad + shift
-            val right = g.centerX(1f - position) + g.halfWidth(1f - position) + endPad + shift
-            assertEquals("row must be centred at $position", 0f, left + right, 0.5f)
+        val viewport = 1000f
+        for (count in 1..3) {
+            for (step in 0..(count - 1) * 100) {
+                val position = step / 100f
+                val last = count - 1 - position
+                val shift = g.rowShift(position, count, viewport, endPad)
+                val left = g.centerX(-position) - g.halfWidth(-position) - endPad + shift
+                val right = g.centerX(last) + g.halfWidth(last) + endPad + shift
+                assertEquals("$count-book row must be centred at $position", 0f, left + right, 0.001f)
+                assertTrue(left >= -viewport / 2f && right <= viewport / 2f)
+            }
         }
     }
 
@@ -212,6 +277,8 @@ class GameShelfGeometryTest {
         val shift = g.rowShift(0f, count, viewport, endPad)
         val left = g.centerX(0f) - g.halfWidth(0f) - endPad + shift
         assertEquals(-viewport / 2f, left, 0.5f)
+        val lastShift = g.rowShift(count - 1f, count, viewport, endPad)
+        assertEquals(viewport / 2f, g.halfWidth(0f) + endPad + lastShift, 0.5f)
         // 中段不平移
         assertEquals(0f, g.rowShift(count / 2f, count, viewport, endPad), 1e-3f)
         // 全程连续
@@ -226,11 +293,58 @@ class GameShelfGeometryTest {
     }
 
     @Test
-    fun shallowTurnNeedsMoreRoomThanSpines() {
+    fun rowShiftOnlyMovesNarrowFrontFacingRowsWhenAnEndHasSpace() {
+        val g = ShelfGeometry(17f, 17f / SHELF_COVER_ASPECT_RATIO, 17f, 3f, 12f)
+        val endPad = 29f
+        val count = 9
+        for (position in listOf(0f, 4f, count - 1f)) {
+            assertEquals(0f, g.rowShift(position, count, 34f, endPad), 0f)
+        }
+
+        val viewport = 100f
+        val outerEdge = g.halfWidth(0f) + endPad
+        assertEquals(-viewport / 2f, -outerEdge + g.rowShift(0f, count, viewport, endPad), 1e-4f)
+        assertEquals(viewport / 2f, outerEdge + g.rowShift(count - 1f, count, viewport, endPad), 1e-4f)
+        assertEquals(0f, g.rowShift(4f, count, viewport, endPad), 0f)
+    }
+
+    @Test
+    fun rowShiftMeetsAtTheExactFitWidth() {
+        val g = geometry()
         val endPad = 40f
-        val open = geometry(maxTurn = Math.toRadians(58.0).toFloat()).maxRowWidth(3, endPad)
-        val spines = geometry().maxRowWidth(3, endPad)
-        assertTrue(open > spines)
+        val count = 3
+        val left = -g.halfWidth(0f) - endPad
+        val right = g.centerX(2f) + g.halfWidth(2f) + endPad
+        val exactWidth = right - left
+        val narrow = exactWidth - 0.25f
+        val wide = exactWidth + 0.25f
+        val atFit = g.rowShift(0f, count, exactWidth, endPad)
+        assertEquals(-exactWidth / 2f, left + atFit, 1e-4f)
+        assertEquals(exactWidth / 2f, right + atFit, 1e-4f)
+        assertEquals(-narrow / 2f, left + g.rowShift(0f, count, narrow, endPad), 1e-4f)
+        assertEquals(atFit, g.rowShift(0f, count, wide, endPad), 1e-4f)
+    }
+
+    @Test
+    fun rowShiftUsesCustomVisibleEdgesAndAnchor() {
+        val g = geometry()
+        val viewport = 1080f
+        val endPad = 40f
+        val visibleStart = -450f
+        val visibleEnd = 510f
+        val anchor = -60f
+        val outerEdge = g.halfWidth(0f) + endPad
+        fun shift(position: Float, count: Int): Float =
+            g.rowShift(position, count, viewport, endPad, anchor, visibleStart, visibleEnd)
+
+        val fitShift = shift(0f, 2)
+        val fitLeft = -outerEdge + fitShift
+        val fitRight = g.centerX(1f) + g.halfWidth(1f) + endPad + fitShift
+        assertEquals(visibleStart + visibleEnd, fitLeft + fitRight, 1e-4f)
+        assertTrue(fitLeft >= visibleStart && fitRight <= visibleEnd)
+        assertEquals(visibleStart, -outerEdge + shift(0f, 30), 1e-4f)
+        assertEquals(visibleEnd, outerEdge + shift(29f, 30), 1e-4f)
+        assertEquals(anchor, shift(15f, 30), 0f)
     }
 
     @Test

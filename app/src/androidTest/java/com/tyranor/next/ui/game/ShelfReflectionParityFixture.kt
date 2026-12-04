@@ -50,7 +50,7 @@ import kotlinx.coroutines.awaitCancellation
  * 因为它们在基线 API 上无法从外部指定进度；`gameRemovalDust` 使用真实的 [DissolveState] 与真实
  * `dissolve` 修饰符，碎屑也参与对照。
  *
- * 画像覆盖手机竖 / 手机横 / 平板竖比例 / 平板横比例 / 短窗 overflow / 少书 58°；场景覆盖正中、
+ * 画像覆盖手机竖 / 手机横 / 平板竖比例 / 平板横比例 / 短窗 overflow / 少本窄窗；场景覆盖正中、
  * 半翻、换档边界两侧、远处、位置歪角、甩动侧倾、按压跟手与释放过冲、换批落下与过冲、真实消散、
  * 借出（书体与地面分别淡出）、视口左右边缘、2.2 倍字体与负偏移。每个场景带覆盖标签，矩阵一旦缩水
  * 会由 [ShelfReflectionFixture.requiredCoverage] 直接失败。
@@ -87,7 +87,7 @@ internal object ShelfReflectionFixture {
      * - 平板横比例：1280×800dp @2x 的 0.582 倍等比缩放（封面 520px、间距 1491px、密度 1.1646），
      *   书脊上限同比缩到 41.9px。
      * - 短横窗 360×220dp @3x：`compactScale≈0.9967`，封面 95.69dp = 287.07px，真实 `overflow≈10.96px`。
-     * - 少书 58° @3x：`maxTurn` 较浅，封面与整排宽度都更接近正面。
+     * - 少本窄窗 320×800dp @3x：封面 160dp = 480px，侧边沿用统一的 86° 书脊角度。
      */
     val profiles: List<ShelfReflectionProfile> = listOf(
         ShelfReflectionProfile(
@@ -122,11 +122,10 @@ internal object ShelfReflectionFixture {
             compactScale = 220f / 220.72f,
         ),
         ShelfReflectionProfile(
-            name = "few-books-58deg@3x",
-            coverWidth = 540f,
-            viewport = 1080f,
+            name = "few-books-86deg@3x",
+            coverWidth = 480f,
+            viewport = 960f,
             density = 3f,
-            maxTurnDegrees = 58f,
         ),
     )
 
@@ -296,7 +295,6 @@ internal data class ShelfReflectionProfile(
     val coverWidth: Float,
     val viewport: Float,
     val density: Float,
-    val maxTurnDegrees: Float = 86f,
     /** `shelfStageScale(heightBudget)`；仅 220dp 短窗小于 1。 */
     val compactScale: Float = 1f,
 ) {
@@ -312,7 +310,6 @@ internal data class ShelfReflectionProfile(
         spineDepth = spineDepth,
         gap = 3f * density,
         restGap = 12f * density,
-        maxTurn = Math.toRadians(maxTurnDegrees.toDouble()).toFloat(),
     )
     val rail: ShelfRail = ShelfRail(viewport, coverHeight * RAIL_EYE)
     val floorY: Float get() = topRoom + coverHeight
