@@ -622,9 +622,7 @@ private fun ShelfBookScene(
                 .trackShelfBookSwipePointers(swipePointers)
                 // 点书外的空白直接合上收起整本书（禁止关闭或未保存拦截除外）。
                 .pointerInput(motion, pages, swipePointers) {
-                    detectTapGestures {
-                        if (!swipePointers.cancelled) pages.closeBook { motion.close() }
-                    }
+                    detectShelfBookSinglePointerTap(swipePointers) { pages.closeBook { motion.close() } }
                 }
                 .shelfBookSwipe(motion, pages, morph, ShelfBookSwipeRegion.Leaf, latestPageWidth, swipePointers),
         ) {
@@ -657,6 +655,7 @@ private fun ShelfBookScene(
                         ui = ui,
                         motion = motion,
                         pages = pages,
+                        swipePointers = swipePointers,
                         host = host,
                         stage = stage,
                         tabMotion = tabMotion,
@@ -738,6 +737,7 @@ private fun ShelfBookBody(
     ui: GameActionsUi,
     motion: ShelfBookMotion,
     pages: ShelfBookPages,
+    swipePointers: ShelfBookSwipePointers,
     host: ShelfBookHost,
     stage: ShelfBookStage,
     tabMotion: ShelfBookTabMotion,
@@ -861,6 +861,7 @@ private fun ShelfBookBody(
         game = game,
         motion = motion,
         pages = pages,
+        swipePointers = swipePointers,
         stage = stage,
         small = small,
         shape = boardShape,
@@ -1558,6 +1559,7 @@ private fun ShelfBookCover(
     game: ScanGame,
     motion: ShelfBookMotion,
     pages: ShelfBookPages,
+    swipePointers: ShelfBookSwipePointers,
     stage: ShelfBookStage,
     small: ImageBitmap?,
     shape: AbsoluteCutCornerShape,
@@ -1792,10 +1794,9 @@ private fun ShelfBookCover(
                         .align(Alignment.CenterEnd)
                         .width(leftBoardWidth)
                         .fillMaxHeight()
-                        .pointerInput(motion, morph, pages) {
-                            detectTapGestures {
-                                if (!motion.isCoverInsideVisible(morph)) return@detectTapGestures
-                                pages.dismissOrClose { motion.close() }
+                        .pointerInput(motion, morph, pages, swipePointers) {
+                            detectShelfBookSinglePointerTap(swipePointers) {
+                                if (motion.isCoverInsideVisible(morph)) pages.dismissOrClose { motion.close() }
                             }
                         },
                 )

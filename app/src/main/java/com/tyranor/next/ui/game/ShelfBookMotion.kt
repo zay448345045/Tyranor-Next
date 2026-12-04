@@ -12,6 +12,7 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
@@ -68,6 +69,7 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
@@ -1934,7 +1936,7 @@ internal fun shelfBookSwipeOwnsPage(
     return region != ShelfBookSwipeRegion.SpreadLeft || leftInteractive
 }
 
-/** 双页各自只收到命中本页的指针，由整本书的根节点在 Initial 阶段记录多指触摸。 */
+/** 各交互区只收到命中本区的指针，根节点在 Initial 阶段记录整本书是否出现过多指。 */
 internal class ShelfBookSwipePointers {
     var cancelled = false
         private set
@@ -1949,6 +1951,13 @@ internal fun Modifier.trackShelfBookSwipePointers(pointers: ShelfBookSwipePointe
     awaitPointerEventScope {
         while (true) pointers.update(awaitPointerEvent(PointerEventPass.Initial).changes)
     }
+}
+
+internal suspend fun PointerInputScope.detectShelfBookSinglePointerTap(
+    pointers: ShelfBookSwipePointers,
+    onTap: () -> Unit,
+) {
+    detectTapGestures { if (!pointers.cancelled) onTap() }
 }
 
 /** Main 阶段先让子控件消费移动，同时持续采集 slop 前速度样本；纵向和斜向拖动一旦越过 slop 就让给正文滚动。 */

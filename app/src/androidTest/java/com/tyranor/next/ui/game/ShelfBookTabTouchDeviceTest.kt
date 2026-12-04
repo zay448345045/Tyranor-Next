@@ -2,11 +2,14 @@ package com.tyranor.next.ui.game
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -16,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
@@ -116,5 +120,79 @@ class ShelfBookTabTouchDeviceTest {
             up(0)
         }
         compose.runOnIdle { assertTrue(motion.closing) }
+    }
+
+    @Test
+    fun singlePageCloseTapsIgnoreMultiTouchUntilTheNextGesture() {
+        lateinit var motion: ShelfBookMotion
+        val closeTaps = mutableListOf<String>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            motion = remember(scope) { ShelfBookMotion(scope, true, ShelfBookStage(), "book", false) { true } }
+            val pages = remember(scope) { ShelfBookPages(scope, enhanced = true) { true } }
+            val frame = remember { shelfBookFrame(240.dp, 420.dp, 0.dp, 0.dp) }
+            val morph = remember(scope, frame) { ShelfBookLayoutMorph(scope, enhanced = true, frame) }
+            val pointers = remember { ShelfBookSwipePointers() }
+            val tabs = remember(scope) { ShelfBookTabMotion(scope, enhanced = true, initial = ShelfBookTab.Contents) }
+            val pageWidth = rememberUpdatedState(with(LocalDensity.current) { 120.dp.toPx() })
+            Box(
+                Modifier.size(240.dp, 160.dp).testTag("single-page")
+                    .trackShelfBookSwipePointers(pointers)
+                    .pointerInput(pointers) {
+                        detectShelfBookSinglePointerTap(pointers) { closeTaps += "outside" }
+                    },
+            ) {
+                Box(
+                    Modifier.offset(x = 96.dp).width(24.dp).fillMaxHeight()
+                        .pointerInput(pointers, motion, morph) {
+                            detectShelfBookSinglePointerTap(pointers) {
+                                if (motion.isCoverInsideVisible(morph)) closeTaps += "left board"
+                            }
+                        },
+                )
+                Box(
+                    Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.5f).fillMaxHeight()
+                        .shelfBookSwipe(motion, pages, morph, ShelfBookSwipeRegion.Single, pageWidth, pointers, tabs)
+                        .pointerInput(Unit) { detectTapGestures {} },
+                )
+            }
+        }
+        val book = compose.onNodeWithTag("single-page")
+
+        // Start the root tap recognizer before the second finger arrives.
+        book.performTouchInput {
+            down(0, Offset(width * 0.1f, centerY))
+            down(1, Offset(width * 0.2f, centerY))
+            up(1)
+            up(0)
+        }
+        compose.runOnIdle { assertTrue(closeTaps.isEmpty()) }
+
+        for ((targetX, target) in listOf(0.45f to "left board", 0.2f to "outside")) {
+            book.performTouchInput {
+                down(0, Offset(width * 0.55f, centerY))
+                moveTo(0, Offset(width * 0.73f, centerY))
+            }
+            compose.runOnIdle {
+                assertTrue(motion.cover.value in 0.6f..<1f)
+                assertTrue(motion.isCoverInsideVisible())
+            }
+            book.performTouchInput {
+                down(1, Offset(width * targetX, centerY))
+                up(1)
+                up(0)
+            }
+            compose.waitUntil(timeoutMillis = 3_000) { motion.cover.value == 1f }
+            compose.runOnIdle {
+                assertFalse(motion.closing)
+                assertTrue(closeTaps.isEmpty())
+            }
+
+            book.performTouchInput { click(Offset(width * targetX, centerY)) }
+            compose.runOnIdle {
+                assertEquals(listOf(target), closeTaps)
+                closeTaps.clear()
+            }
+        }
     }
 }
