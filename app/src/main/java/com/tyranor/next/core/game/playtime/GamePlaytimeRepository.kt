@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Reads and imports playtime recorded by built-in engine host processes. */
+/** Aggregates playtime from built-in checkpoints and third-party runtime modules. */
 object GamePlaytimeRepository {
     private const val TAG = "GamePlaytimeRepository"
     private const val ORDER_PREFS = "game_playtime_order"
@@ -126,26 +126,9 @@ object GamePlaytimeRepository {
                     val database = GamePlaytimeDatabase.get(context)
                     database.withTransaction {
                         checkpoints.forEach { snapshot ->
-                            database.records().merge(
-                                PlaytimeRecordEntity(
-                                    recordId = snapshot.recordId,
-                                    sessionId = snapshot.sessionId,
-                                    gameUri = snapshot.gameUri,
-                                    durationMillis = snapshot.durationMillis,
-                                    sessionOrderMillis = snapshot.sessionOrderMillis,
-                                    wallStartedAtMillis = snapshot.wallStartedAtMillis,
-                                    endedAtMillis = snapshot.endedAtMillis,
-                                ),
-                            )
+                            database.records().merge(snapshot.toRecordEntity())
                             for (day in snapshot.days) {
-                                database.days().merge(
-                                    PlaytimeDayEntity(
-                                        recordId = snapshot.recordId,
-                                        gameUri = snapshot.gameUri,
-                                        epochDay = day.epochDay,
-                                        durationMillis = day.millis,
-                                    ),
-                                )
+                                database.days().merge(snapshot.toDayEntity(day))
                             }
                         }
                     }
@@ -161,4 +144,26 @@ object GamePlaytimeRepository {
         }
     }
 
+    /** [isCurrentBinding] must be an in-memory check. Document reads happen before this call. */
+    internal suspend fun importRuntimeModule(
+        context: Context,
+        gameUri: String,
+        packageName: String,
+        records: List<RuntimeModulePlaytimeRecord>,
+        isCurrentBinding: () -> Boolean,
+    ): Boolean {
+        if (!AppProcess.isMain(context) || gameUri.isBlank() || packageName.isBlank()) return false
+        return try {
+            withContext(Dispatchers.IO) {
+                if (records.isEmpty()) return@withContext isCurrentBinding()
+                val snapshots = runtimeModulePlaytimeSnapshots(gameUri, packageName, records)
+                GamePlaytimeDatabase.get(context).importRuntimeModuleSnapshots(gameUri, snapshots, isCurrentBinding)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not import runtime module playtime", failure)
+            false
+        }
+    }
 }

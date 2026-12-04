@@ -1,5 +1,6 @@
 package com.tyranor.next.core.engine.runtime
 
+import java.util.Locale
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,6 +26,34 @@ class RuntimeModuleMatcherTest {
     ): (RuntimeModuleEntry) -> List<RuntimeModuleEntry> {
         val map = pairs.toMap()
         return { entry -> map[entry].orEmpty() }
+    }
+
+    @Test
+    fun playtimePublicationsAreNotScanFeatures() {
+        val published = RuntimeModuleContract.playtimeFileName("com.tyranor.runtime.fixture")!!
+        val staged = "$published.TMP"
+        val candidates = listOf(file(published.uppercase(Locale.ROOT)), file(staged))
+
+        assertFalse(
+            RuntimeModuleMatcher.matches(spec(extensions = listOf(".tynplaytime", ".tmp")), candidates, childrenOf()),
+        )
+        val broadMarker = spec(markers = listOf("*.*"))
+        assertFalse(RuntimeModuleMatcher.matches(broadMarker, candidates, childrenOf()))
+        assertFalse(RuntimeModuleMatcher.matches(spec(markers = listOf(published)), candidates, childrenOf()))
+        val nested = dir("data")
+        assertFalse(
+            RuntimeModuleMatcher.matches(
+                spec(markers = listOf("data/*")),
+                listOf(nested),
+                childrenOf(nested to candidates),
+            ),
+        )
+        assertTrue(
+            RuntimeModuleMatcher.matches(broadMarker, candidates + file("game.dat"), childrenOf()),
+        )
+        assertTrue(
+            RuntimeModuleMatcher.matches(spec(extensions = listOf(".tmp")), listOf(file("game.tmp")), childrenOf()),
+        )
     }
 
     @Test

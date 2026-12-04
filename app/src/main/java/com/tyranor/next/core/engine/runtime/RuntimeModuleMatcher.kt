@@ -35,7 +35,8 @@ object RuntimeModuleMatcher {
         if (extensions.isEmpty() && markers.isEmpty()) return false
 
         val extensionHit = extensions.isNotEmpty() && children.any { entry ->
-            !entry.isDirectory && extensions.any { entry.name.endsWith(it, ignoreCase = true) }
+            !entry.isDirectory && !RuntimeModuleContract.isReservedPlaytimeName(entry.name) &&
+                extensions.any { entry.name.endsWith(it, ignoreCase = true) }
         }
 
         val directoryCache = HashMap<RuntimeModuleEntry, List<RuntimeModuleEntry>>()
@@ -63,7 +64,8 @@ object RuntimeModuleMatcher {
         val directoryName = segments[0]
         if (directoryName.contains('*') || directoryName.contains('?')) return false
         val directory = children.firstOrNull {
-            it.isDirectory && it.name.equals(directoryName, ignoreCase = true)
+            it.isDirectory && it.name.equals(directoryName, ignoreCase = true) &&
+                !RuntimeModuleContract.isReservedPlaytimeName(it.name)
         } ?: return false
         val listing = directoryCache.getOrPut(directory) {
             safely(emptyList()) { childrenOf(directory) }
@@ -76,6 +78,7 @@ object RuntimeModuleMatcher {
         val hasWildcard = pattern.indexOf('*') >= 0 || pattern.indexOf('?') >= 0
         val lowerPattern = pattern.lowercase(Locale.ROOT)
         return children.any { entry ->
+            if (RuntimeModuleContract.isReservedPlaytimeName(entry.name)) return@any false
             val name = entry.name.lowercase(Locale.ROOT)
             if (hasWildcard) globMatches(lowerPattern, name) else name == lowerPattern
         }

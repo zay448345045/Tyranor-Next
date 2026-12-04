@@ -15,6 +15,7 @@ import androidx.room.Relation
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.tyranor.next.core.process.AppProcess
@@ -62,6 +63,12 @@ internal abstract class PlaytimeRecordDao {
     @Query("SELECT * FROM playtime_records")
     abstract suspend fun all(): List<PlaytimeRecordEntity>
 
+    @Query("SELECT * FROM playtime_records WHERE gameUri = :gameUri")
+    abstract suspend fun readGame(gameUri: String): List<PlaytimeRecordEntity>
+
+    @Upsert
+    abstract suspend fun upsert(records: List<PlaytimeRecordEntity>)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insertIfAbsent(record: PlaytimeRecordEntity)
 
@@ -103,6 +110,12 @@ internal abstract class PlaytimeRecordDao {
 
 @Dao
 internal abstract class PlaytimeDayDao {
+    @Query("SELECT * FROM playtime_days WHERE recordId IN (:recordIds)")
+    abstract suspend fun readForRecords(recordIds: List<String>): List<PlaytimeDayEntity>
+
+    @Upsert
+    abstract suspend fun upsert(days: List<PlaytimeDayEntity>)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insertIfAbsent(day: PlaytimeDayEntity)
 
@@ -166,6 +179,23 @@ internal abstract class GamePlaytimeDatabase : RoomDatabase() {
         }
     }
 }
+
+internal fun PlaytimeRecordSnapshot.toRecordEntity() = PlaytimeRecordEntity(
+    recordId = recordId,
+    sessionId = sessionId,
+    gameUri = gameUri,
+    durationMillis = durationMillis,
+    sessionOrderMillis = sessionOrderMillis,
+    wallStartedAtMillis = wallStartedAtMillis,
+    endedAtMillis = endedAtMillis,
+)
+
+internal fun PlaytimeRecordSnapshot.toDayEntity(day: PlaytimeDay) = PlaytimeDayEntity(
+    recordId = recordId,
+    gameUri = gameUri,
+    epochDay = day.epochDay,
+    durationMillis = day.millis,
+)
 
 internal fun PlaytimeRecordEntity.toSnapshot(closed: Boolean = false, processId: Int = 0) =
     PlaytimeRecordSnapshot(

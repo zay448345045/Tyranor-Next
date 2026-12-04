@@ -19,6 +19,7 @@ import com.tyranor.next.core.process.AppProcess
 import com.tyranor.next.core.game.save.sync.SaveSyncRuntime
 import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
 import com.tyranor.next.core.game.playtime.GamePlaytimeRuntime
+import com.tyranor.next.core.game.playtime.RuntimeModulePlaytimeRefresh
 import com.tyranor.next.core.privacy.AppLockController
 import com.tyranor.next.core.settings.AppIconSwitcher
 import com.tyranor.next.core.settings.AppSettingsStore
@@ -166,8 +167,9 @@ class TyranorNextApplication : Application(), DefaultLifecycleObserver, Configur
         // 应用锁：回前台按解锁延迟档位判定是否上锁（未安装的子进程为空操作）
         AppLockController.onLauncherEntering()
         SaveSyncRuntime.onForeground(this)
-        if (AppProcess.isMain(this)) background.launch {
-            GamePlaytimeRepository.refresh(this@TyranorNextApplication)
+        if (AppProcess.isMain(this)) {
+            background.launch { GamePlaytimeRepository.refresh(this@TyranorNextApplication) }
+            background.launch { RuntimeModulePlaytimeRefresh.refreshRecent(this@TyranorNextApplication) }
         }
     }
 

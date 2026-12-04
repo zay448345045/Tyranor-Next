@@ -319,6 +319,12 @@ adb -s <serial> shell am instrument -w \
   -e class com.core.input.VirtualMouseLayerMultiTouchTest \
   com.tyranor.next.test/androidx.test.runner.AndroidJUnitRunner
 ```
+## 第三方运行时模块游玩时长回归
+
+游玩时长的真实交棒用例 `RuntimeModuleDeviceTest#examplePublishesPlaytimeAndTynImportsItOnce` 使用下方相同的隔离 app、示例 APK 和 `runtime_module_test=true`。API 30+ 还需为示例模块开启所有文件访问（`adb shell appops set com.tyranor.runtime.example MANAGE_EXTERNAL_STORAGE allow`）。测试在随机夹具目录启动示例、结束并读取正式时长文件，再验证 Room 中的累计、最近一次、按日明细、墙钟及重读去重。Compose 验收 `HomePlaytimeActivationDeviceTest#homeShowsModulePlaytimeOnlyWithImportedHistory` 按本页动效设备验收的显式 opt-in 运行，覆盖外置记录的真实首页渲染和降级后的历史保留。
+
+2026-12-04 在联想小新 Pad Pro 12.7（TB375FC，Android 16 / API 36）完成 9 项定向仪器测试。另用系统文件选择器授权测试目录，确认档案卡显示夹具的 12 分钟。关闭隔离 App 的「所有文件访问」后，仍通过原 SAF 授权导入 4,014,117 字节、16,384 条记录，该设备单次从点开档案卡到统计入库约 6.4 秒。使用的是仓库示例 APK 和合成时长夹具。
+
 ## 第三方运行时模块路径选择回归
 
 `RuntimeModuleSettingPathPickerDeviceTest` 的真实页面用例要求隔离 application ID `com.tyranor.next.ethornelltest`、已安装示例模块 `com.tyranor.runtime.example` 和显式 `runtime_module_test=true`；其它测试目标会跳过这些用例。解析器的 `sameImageThroughMediaAndStorageDocuments` 只在 Android 10（API 29）及以上执行，并要求同一隔离包。用例在共享 Documents（端到端选择）、Downloads（忙状态探针）和 Pictures（MediaStore 探针）中创建带随机名的夹具，完成后删除。

@@ -3,13 +3,19 @@ package com.tyranor.next.core.engine.runtime
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.launch.EngineLauncher
 import com.tyranor.next.core.game.launch.LaunchResult
 import com.tyranor.next.core.game.model.ScanGame
+import com.tyranor.next.core.game.playtime.GamePlaytimeDatabase
+import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
+import com.tyranor.next.core.game.playtime.RuntimeModulePlaytimeRefresh
 import com.tyranor.next.core.game.save.GameSaveException
 import com.tyranor.next.core.game.save.GameSaveManager
 import com.tyranor.next.core.game.save.SaveErrorCode
@@ -19,12 +25,15 @@ import com.tyranor.next.core.game.storage.GameLibraryFacade
 import com.tyranor.next.core.game.storage.GameLibraryRepository
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.core.settings.PerGameSettingsStore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.time.ZoneId
 import java.util.UUID
 
 /** Real PackageManager, Room, filesystem, explicit APK handoff and durable exit-fence acceptance. */
@@ -117,6 +126,60 @@ class RuntimeModuleDeviceTest {
         SaveSyncRuntime.confirmExternalExit(context, game, confirmation)
         assertFalse(SaveSyncRuntime.pendingExternalExitConfirmations(context).any { it.uri == game.uri })
         assertEquals(1, manager.withManualSaveAccess(game) { manager.deleteSaves(game) })
+    }
+
+    @Test fun examplePublishesPlaytimeAndTynImportsItOnce() = withFixture { context, first, second ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        fun stopExample() {
+            // Finish an older fixture task before reusing the same explicit launch component.
+            val command = instrumentation.uiAutomation.executeShellCommand("am force-stop $MODULE")
+            ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+        }
+
+        val directory = File(requireNotNull(Uri.parse(first.uri).path))
+        val sidecar = File(directory, "$MODULE.tynplaytime")
+        WebDavSettingsStore.setEnabled(context, false)
+        stopExample()
+        val launcher = ActivityScenario.launch(ComponentActivity::class.java)
+        try {
+            assertEquals(LaunchResult.Success, EngineLauncher.launch(context, first))
+            waitUntil("example game directory is visible") {
+                val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@waitUntil false
+                root.packageName?.toString() == MODULE && nodeTexts(root).any { it.contains(directory.name) }
+            }
+            delay(1_250)
+            val resources = context.packageManager.getResourcesForApplication(MODULE)
+            clickText(resources.getString(resources.getIdentifier("finish", "string", MODULE)))
+            waitUntil("example activity finishes") {
+                val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@waitUntil false
+                root.packageName?.toString() != MODULE
+            }
+            waitUntil("example module publishes $MODULE.tynplaytime with its own file access") { sidecar.isFile }
+
+            RuntimeModulePlaytimeRefresh.refreshGame(context, first.uri)
+            val records = JSONObject(sidecar.readText()).getJSONArray("records")
+            val snapshots = List(records.length(), records::getJSONObject)
+            val duration = snapshots.sumOf { it.getLong("durationMillis") }
+            assertTrue("Foreground example must record active time", duration >= 1_000L)
+            val initial = GamePlaytimeRepository.observe(context, first.uri).first()
+            assertEquals(duration, initial.totalMillis)
+            assertEquals(duration, initial.lastSessionMillis)
+            val history = GamePlaytimeRepository.observeHistory(context, first.uri, ZoneId.systemDefault()).first()
+            assertEquals(duration, history.days.sumOf { it.millis })
+            assertEquals(snapshots.minOf { it.getLong("wallStartedAtMillis") }, history.firstPlayedAt)
+            assertEquals(snapshots.maxOf { it.getLong("endedAtMillis") }, history.lastPlayedAt)
+
+            RuntimeModulePlaytimeRefresh.refreshGame(context, first.uri)
+            RuntimeModulePlaytimeRefresh.refreshGame(context, second.uri)
+            assertEquals(initial, GamePlaytimeRepository.observe(context, first.uri).first())
+            assertEquals(0L, GamePlaytimeRepository.observe(context, second.uri).first().totalMillis)
+        } finally {
+            stopExample()
+            launcher.close()
+            val database = GamePlaytimeDatabase.get(context).openHelper.writableDatabase
+            database.execSQL("DELETE FROM playtime_days WHERE gameUri = ?", arrayOf(first.uri))
+            database.execSQL("DELETE FROM playtime_records WHERE gameUri = ?", arrayOf(first.uri))
+        }
     }
 
     private fun withFixture(action: suspend (Context, ScanGame, ScanGame) -> Unit) = runBlocking {

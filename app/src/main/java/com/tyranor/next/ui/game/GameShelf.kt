@@ -195,6 +195,7 @@ import com.tyranor.next.ui.common.motion.rememberCoverReveal
 import com.tyranor.next.ui.common.motion.rememberLastNonNull
 import com.tyranor.next.ui.common.motion.rememberPagerVelocity
 import com.tyranor.next.ui.common.motion.staggeredEntrance
+import com.tyranor.next.ui.common.showsPlaytimeStats
 import java.lang.ref.WeakReference
 import java.util.Locale
 import kotlin.math.abs
@@ -3308,7 +3309,7 @@ private fun ShelfLine(
     scrolling: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val totalMillis = stats?.totalMillis?.takeIf { GamePlaytimeRepository.supports(game.engine) && it > 0L }
+    val totalMillis = stats?.totalMillis?.takeIf { game.showsPlaytimeStats(stats) && it > 0L }
     val line = when {
         totalMillis != null -> stringResource(R.string.game_shelf_playtime, formatShelfDuration(totalMillis))
         game.openTime > 0L -> stringResource(R.string.game_shelf_continue)

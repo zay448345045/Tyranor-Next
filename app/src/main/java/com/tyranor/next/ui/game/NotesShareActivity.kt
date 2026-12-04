@@ -135,6 +135,7 @@ import com.tyranor.next.core.game.notes.NotesImageResult
 import com.tyranor.next.core.game.notes.NotesImageSaver
 import com.tyranor.next.core.game.notes.takeCodePoints
 import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
+import com.tyranor.next.ui.common.RefreshRuntimeModulePlaytime
 import com.tyranor.next.core.i18n.AppLocaleController
 import com.tyranor.next.theme.AppComponentCornerRadius
 import com.tyranor.next.theme.CoverBadgeBackground
@@ -276,6 +277,7 @@ internal fun copyNotesText(context: Context, text: String) {
 
 @Composable
 private fun NotesShareScreen(game: ScanGame, original: String?, openTime: Long) {
+    RefreshRuntimeModulePlaytime(game)
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val app = context.applicationContext

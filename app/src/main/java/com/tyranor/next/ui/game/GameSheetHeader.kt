@@ -23,7 +23,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -32,20 +31,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.runtime.RuntimeModuleBindings
 import com.tyranor.next.core.game.model.ScanGame
-import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
 import com.tyranor.next.core.game.playtime.GamePlaytimeStats
 import com.tyranor.next.theme.AccentTagText
 import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.theme.SecondaryTextColor
 import com.tyranor.next.theme.TextColor
 import com.tyranor.next.theme.glassBorder
+import com.tyranor.next.ui.common.RefreshRuntimeModulePlaytime
 import com.tyranor.next.ui.common.TimeFormats
 import com.tyranor.next.ui.common.formatCompactPlaytime
+import com.tyranor.next.ui.common.observeGamePlaytime
+import com.tyranor.next.ui.common.showsPlaytimeStats
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ContentBlurRadius
 import com.tyranor.next.ui.common.motion.CoverSurface
@@ -53,9 +53,8 @@ import com.tyranor.next.ui.common.motion.rememberCoverReveal
 
 /**
  * 档案卡数据：虚线分隔下三格——累计时长 / 上次游玩（今天、昨天、N 天前）/ 最近一次玩了多久。
- * 统计时长的引擎还没数据时显示「—」，不显示误导人的 0；外置运行的游戏（外置 APK 引擎模块、Winlator、
- * 外置模拟器、安卓游戏、第三方 APK 运行时模块）拿不到时长，换成两格：上次游玩 + 一格「外置运行，不计时」的说明，
- * 不摆两道永远空着的「—」。
+ * 内置宿主还没数据时显示「—」。第三方 APK 运行时模块已导入时长时显示三格数据。
+ * 缺少时长的外置游戏改用两格，显示上次游玩与未统计说明。
  * 换成另一个游戏时各格数值模糊替换；在计时与不计时的游戏之间切换时整排一起模糊替换。
  */
 @Composable
@@ -74,7 +73,7 @@ internal fun ShelfStatsStrip(
 ) {
     val displayGame = remember(game) { RuntimeModuleBindings.builtInSystemNnn(game) }
     val none = stringResource(R.string.game_shelf_stat_none)
-    val tracked = GamePlaytimeRepository.supports(displayGame.engine)
+    val tracked = displayGame.showsPlaytimeStats(stats)
     val totalMillis = stats?.totalMillis?.takeIf { tracked && it > 0L }
     val sessionMillis = stats?.lastSessionMillis?.takeIf { tracked && it > 0L }
     val total = if (totalMillis != null) formatShelfDuration(totalMillis) else none
@@ -172,19 +171,11 @@ private fun gameSheetEngineName(game: ScanGame): String = when (game.engine) {
 @Composable
 internal fun GameSheetHeader(game: ScanGame, coverShape: Shape, modifier: Modifier = Modifier) {
     val displayGame = remember(game) { RuntimeModuleBindings.builtInSystemNnn(game) }
-    val tracked = GamePlaytimeRepository.supports(displayGame.engine)
+    RefreshRuntimeModulePlaytime(displayGame)
+    val stats = observeGamePlaytime(displayGame)
     val cover by rememberCoverBitmap(displayGame.coverUri)
     val bitmap = cover
     val reveal = rememberCoverReveal(bitmap != null, CoverSurface.Grid)
-    val context = LocalContext.current.applicationContext
-    val statsFlow = remember(context, displayGame.uri, tracked) {
-        if (tracked) GamePlaytimeRepository.observe(context, displayGame.uri) else null
-    }
-    val stats: GamePlaytimeStats? = if (statsFlow != null) {
-        statsFlow.collectAsStateWithLifecycle(initialValue = null).value
-    } else {
-        null
-    }
     val accent = MaterialTheme.colorScheme.primary
     Row(modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         // 封面为装饰性配图，右侧已由名牌与标题提供完整语义，避免读屏重复播报

@@ -78,6 +78,7 @@ import com.tyranor.next.ui.common.LocalMainOverlayHost
 import com.tyranor.next.ui.common.MainOverlayHost
 import com.tyranor.next.ui.common.MainOverlayLayer
 import com.tyranor.next.ui.common.AppAlertDialog
+import com.tyranor.next.ui.common.RefreshRuntimeModulePlaytime
 import com.tyranor.next.ui.common.AppNavigationRail
 import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.motion.rotationMorphBlock
@@ -159,6 +160,7 @@ fun MainScreen(
   onCoachAnchorChanged: (Int, Rect) -> Unit = { _, _ -> },
 ) {
   val context = LocalContext.current
+  RefreshRuntimeModulePlaytime()
   var globalLaunchError by remember { mutableStateOf<LaunchErrorState?>(null) }
   val busFailure by LaunchFailureBus.failure.collectAsStateWithLifecycle()
   LaunchedEffect(busFailure) {
