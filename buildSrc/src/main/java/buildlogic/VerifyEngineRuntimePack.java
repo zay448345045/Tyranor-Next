@@ -135,7 +135,7 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
                 throw new GradleException(
                         library + " in engine runtime pack '" + getPackId().get()
                                 + "' is missing dynamic exports: " + String.join(", ", missing)
-                                + ". Build the siglus_rs game_launcher package for Android.");
+                                + ". Rebuild the Android library for this runtime pack.");
             }
         } finally {
             Files.deleteIfExists(extracted);

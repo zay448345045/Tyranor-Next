@@ -29,6 +29,9 @@
     <string name="engine_launch_failed">Failed to start</string>
     <string name="engine_return_and_retry">Go back and try again</string>
     <string name="engine_another_game_running">Another game is running. Save and exit it before starting a new game.</string>
+    <string name="sena_host_library_missing">SoftPAL failed to start: the runtime library is missing or not ready</string>
+    <string name="sena_host_create_failed">SoftPAL failed to start: the engine failed to initialize</string>
+    <string name="sena_host_invalid_launch">SoftPAL failed to start: invalid launch parameters. Select the local game directory again</string>
 
     <string name="engine_tyrano_empty_game_directory">Tyrano failed to start: the game folder is empty</string>
     <string name="engine_tyrano_unwritable_save_directory">Tyrano failed to start: the save folder is not writable</string>

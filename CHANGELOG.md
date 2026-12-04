@@ -2,6 +2,14 @@
 
 ## 未发布
 
+- 接入 SoftPAL（sena-rs）内置运行时：新增 `SOFTPAL` 引擎识别（`data/archive.dat`、根 `archive.dat`/`Script.src`、`data.pac`/`csv.pac` + 根 `koikake.exe`/`PAL.dll`、`File/Text/Mem/Point.dat` 至少三类）、`sena_*` 全局与单游戏设置（编码、语言、整数倍缩放、调试日志），以及游戏目录 `save/` 的文件存档管理。运行库固定 sena-rs `5ea58b0` 并附 `0001-audio-master-mute` 本地补丁；beta-release 新增 `tools/sena/verify_provenance.py` 校验字节、哈希、API 26、16 KB 页对齐、系统库依赖与必需导出。宿主在 `onPause`/`onResume` 通过本地补丁新增的 `sena_host_set_audio_paused` 静音与恢复主混音；真实 Koikake 样本已通过标题→ADV、暂停/恢复与退出冒烟，多机型与存档槽位往返未验收。
+
+- 修复 SoftPAL 设置入口：全局设置因引擎卡片未启用而不可达，单游戏设置页在 debug 包触发 `VerifyError`（巨型 Composable lambda 捕获超过 JVM 参数上限）；四项设置现已在全局与单游戏页完成设备截图验收。
+
+- SoftPAL 扫描优先保留已有引擎的匹配结果。宿主增加双返回退出、重复启动提示和入场方向锁，修正黑边抬手及消息框退后台时的释放行为，并接入游玩时长。本地 Gradle 增加运行库必需符号校验。
+
+- SoftPAL 宿主改为沉浸式全屏：`WindowInsetsControllerCompat` 隐藏 system bars，并补 legacy `FLAG_FULLSCREEN`/`IMMERSIVE_STICKY` 与短边挖孔配置；真机实时截图确认状态栏不再露出。
+
 - Ethornell / BGI 运行库升级至上游 `f789215`，合入新版 BGI 脚本、`CompressedBG_MT` 解码、渲染与 VM 调度改进。游戏根目录的 `config.toml` 可指定系统和剧情文本编码。BP API 探测缓存使用存档目录内的引擎保留文件。Android 宿主继续使用 ABI v1。
 
 - 统一书架的翻页方式。只有两本时，侧边游戏盒也以标准书脊角度陈列，右侧游戏盒经书脊正对后转出封面。

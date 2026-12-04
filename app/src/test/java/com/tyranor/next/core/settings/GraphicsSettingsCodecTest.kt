@@ -320,7 +320,7 @@ class GraphicsSettingsCodecTest {
             EngineType.RUFFLE, EngineType.RUNTIME_MODULE, EngineType.YURIS, EngineType.CATSYSTEM2,
             EngineType.GODOT3, EngineType.GODOT4,
             EngineType.IMPACTO, EngineType.EASYRPG, EngineType.SHIINARIO, EngineType.PC, EngineType.ANDROID_APP, EngineType.PSP,
-            EngineType.NINTENDO_SWITCH, EngineType.CMVS, EngineType.UNKNOWN,
+            EngineType.NINTENDO_SWITCH, EngineType.CMVS, EngineType.SOFTPAL, EngineType.UNKNOWN,
         )
         for (engine in EngineType.entries) {
             val family = engine.graphicsFamily()

@@ -315,6 +315,19 @@
     <string name="engine_settings_fvp_system_font_summary">ゲームフォントにない字形をシステムの CJK フォントで補完します（中国語パッチ推奨）</string>
     <string name="engine_settings_fvp_text_hidpi_title">テキスト高解像度描画</string>
     <string name="engine_settings_fvp_text_hidpi_summary">画面スケールでテキストをラスタライズし、高解像度画面でくっきり表示します</string>
+    <string name="engine_settings_softpal_title">SoftPAL エンジン設定</string>
+    <string name="engine_settings_softpal_nls_title">テキスト文字コード</string>
+    <string name="engine_settings_softpal_nls_sjis">Shift-JIS（日本語版）</string>
+    <string name="engine_settings_softpal_nls_gbk">GBK（簡体字中国語パッチ）</string>
+    <string name="engine_settings_softpal_nls_utf8">UTF-8</string>
+    <string name="engine_settings_softpal_lang_title">表示言語</string>
+    <string name="engine_settings_softpal_lang_jp">日本語</string>
+    <string name="engine_settings_softpal_lang_cn">簡体字中国語</string>
+    <string name="engine_settings_softpal_lang_tc">繁体字中国語</string>
+    <string name="engine_settings_softpal_integer_scale_title">整数倍スケーリング</string>
+    <string name="engine_settings_softpal_integer_scale_summary">整数倍のときだけ拡大し、ピクセルをくっきり保ちます（余白はホストが埋めます）</string>
+    <string name="engine_settings_softpal_debug_title">デバッグログ</string>
+    <string name="engine_settings_softpal_debug_summary">フレームごとの処理時間とホスト状態を出力します（調査用）</string>
     <string name="engine_settings_xsys35_title">System35 エンジン設定</string>
     <string name="engine_settings_xsys35_renderer_title">レンダラー</string>
     <string name="engine_settings_xsys35_renderer_auto">自動</string>
@@ -420,6 +433,7 @@
     <string name="engine_settings_ppsspp_version_gold">ゴールド版</string>
     <string name="engine_settings_ppsspp_note">PSP ゲームのジャンプには選択したバージョンの PPSSPP を使用します。ゴールド版は有料アプリのため別途インストールが必要です。</string>
     <string name="engine_settings_fvp_note">文字コードの変更はゲームの再起動後に反映されます。セーブはゲームフォルダーの save/ に保存されます。</string>
+    <string name="engine_settings_softpal_note">SoftPAL は独立セーブを管理しません。セーブはゲームフォルダーの save/（continue.dat と sena_rs/ を含む）に保存されます。文字コード・言語の変更はゲームの再起動後に反映されます。</string>
     <string name="engine_settings_fvp_font_title">カスタムフォント</string>
     <string name="engine_settings_fvp_font_follow">ゲーム既定に従う</string>
     <string name="engine_settings_fvp_font_hint">FVP のみ有効。TTC は先頭フェイスのみ。欠け字形はシステムフォントで補完。変更後は再起動が必要です。</string>
@@ -1828,6 +1842,8 @@
     <string name="launch_cmvs_font_unavailable">CMVS フォントを利用できません。フォントを選択してください</string>
     <string name="launch_cmvs_vulkan_unavailable">この端末は Vulkan 非対応のため CMVS を起動できません</string>
     <string name="launch_cmvs_already_running">CMVS のゲームが実行中です。セーブして終了してから起動してください</string>
+    <string name="launch_softpal_save_location_unavailable">SoftPAL には書き込み可能なゲームフォルダーが必要です。save/ がある場合は、書き込み可能なフォルダーにしてください</string>
+    <string name="launch_softpal_already_running">SoftPAL のゲームが実行中です。新しいゲームを起動する前にセーブして終了してください。</string>
     <string name="engine_settings_cmvs_title">CMVS エンジン設定</string>
     <string name="cmvs_profile_title">起動プロファイル</string>
     <string name="cmvs_profile_summary">作品を選択すると、ハッシュによる識別を省略し、対応するプロファイルで起動します</string>

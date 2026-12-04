@@ -109,6 +109,7 @@ val bundledEngineRuntimePacks = linkedMapOf(
     "xsystem" to listOf("libxsystem35.so", "libxsystem4.so", "libSDL2x.so"),
     "cmvs" to listOf("libcmvs_android.so"),
     "systemnnn" to listOf("libsystemnnn.so"),
+    "sena" to listOf("libsena.so"),
 )
 val engineAssetSourceDir = rootProject.layout.projectDirectory.dir("engine/src/main/assets")
 val sharedEngineAssetNames = listOf(
@@ -244,7 +245,7 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
         libraryNames.set(libraries)
         libraryDirectory.set(engineRuntimeLibraryDir)
         containerFile.set(bundledEngineRuntimeContainerDir.map { it.file("$packId.zip") })
-        if (packId == "siglus") {
+        if (packId == "siglus" || packId == "sena") {
             dynamicSymbolTool.set(androidComponents.sdkComponents.ndkDirectory.map { ndk ->
                 val prebuilt = ndk.dir("toolchains/llvm/prebuilt")
                 val tools = prebuilt.asFile.listFiles().orEmpty().flatMap { host ->
@@ -254,6 +255,8 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
                     ?: error("Expected one llvm-nm in the Android NDK at ${prebuilt.asFile}")
                 prebuilt.file(nm.relativeTo(prebuilt.asFile).invariantSeparatorsPath)
             })
+        }
+        if (packId == "siglus") {
             // All symbols resolved by siglus_bridge.cpp and games_bridge.cpp.
             requiredDynamicSymbols.set(listOf(
                 "siglus_android_init_context",
@@ -287,6 +290,23 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
                 "game_fb_cursor_visible",
                 "game_fb_title",
                 "game_fb_close",
+            ))
+        } else if (packId == "sena") {
+            // Required symbols used by sena_bridge.cpp. Provenance checks the upstream ABI and artifacts.
+            requiredDynamicSymbols.set(listOf(
+                "sena_android_init_context",
+                "sena_android_create",
+                "sena_android_set_native_messagebox_callback",
+                "sena_android_submit_messagebox_result",
+                "sena_android_step",
+                "sena_android_resize",
+                "sena_android_frame_rgba",
+                "sena_android_frame_width",
+                "sena_android_frame_height",
+                "sena_android_frame_generation",
+                "sena_android_touch",
+                "sena_android_destroy",
+                "sena_host_set_audio_paused",
             ))
         }
     }

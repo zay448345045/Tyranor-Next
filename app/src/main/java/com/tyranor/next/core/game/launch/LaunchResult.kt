@@ -107,6 +107,12 @@ sealed interface LaunchResult {
         /** CMVS 字体缺失或不可读。 */
         data object CmvsFontUnavailable : Failure
 
+        /** 已有 SoftPAL 会话。 */
+        data object SenaAlreadyRunning : Failure
+
+        /** SoftPAL（sena-rs）：游戏根或固定存档目录不可写。 */
+        data object SenaSaveLocationUnavailable : Failure
+
         /** 设备没有 Vulkan 硬件支持。 */
         data object CmvsVulkanUnavailable : Failure
 

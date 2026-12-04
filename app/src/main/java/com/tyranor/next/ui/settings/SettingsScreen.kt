@@ -921,6 +921,10 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
         CmvsSettingsScreen()
         return
     }
+    if (kind == EngineSettingsKind.SOFTPAL) {
+        SoftpalSettingsScreen()
+        return
+    }
     if (kind == EngineSettingsKind.SYSTEMNNN) {
         SystemNnnSettingsScreen()
         return
@@ -1152,6 +1156,8 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
             EngineSettingsKind.ETHORNELL, EngineSettingsKind.RUFFLE, EngineSettingsKind.IMPACTO,
             EngineSettingsKind.EASYRPG, EngineSettingsKind.SHIINARIO, EngineSettingsKind.YURIS,
             EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN,
+            // SoftPAL 走独立设置页（SoftpalSettingsScreen），不经过本页保存模型
+            EngineSettingsKind.SOFTPAL,
             EngineSettingsKind.GODOT3, EngineSettingsKind.GODOT4 -> Unit
         }
     }
@@ -1262,6 +1268,101 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
         }
     }
 }
+
+/**
+ * SoftPAL（sena-rs）全局设置：文本编码 / 界面语言 / 整数倍缩放 / 调试日志。
+ * 与 CMVS 页同构，编辑→顶栏保存；四项只影响下一次启动的会话。
+ * 不提供「独立存档」开关：上游固定写 `<游戏根>/save`（见 `GameSaveManager`）。
+ */
+@Composable
+private fun SoftpalSettingsScreen() {
+    val ctx = LocalContext.current
+    var senaNls by remember { mutableStateOf(EngineSettingsStore.getSenaNls(ctx)) }
+    var senaLang by remember { mutableStateOf(EngineSettingsStore.getSenaLang(ctx)) }
+    var senaIntegerScale by remember { mutableStateOf(EngineSettingsStore.isSenaIntegerScale(ctx)) }
+    var senaDebug by remember { mutableStateOf(EngineSettingsStore.isSenaDebug(ctx)) }
+    MiuixSettingsTheme {
+        MiuixScaffold(
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0.dp),
+            topBar = {
+                AppSecondaryTopBar(
+                    title = stringResource(R.string.engine_settings_softpal_title),
+                    background = Color.Transparent,
+                    contentColor = PageTextColor,
+                    trailing = {
+                        TopBarIcon(
+                            painterResource(R.drawable.ic_save),
+                            stringResource(R.string.engine_settings_save_content_description),
+                            MiuixTheme.colorScheme.primary,
+                        ) {
+                            EngineSettingsStore.setSenaNls(ctx, senaNls)
+                            EngineSettingsStore.setSenaLang(ctx, senaLang)
+                            EngineSettingsStore.setSenaIntegerScale(ctx, senaIntegerScale)
+                            EngineSettingsStore.setSenaDebug(ctx, senaDebug)
+                            AppNotice.makeText(ctx, R.string.engine_settings_saved, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    EngineCard("SoftPAL") {
+                        DropdownRow(
+                            stringResource(R.string.engine_settings_softpal_nls_title),
+                            senaNlsOptions(),
+                            senaNls,
+                        ) { senaNls = it }
+                        DropdownRow(
+                            stringResource(R.string.engine_settings_softpal_lang_title),
+                            senaLangOptions(),
+                            senaLang,
+                        ) { senaLang = it }
+                        SwitchPreference(
+                            title = stringResource(R.string.engine_settings_softpal_integer_scale_title),
+                            summary = stringResource(R.string.engine_settings_softpal_integer_scale_summary),
+                            checked = senaIntegerScale,
+                            onCheckedChange = { senaIntegerScale = it },
+                        )
+                        SwitchPreference(
+                            title = stringResource(R.string.engine_settings_softpal_debug_title),
+                            summary = stringResource(R.string.engine_settings_softpal_debug_summary),
+                            checked = senaDebug,
+                            onCheckedChange = { senaDebug = it },
+                        )
+                        Text(
+                            stringResource(R.string.engine_settings_softpal_note),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MiuixTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** SoftPAL 文本编码选项（取值与 EngineSettingsStore.SENA_NLS_VALUES 一致）。 */
+@Composable
+private fun senaNlsOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.SENA_NLS_SJIS to stringResource(R.string.engine_settings_softpal_nls_sjis),
+    EngineSettingsStore.SENA_NLS_GBK to stringResource(R.string.engine_settings_softpal_nls_gbk),
+    EngineSettingsStore.SENA_NLS_UTF8 to stringResource(R.string.engine_settings_softpal_nls_utf8),
+)
+
+/** SoftPAL 界面语言选项（默认 jp，不沿用上游 Android 的 CN 默认值）。 */
+@Composable
+private fun senaLangOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.SENA_LANG_JP to stringResource(R.string.engine_settings_softpal_lang_jp),
+    EngineSettingsStore.SENA_LANG_CN to stringResource(R.string.engine_settings_softpal_lang_cn),
+    EngineSettingsStore.SENA_LANG_TC to stringResource(R.string.engine_settings_softpal_lang_tc),
+)
 
 /** 顶部栏：一级设置页面复用 AppTopBar（透明背景与页面前景色）。 */
 @Composable

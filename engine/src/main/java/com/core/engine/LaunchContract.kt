@@ -192,6 +192,20 @@ object LaunchContract {
     /** Durable one-shot launch dispatch lease; issued/claimed through EthornellDispatchRegistry. */
     const val ETHORNELL_DISPATCH_TOKEN = "ETHORNELL_DISPATCH_TOKEN"
 
+    // ---------- SoftPAL (sena) ----------
+
+    /** 文本编码：`sjis`（默认）| `gbk` | `utf8`，创建引擎时固定。 */
+    const val EXTRA_SENA_NLS = "SENA_NLS"
+
+    /** 游戏语言：`jp`（默认）| `cn` | `tc`，创建引擎时固定。 */
+    const val EXTRA_SENA_LANG = "SENA_LANG"
+
+    /** 整数倍缩放呈现（bool，缺省 false）；仅宿主呈现使用，不下发引擎。 */
+    const val EXTRA_SENA_INTEGER_SCALE = "SENA_INTEGER_SCALE"
+
+    /** 诊断日志开关（bool，缺省 false）。 */
+    const val EXTRA_SENA_DEBUG = "SENA_DEBUG"
+
     // ---------- System35 (xsystem35) ----------
 
     /** 生效存档目录**绝对路径**（由 App 按「独立存档开关」解析，禁止宿主自行推导）。 */
@@ -255,6 +269,7 @@ object LaunchContract {
     const val LAUNCH_MODE_SIGLUS = "internal.siglus"
     const val LAUNCH_MODE_FVP = "internal.fvp"
     const val LAUNCH_MODE_ETHORNELL = "internal.ethornell"
+    const val LAUNCH_MODE_SOFTPAL = "internal.softpal"
     const val CMVS_LAUNCH_TOKEN = "cmvs_launch_token"
     const val LAUNCH_MODE_CMVS = "internal.cmvs"
     const val LAUNCH_MODE_FRAMEBUFFER = "internal.framebuffer"

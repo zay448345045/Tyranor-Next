@@ -1226,6 +1226,15 @@ object EngineScanner {
         var cmvsStartCount = 0
         var hasCmvsStartHeader = false
         var hasCmvsExe = false
+        // SoftPAL（sena-rs）：data/archive.dat / 根 archive.dat / Script.src / data.pac + koikake.exe /
+        // 经典 File/Text/Mem/Point.dat 组合。SYSTEM.INI 不作判据（真实样本内无 SoftPAL 标记）。
+        var hasSoftpalDataArchive = false
+        var hasSoftpalRootArchive = false
+        var hasSoftpalScriptSrc = false
+        var hasSoftpalRootPac = false
+        var hasSoftpalKoikakeExe = false
+        var hasSoftpalPalDll = false
+        val softpalLegacyDatNames = mutableSetOf<String>()
         var hasRpgRtLdb = false
         var hasRpgRtLmt = false
         var hasEasyRtEdb = false
@@ -1443,6 +1452,16 @@ object EngineScanner {
                 rel.isEmpty() && lower == "rpg_rt.lmt" -> hasRpgRtLmt = true
                 rel.isEmpty() && lower == "easy_rt.edb" -> hasEasyRtEdb = true
                 rel.isEmpty() && lower == "easy_rt.emt" -> hasEasyRtEmt = true
+                // SoftPAL（sena-rs）：上游首选 data/archive.dat；根 archive.dat / Script.src 次之。
+                // data.pac / csv.pac 不解析内部，只作根目录旁证；dll/ 不在扫描白名单，
+                // 所以 Pal.dll 实际只能从根目录命中（真实样本的 dll/Pal.dll 由根 koikake.exe 覆盖）。
+                childRel == "data/archive.dat" -> hasSoftpalDataArchive = true
+                rel.isEmpty() && lower == "archive.dat" -> hasSoftpalRootArchive = true
+                rel.isEmpty() && lower == "script.src" -> hasSoftpalScriptSrc = true
+                rel.isEmpty() && (lower == "data.pac" || lower == "csv.pac") -> hasSoftpalRootPac = true
+                rel.isEmpty() && lower == "koikake.exe" -> hasSoftpalKoikakeExe = true
+                rel.isEmpty() && lower == "pal.dll" -> hasSoftpalPalDll = true
+                rel.isEmpty() && lower in SOFTPAL_LEGACY_DAT_NAMES -> softpalLegacyDatNames.add(lower)
             }
         }
         children.forEach { collect(it, "") }
@@ -1682,6 +1701,21 @@ object EngineScanner {
         if (godotPack != null && children.none { !isDirectory(it) && isLaunchableRom(nameOf(it)) { sizeOf(it) } }) {
             return Detection(godotPack.engine, 96, godotPack.name)
         }
+        // SoftPAL（sena-rs，docs/SoftPAL-sena-rs引擎接入方案.md §3.1）：仅在既有引擎均未命中时识别，避免通用文件名抢占。
+        // 96 = data/archive.dat（上游首选路径，待样本）；92 = 根 archive.dat / Script.src（待样本）；
+        // 90 = data.pac/csv.pac + 根 koikake.exe（真实 Koikake 样本已验证）；86 = 经典四件 .dat 中 ≥3。
+        if (hasSoftpalDataArchive) {
+            return Detection(EngineType.SOFTPAL, 96, LAUNCH_TARGET_GAME_DIR)
+        }
+        if (hasSoftpalRootArchive || hasSoftpalScriptSrc) {
+            return Detection(EngineType.SOFTPAL, 92, LAUNCH_TARGET_GAME_DIR)
+        }
+        if (hasSoftpalRootPac && (hasSoftpalKoikakeExe || hasSoftpalPalDll)) {
+            return Detection(EngineType.SOFTPAL, 90, LAUNCH_TARGET_GAME_DIR)
+        }
+        if (softpalLegacyDatNames.size >= 3) {
+            return Detection(EngineType.SOFTPAL, 86, LAUNCH_TARGET_GAME_DIR)
+        }
         return UNKNOWN_DETECTION
     }
 
@@ -1709,6 +1743,11 @@ object EngineScanner {
     private val FVP_PACK_NAMES = setOf(
         "graph.bin", "graph_vis.bin", "bgm.bin", "se.bin", "se_env.bin", "se_sys.bin",
         "voice.bin", "voice2.bin", "etc.bin",
+    )
+
+    /** SoftPAL（sena-rs）旧式资源的根目录组合（File/Text/Mem/Point.dat）。 */
+    private val SOFTPAL_LEGACY_DAT_NAMES = setOf(
+        "file.dat", "text.dat", "mem.dat", "point.dat",
     )
 
     private val UNKNOWN_DETECTION = Detection(EngineType.UNKNOWN, 0, "")

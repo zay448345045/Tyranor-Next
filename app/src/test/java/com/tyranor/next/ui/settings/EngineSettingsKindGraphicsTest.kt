@@ -26,6 +26,15 @@ class EngineSettingsKindGraphicsTest {
     }
 
     @Test
+    fun softpalHasASettingsEntryButNoFilterFamily() {
+        // SoftPAL 需要全局/单游戏设置入口，但目前没有接入滤镜链：两侧都必须是 null，
+        // 不能给全局页凭空多出滤镜卡片。
+        assertEquals(EngineSettingsKind.SOFTPAL, engineSettingsKindOf(EngineType.SOFTPAL))
+        assertNull(EngineSettingsKind.SOFTPAL.graphicsFamily())
+        assertNull(EngineType.SOFTPAL.graphicsFamily())
+    }
+
+    @Test
     fun uiProjectionMatchesCoreMappingForEveryEngine() {
         for (engine in EngineType.entries) {
             val kind = engineSettingsKindOf(engine)
@@ -95,6 +104,7 @@ class EngineSettingsKindGraphicsTest {
             EngineSettingsKind.RPG_MAKER, EngineSettingsKind.TYRANO, EngineSettingsKind.RENPY,
             EngineSettingsKind.RUFFLE, EngineSettingsKind.IMPACTO, EngineSettingsKind.EASYRPG, EngineSettingsKind.SHIINARIO, EngineSettingsKind.FVP,
             EngineSettingsKind.ETHORNELL, EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN,
+            EngineSettingsKind.SOFTPAL,
             EngineSettingsKind.XSYS35, EngineSettingsKind.XSYS4, EngineSettingsKind.PPSSPP,
             EngineSettingsKind.YURIS, EngineSettingsKind.WINLATOR,
             EngineSettingsKind.GODOT3, EngineSettingsKind.GODOT4,

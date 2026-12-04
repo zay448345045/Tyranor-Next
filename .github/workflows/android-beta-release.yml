@@ -193,6 +193,34 @@ jobs:
       - name: Verify CMVS runtime provenance
         run: python3 tools/cmvs/verify_provenance.py
 
+      - name: Verify SoftPAL runtime provenance, ELF contract and APK pack
+        run: |
+          library=engine/src/main/jniLibs/arm64-v8a/libsena.so
+          provenance=engine/src/main/jniLibs/arm64-v8a/libsena.provenance.json
+          for file in "$library" "$provenance"; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Missing formal SoftPAL delivery: $file (no skip/fallback allowed; commit the cargo-ndk libsena.so and its libsena.provenance.json)"
+              exit 1
+            fi
+          done
+          # Check every APK, not an arbitrary first match. No APK is also failure.
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::No release APK for SoftPAL native acceptance"
+            exit 1
+          fi
+          index=0
+          for apk in "${apks[@]}"; do
+            python3 tools/sena/verify_provenance.py \
+              --local-static \
+              --ndk "$ANDROID_HOME/ndk/28.0.13004108" \
+              --host-tag linux-x86_64 \
+              --apk "$apk" \
+              --report "sena-release-apk-$index-acceptance.json"
+            index=$((index + 1))
+          done
+
       - name: Verify actual release APK Ethornell bytes and dependency closure
         run: |
           # Check every APK, not an arbitrary first match. No APK is also failure.
@@ -220,6 +248,14 @@ jobs:
         with:
           name: ethornell-release-apk-acceptance
           path: ethornell-release-apk-*-acceptance.json
+          if-no-files-found: warn
+
+      - name: Preserve SoftPAL native acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sena-release-apk-acceptance
+          path: sena-release-apk-*-acceptance.json
           if-no-files-found: warn
 
       - name: Verify APK versionCode

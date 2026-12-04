@@ -23,6 +23,7 @@ enum class EngineSettingsKind(@param:StringRes val titleRes: Int) {
     FVP(R.string.engine_settings_fvp_title),
     ETHORNELL(R.string.ethornell_settings_title),
     CMVS(R.string.engine_settings_cmvs_title),
+    SOFTPAL(R.string.engine_settings_softpal_title),
     SYSTEMNNN(R.string.engine_settings_systemnnn_title),
     XSYS35(R.string.engine_settings_xsys35_title),
     XSYS4(R.string.engine_settings_xsys4_title),
@@ -54,6 +55,7 @@ internal fun engineSettingsKindOf(engine: EngineType): EngineSettingsKind? = whe
     EngineType.FVP -> EngineSettingsKind.FVP
     EngineType.ETHORNELL -> EngineSettingsKind.ETHORNELL
     EngineType.CMVS -> EngineSettingsKind.CMVS
+    EngineType.SOFTPAL -> EngineSettingsKind.SOFTPAL
     EngineType.SYSTEMNNN -> EngineSettingsKind.SYSTEMNNN
     EngineType.XSYS35 -> EngineSettingsKind.XSYS35
     EngineType.XSYS4 -> EngineSettingsKind.XSYS4
@@ -98,6 +100,7 @@ internal fun EngineSettingsKind.graphicsFamily(): GraphicsFamily? = when (this) 
     EngineSettingsKind.FVP,
     EngineSettingsKind.ETHORNELL,
     EngineSettingsKind.CMVS,
+    EngineSettingsKind.SOFTPAL,
     EngineSettingsKind.SYSTEMNNN,
     EngineSettingsKind.XSYS35,
     EngineSettingsKind.XSYS4,

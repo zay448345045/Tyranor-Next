@@ -3346,6 +3346,7 @@ internal fun EngineType.coverColor(): Color = when (this) {
     EngineType.UK2 -> Color(0xFF4E6E81)
     EngineType.FVP -> Color(0xFFB05A2A)
     EngineType.CMVS -> Color(0xFF5B4B8A)
+    EngineType.SOFTPAL -> Color(0xFF6E8B3D)
     EngineType.ETHORNELL -> com.tyranor.next.theme.EthornellCoverColor
     EngineType.YURIS -> Color(0xFF558B2F)
     EngineType.CATSYSTEM2 -> Color(0xFF6D4C41)

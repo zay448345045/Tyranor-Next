@@ -10,6 +10,10 @@
 
 随包的 `libethornell.so` 以 ethornell-rs 为基础构建。源码基线、本地补丁及新增 MP4 解码依赖的许可见 [随包归属声明](engine/src/main/assets/licenses/ethornell/upstream-source.txt)。
 
+## SoftPAL / sena-rs
+
+随包的 `libsena.so` 基于 sena-rs `5ea58b0a02bd591b0267c8b48b6969147c76ccd3`，附带主混音静音补丁，适用 MPL-2.0。内嵌 MS PGothic 字体来自 sena-rs，字体版权归 RICOH / RYOBI IMAGIX。源码位置、依赖及字体声明见 [随包归属声明](engine/src/main/assets/sena/THIRD_PARTY_NOTICES.txt)、[许可文本](engine/src/main/assets/sena/LICENSE-MPL-2.0.txt)和[构建来源](engine/src/main/jniLibs/arm64-v8a/libsena.provenance.json)。
+
 ## libjpeg-turbo（IJG / BSD-3-Clause）
 
 System4 运行时内的 JPEG 编解码使用 libjpeg-turbo（IJG 许可 + Modified BSD 许可）。按 IJG 许可的分发条件，产品文档须包含以下声明：

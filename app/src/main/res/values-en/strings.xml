@@ -315,6 +315,19 @@
     <string name="engine_settings_fvp_system_font_summary">Use system CJK fonts for glyphs missing from game fonts (recommended for Chinese patches)</string>
     <string name="engine_settings_fvp_text_hidpi_title">HiDPI text rendering</string>
     <string name="engine_settings_fvp_text_hidpi_summary">Rasterize text at the screen scale for sharper text on high-DPI displays</string>
+    <string name="engine_settings_softpal_title">SoftPAL engine settings</string>
+    <string name="engine_settings_softpal_nls_title">Text encoding</string>
+    <string name="engine_settings_softpal_nls_sjis">Shift-JIS (Japanese original)</string>
+    <string name="engine_settings_softpal_nls_gbk">GBK (Simplified Chinese patch)</string>
+    <string name="engine_settings_softpal_nls_utf8">UTF-8</string>
+    <string name="engine_settings_softpal_lang_title">UI language</string>
+    <string name="engine_settings_softpal_lang_jp">Japanese</string>
+    <string name="engine_settings_softpal_lang_cn">Simplified Chinese</string>
+    <string name="engine_settings_softpal_lang_tc">Traditional Chinese</string>
+    <string name="engine_settings_softpal_integer_scale_title">Integer scaling</string>
+    <string name="engine_settings_softpal_integer_scale_summary">Scale only by whole multiples to keep pixels crisp (letterboxing handled by the host)</string>
+    <string name="engine_settings_softpal_debug_title">Debug logging</string>
+    <string name="engine_settings_softpal_debug_summary">Log per-frame timings and host state for troubleshooting</string>
     <string name="engine_settings_xsys35_title">System35 engine settings</string>
     <string name="engine_settings_xsys35_renderer_title">Renderer</string>
     <string name="engine_settings_xsys35_renderer_auto">Auto</string>
@@ -420,6 +433,7 @@
     <string name="engine_settings_ppsspp_version_gold">Gold</string>
     <string name="engine_settings_ppsspp_note">PSP games are handed off to the selected PPSSPP build; Gold is a paid app and must be installed separately.</string>
     <string name="engine_settings_fvp_note">Restart the game to apply encoding changes; saves live in the game folder\'s save/.</string>
+    <string name="engine_settings_softpal_note">SoftPAL does not take over standalone saves: saves live in the game folder\'s save/ (including continue.dat and sena_rs/). Restart the game to apply encoding or language changes.</string>
     <string name="engine_settings_fvp_font_title">Custom font</string>
     <string name="engine_settings_fvp_font_follow">Follow game default</string>
     <string name="engine_settings_fvp_font_hint">FVP only. TTC uses the first face. Missing glyphs fall back to system fonts. Restart to apply.</string>
@@ -1828,6 +1842,8 @@
     <string name="launch_cmvs_font_unavailable">CMVS font is unavailable. Select a font</string>
     <string name="launch_cmvs_vulkan_unavailable">This device does not support Vulkan, so CMVS cannot start</string>
     <string name="launch_cmvs_already_running">A CMVS game is running. Save and exit it before starting another one</string>
+    <string name="launch_softpal_save_location_unavailable">SoftPAL needs a writable game folder and a writable save/ directory if it already exists</string>
+    <string name="launch_softpal_already_running">A SoftPAL game is already running. Save and exit it before starting a new game.</string>
     <string name="engine_settings_cmvs_title">CMVS Engine Settings</string>
     <string name="cmvs_profile_title">Launch profile</string>
     <string name="cmvs_profile_summary">Choose a title to use its profile and skip game hash identification</string>

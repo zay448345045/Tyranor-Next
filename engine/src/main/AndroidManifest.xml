@@ -178,6 +178,20 @@
             <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
         </activity>
 
+        <!-- SoftPAL（sena-rs）宿主：Java 帧泵从 sena_android_frame_rgba 拷 RGBA 帧呈现 -->
+        <activity
+            android:name="com.core.sena.SenaActivity"
+            android:exported="false"
+            android:process=":sena"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.core.Softpal"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Softpal"
+            android:windowSoftInputMode="adjustNothing"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection">
+            <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
+        </activity>
+
         <!-- RealLive / AVG32 / UK2（framebuffer 软渲染）宿主：Choreographer 主循环 + Bitmap 呈现 -->
         <activity
             android:name="com.core.games.FramebufferGameActivity"

@@ -140,6 +140,12 @@ object PerGameSettingsStore {
     const val F_FVP_TEXT_HIDPI = "fvp_text_hidpi"
     const val F_FVP_FONT = "fvp_font"
 
+    // SoftPAL（文本编码/界面语言/整数缩放/调试日志覆盖；null=跟随全局）
+    const val F_SENA_NLS = "sena_nls"
+    const val F_SENA_LANG = "sena_lang"
+    const val F_SENA_INTEGER_SCALE = "sena_integer_scale"
+    const val F_SENA_DEBUG = "sena_debug"
+
     // System35（独立存档/渲染后端/整数倍缩放/失焦静音覆盖；null=跟随全局）
     const val F_XSYS35_SCOPED_SAVE_DIR = "xsys35_scoped_save_dir"
     const val F_XSYS35_RENDERER = "xsys35_renderer"

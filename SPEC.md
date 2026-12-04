@@ -115,6 +115,7 @@
 | System35 / System4 | ALD、System39 特征 / `System40.ini`、`AliceStart.ini` | 内置 xsystem35 / xsystem4，两类独立识别 |
 | SystemNNN | 游戏根目录下的 `spt/sys.spt`，不区分大小写 | 内置 SystemNNN-Emberfall。TYN 提供全局和单游戏显示设置 |
 | Ethornell / BGI | BGI 特征与资源组合 | 内置实验宿主，见第 10 节 |
+| SoftPAL | `data/archive.dat`；根 `archive.dat` 或 `Script.src`；`data.pac`/`csv.pac` 配合根 `koikake.exe`/`PAL.dll`；`File/Text/Mem/Point.dat` 四类中至少三类。`SYSTEM.INI` 不作为判据 | 内置 sena-rs 宿主（`libsena.so`），实验接入，见第 10 节 |
 | Tyrano / VN / WebOther | `tyrano/`、`globalData.vndata`、HTML 等 | 内置 Web 壳 |
 | RPG Maker MV / MZ | `rpg_core.js` / `rmmz_core.js`、`www/` 等 | 内置 Web 运行环境，支持适用的 Asar 包；v1/v2 会话注入 NW.js 兼容层（外链脚本），受第 11 节条目约束 |
 | EasyRPG | 根目录的 `RPG_RT.ldb` + `RPG_RT.lmt`，或 `Easy_RT.edb` + `Easy_RT.emt`（文件名不区分大小写） | 外置宿主 APK（`SIRENA-Core/Tyranor-Next-EasyRPG`，包名 `com.tyranor.next.easyrpg`） |
@@ -259,6 +260,7 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 - 单游戏 Winlator 设置提供三种运行模式：跟随全局（默认）、跟随容器、自定义。跟随容器以全局设置为基线，仅清空六个图形/运行参数，容器 ID/名称先继承全局、再由逐游戏值覆盖。**模式推断**按 1.61 的 `null / "" / 值` 语义（空串 = 显式不下发，不等同于未覆盖）；切换运行模式不会清除另一种模式已填的参数（以 `winlator_mode` 为准，切回可恢复）；「跟随容器」是本版本新增的显式语义，六空记录升级后 `save` 固定为 `false`（1.61 会继承记录或全局的 `save`，差异只在是否把配置写回容器），保存过的模式以保存值为准。
 - 容器匹配遵循「ID 优先于名称」：两者都覆盖时以 ID 为准；**只覆盖名称时会清除继承的全局 ID**（置 0 不下发），否则继承的 ID 会让名称覆盖失效。该行为是 1.61 未定义、本版本明确的新规则。
 - 不同引擎提供适用的内核/版本、编码、字体、渲染、存档位置或兼容参数；PC 游戏支持 Winlator 全局与单游戏参数覆盖，安卓游戏不提供引擎参数配置。
+- SoftPAL 提供文本编码（`sena_nls`：`sjis` 默认 / `gbk` / `utf8`）、游戏语言（`sena_lang`：`jp` 默认 / `cn` / `tc`）、整数倍缩放（`sena_integer_scale`，默认关闭）与调试日志（`sena_debug`，默认关闭）四项全局设置，均支持单游戏覆盖。不提供音量、分辨率或独立存档开关；存档固定由游戏目录 `save/` 承担。
 - Web 宿主支持统一虚拟按键与手柄映射、按键方案导入/导出与全屏编辑；方案按归一化视口保存。默认虚拟按键 MV/MZ 开、Tyrano/VN/WebOther 关；Web 手柄映射默认开。
 - Tyrano Web 宿主在 `ScreenRatio=fix` 时于运行时把游戏的 `ScreenCentering` 收敛为 true，按引擎自带的居中路径（4.x `fitBaseSize` / 5.x `_fitBaseSize`）处理；`vchat` 与 `useCamera` 模式保留引擎的关闭决定。桌面导出可能写入的 `false` 不再导致宽屏手机左对齐、右侧单边黑边。
 - 共用画质滤镜链最多 **8** 节点，支持添加、移除、排序与参数配置；单游戏切换跟随全局后保留自定义链。滤镜预设含纯重采样的 Bilinear / Bicubic 与带抗振铃强度（缺省 0.5）的 Lanczos，按性能开销排序；参数细节见 [共用画质滤镜链](docs/graphics-filters.md)。
@@ -335,6 +337,7 @@ MAGES. 引擎（经开源重新实现项目 impacto）由外置 Impacto 宿主 A
 - MV/MZ 存档互通默认关闭，支持全局/单游戏设置；开启后启动前与回前台进行双向同步，并等待引擎会话结束。按槽位比较时间与哈希；删除副本隔离到 `deleted/`，同步清单损坏时中止文件修改。
 - Ethornell 的 App 存档管理已开放，生效目录为 `<游戏根>/savedata`，提供备份/恢复/删除；运行时的 `UserData/**`、`BGI.gdb`、`BGI####.cad`、顶层 `BGIError.txt` 和 `bgi-resource/savedata/**` 相对路径位于该目录中，不自动导入资源根原有的 `UserData`，不承诺 PC 存档格式互通。旧私有数据在启动或存档操作前一次性迁入，不覆盖目标同名文件，完成后删档不会再次恢复旧数据；旧源保留以防迁移冲突。游戏目录不可用或不可写时失败，不回退私有目录；移除游戏库条目不删除游戏目录内的存档。
 - Ethornell 游戏目录内 user-root 的 ZIP 导入/导出另受 native 原子写上限约束：单个文件不得超过 **64 MiB**；超限返回类型化 `SAVE_FILE_TOO_LARGE`，导入不替换旧存档，导出不先截断目标。ZIP 总量 **1 GiB** 预算不等于该 native 单次写上限。
+- SoftPAL 的 App 存档管理固定指向 `<游戏根>/save/`（上游写入 `saveNNN.dat`、`continue.dat` 与 `sena_rs/*`），提供导出、导入与删除；旧档按上游读取范围只读兼容 `*.sav`、`data/`、`存档/`、`补丁/存档/` 与 `patch/save/`，不迁移、不改写到这些位置。**不接管独立存档**，游戏根不可写时返回类型化启动失败。若 `save` 路径被文件占用，App 存档管理标记为不可用。WebDAV 同步沿用统一存档接口与 `:sena` 的通用宿主忙碌探测。
 
 ### 存档同步（WebDAV）
 
@@ -423,6 +426,14 @@ Ethornell 宿主菜单的「游戏菜单」（右键）与「回看」（向上�
 游戏目录 `savedata/` user-root、文件白名单与回退行为仍按 native FilePolicy 约束。通过别名查找的用户槽位若在 `savedata` 中缺失，不会回退读取资源中的同名槽位；普通资源及命名归档继续走原路径。验收范围包括槽位保存、界面识别、立即读回与退出后重开读回；宿主文件打开钩子不是此修复的一部分。
 
 存档或 `BGI.gdb` 中的字体编号可能来自 Windows 字体枚举而超出宿主内置字体表。游戏脚本文本绘制路径对未登记的非负字体编号不再中止，继续以宿主字体渲染；该编号不匹配命名字体变换，按默认度量处理。负值、测量（91:9B/92:99）与注册路径不适用此容忍，仍按未登记返回原错误。字体 intern 与命名注册保持严格语义。`B0:CF` 仍清空字体文件资源缓存，但不重置已登记的字体 id 表。原生子窗口文本（B0:1A）与输入框（B0:20）的字体校验仍严格。加载存档后继续绘制依赖此行为，宿主不修改存档内的字体编号。
+
+SoftPAL 以 sena-rs 重实现承载，属实验接入，兼容性未验收。运行库身份以 `engine/src/main/jniLibs/arm64-v8a/libsena.provenance.json` 为准；`tools/sena/verify_provenance.py` 校验库字节与 SHA-256、本地补丁、API 26 note、16 KB LOAD 对齐、仅系统库的 `DT_NEEDED` 与 13 个 `sena_android_*` 及 `sena_host_set_audio_paused` / `sena_host_key` / `sena_host_mouse_button` 导出。静态校验与预编译来源不证明设备行为或商业游戏兼容性。
+
+SoftPAL 扫描在已有引擎规则均未命中时按以下顺序匹配：`data/archive.dat`（96）→ 根 `archive.dat` 或 `Script.src`（92）→ `data.pac`/`csv.pac` 配合根 `koikake.exe` 或 `PAL.dll`（90）→ `File/Text/Mem/Point.dat` 四类中至少三类（86）。`SYSTEM.INI` 不作为判据；`data/`、`dll/` 等子目录中的同名文件不满足 90 分支。Koikake 真实样本覆盖 90 分支，96/92/86 目前只有合成夹具覆盖。
+
+宿主按入场朝向锁定横屏，再次打开同一游戏回到原会话，启动另一款 SoftPAL 游戏时显示提示并保留原会话。普通场景在 2 秒内连续按两次返回退出。消息框的返回键确认当前消息。触摸从画面拖至留黑区域后松手时，宿主取消该触点。宿主使用游戏 URI 识别输入重映射和前台游玩时长，在暂停时同步写入时长检查点。
+
+上游没有暂停渲染的完整 pause/mute ABI；本地补丁 `tools/sena/patches/0001-audio-master-mute.patch` 暴露 `sena_host_set_audio_paused`，仅静音/恢复混音器主轨并保留播放进度与游戏音量状态。宿主在 `onPause` 静音、`onResume` 恢复，其余音频行为（如完整时钟暂停）仍受上游边界限制。
 
 ## 11. 回归验收清单
 

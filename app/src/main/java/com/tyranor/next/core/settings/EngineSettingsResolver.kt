@@ -294,6 +294,26 @@ object EngineSettingsResolver {
                 str(PerGameSettingsStore.F_FVP_FONT),
                 EngineSettingsStore.getFvpFont(app),
             ),
+            senaNls = EffectiveEngineSettings.resolveAllowed(
+                str(PerGameSettingsStore.F_SENA_NLS),
+                EngineSettingsStore.getSenaNls(app),
+                EngineSettingsStore.SENA_NLS_VALUES,
+                EngineSettingsStore.SENA_NLS_SJIS,
+            ),
+            senaLang = EffectiveEngineSettings.resolveAllowed(
+                str(PerGameSettingsStore.F_SENA_LANG),
+                EngineSettingsStore.getSenaLang(app),
+                EngineSettingsStore.SENA_LANG_VALUES,
+                EngineSettingsStore.SENA_LANG_JP,
+            ),
+            senaIntegerScale = EffectiveEngineSettings.resolveBool(
+                bool(PerGameSettingsStore.F_SENA_INTEGER_SCALE),
+                EngineSettingsStore.isSenaIntegerScale(app),
+            ),
+            senaDebug = EffectiveEngineSettings.resolveBool(
+                bool(PerGameSettingsStore.F_SENA_DEBUG),
+                EngineSettingsStore.isSenaDebug(app),
+            ),
             xs35ScopedSaveDir = EffectiveEngineSettings.resolveBool(
                 bool(PerGameSettingsStore.F_XSYS35_SCOPED_SAVE_DIR),
                 EngineSettingsStore.isXs35ScopedSaveDir(app),
@@ -476,6 +496,14 @@ data class ResolvedEngineSettings(
     val fvpTextHidpi: Boolean,
     /** FVP 生效自定义字体路径（空 = 跟随游戏默认；非空 = App 私有字体绝对路径，强制生效）。 */
     val fvpFont: String,
+    /** SoftPAL 生效文本编码（sjis/gbk/utf8；创建引擎时固定，改动需重启本局）。 */
+    val senaNls: String = EngineSettingsStore.SENA_NLS_SJIS,
+    /** SoftPAL 生效界面语言（jp/cn/tc；默认 jp，不沿用上游 Android 的 CN 默认值）。 */
+    val senaLang: String = EngineSettingsStore.SENA_LANG_JP,
+    /** SoftPAL 生效整数倍缩放开关（仅宿主呈现）。 */
+    val senaIntegerScale: Boolean = false,
+    /** SoftPAL 生效调试日志开关。 */
+    val senaDebug: Boolean = false,
     /** System35 生效「独立存档」开关（默认开；目录 = `<外部存储>/save/<safeSaveName>`）。 */
     val xs35ScopedSaveDir: Boolean,
     /** System35 生效渲染后端（auto/opengl/software；auto 不传 `-renderer`）。 */

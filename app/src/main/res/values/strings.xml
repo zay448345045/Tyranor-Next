@@ -315,6 +315,19 @@
     <string name="engine_settings_fvp_system_font_summary">使用系统 CJK 字体补足游戏字体缺失的字形（中文汉化推荐开启）</string>
     <string name="engine_settings_fvp_text_hidpi_title">文本高分辨率渲染</string>
     <string name="engine_settings_fvp_text_hidpi_summary">按屏幕缩放栅格化文本，高分屏更清晰</string>
+    <string name="engine_settings_softpal_title">SoftPAL引擎设置</string>
+    <string name="engine_settings_softpal_nls_title">文本编码</string>
+    <string name="engine_settings_softpal_nls_sjis">Shift-JIS（日文原版）</string>
+    <string name="engine_settings_softpal_nls_gbk">GBK（简体汉化）</string>
+    <string name="engine_settings_softpal_nls_utf8">UTF-8</string>
+    <string name="engine_settings_softpal_lang_title">界面语言</string>
+    <string name="engine_settings_softpal_lang_jp">日本語</string>
+    <string name="engine_settings_softpal_lang_cn">简体中文</string>
+    <string name="engine_settings_softpal_lang_tc">繁體中文</string>
+    <string name="engine_settings_softpal_integer_scale_title">整数倍缩放</string>
+    <string name="engine_settings_softpal_integer_scale_summary">仅在整数倍时放大画面，保持像素清晰（黑边由宿主补齐）</string>
+    <string name="engine_settings_softpal_debug_title">调试日志</string>
+    <string name="engine_settings_softpal_debug_summary">输出逐帧耗时与宿主状态，仅供排查问题</string>
     <string name="engine_settings_xsys35_title">System35引擎设置</string>
     <string name="engine_settings_xsys35_renderer_title">渲染后端</string>
     <string name="engine_settings_xsys35_renderer_auto">自动</string>
@@ -420,6 +433,7 @@
     <string name="engine_settings_ppsspp_version_gold">黄金版</string>
     <string name="engine_settings_ppsspp_note">跳转 PSP 游戏时使用所选版本；黄金版为付费版，需自行安装。</string>
     <string name="engine_settings_fvp_note">修改文本编码后需重新进入游戏生效；存档位于游戏目录 save/。</string>
+    <string name="engine_settings_softpal_note">SoftPAL 不接管独立存档：存档由游戏目录 save/ 承担（含 continue.dat 与 sena_rs/）；修改编码或语言后需重新进入游戏生效。</string>
     <string name="engine_settings_fvp_font_title">自定义字体</string>
     <string name="engine_settings_fvp_font_follow">跟随游戏默认</string>
     <string name="engine_settings_fvp_font_hint">仅对 FVP 生效；TTC 使用首个字面；缺字由系统字体回退兜底；修改后需重新进入游戏。</string>
@@ -1841,6 +1855,8 @@
     <string name="launch_cmvs_font_unavailable">CMVS 字体不可用，请选择字体</string>
     <string name="launch_cmvs_vulkan_unavailable">当前设备不支持 Vulkan，无法启动 CMVS</string>
     <string name="launch_cmvs_already_running">已有 CMVS 游戏在运行，请先存档并退出后再启动</string>
+    <string name="launch_softpal_save_location_unavailable">SoftPAL 需要在游戏目录中写入 save/，请确认游戏目录可写且 save/ 可以用作存档目录</string>
+    <string name="launch_softpal_already_running">已有 SoftPAL 游戏在运行，请先存档并退出后再启动新游戏</string>
     <string name="engine_settings_cmvs_title">CMVS引擎设置</string>
     <string name="cmvs_profile_title">启动配置</string>
     <string name="cmvs_profile_summary">选择作品后直接使用对应配置启动，跳过游戏哈希识别</string>

@@ -375,6 +375,9 @@ class GameSaveManager(private val context: Context) {
                 R.string.save_location_engine_game_dir,
                 true,
             )
+            // SoftPAL（sena-rs）：上游固定写游戏目录 save/（saveNNN.dat / continue.dat / sena_rs/*），
+            // 无 save-root 参数；可写性以游戏根为准（启动前置同样以根可写为门槛）。
+            EngineType.SOFTPAL -> softpalSaveLocation(File(root))
             // System35（xsystem35）：独立存档开（默认）→ 应用外部存档目录；关闭 → `<生效游戏目录>/save`。
             // 目录推导与启动侧 ensureXs35SaveDir / XS35_SAVE_DIR 共用 Xs35Paths（单一实现，禁止两侧各自推导）。
             EngineType.XSYS35 -> {
@@ -1331,13 +1334,31 @@ class GameSaveManager(private val context: Context) {
             EngineType.KIRIKIRI, EngineType.ONS, EngineType.TYRANO, EngineType.RPG_MV, EngineType.RPG_MZ,
             EngineType.ARTEMIS, EngineType.SIGLUS, EngineType.REALLIVE, EngineType.AVG32, EngineType.UK2,
             EngineType.FVP, EngineType.XSYS35, EngineType.XSYS4, EngineType.YURIS, EngineType.ETHORNELL,
-            EngineType.CMVS, EngineType.SYSTEMNNN, EngineType.EASYRPG -> true
+            EngineType.CMVS, EngineType.SYSTEMNNN, EngineType.EASYRPG, EngineType.SOFTPAL -> true
             else -> false
         }
 
         internal fun easyRpgSaveLocation(gameRoot: File?): SaveLocation = when (gameRoot) {
             null -> SaveLocation(null, R.string.save_error_resolve_game_dir, false)
             else -> SaveLocation(File(gameRoot, "saves"), R.string.save_location_engine_game_dir, true)
+        }
+
+        /**
+         * SoftPAL（sena-rs）存档位置：上游无 save-root ABI，固定 `<游戏根>/save`；
+         * 游戏根和已有的存档目录均须可写，启动前置复用此判断。
+         * 不创建目录——首次启动由引擎自行落盘，管理页只读解析。
+         */
+        internal fun softpalSaveLocation(gameRoot: File?): SaveLocation = when (gameRoot) {
+            null -> SaveLocation(null, R.string.save_error_resolve_game_dir, false)
+            else -> {
+                val saveDir = File(gameRoot, "save")
+                val writableSaveDir = !saveDir.exists() || (saveDir.isDirectory && saveDir.canWrite())
+                SaveLocation(
+                    saveDir,
+                    R.string.save_location_engine_game_dir,
+                    gameRoot.isDirectory && gameRoot.canWrite() && writableSaveDir,
+                )
+            }
         }
 
         internal fun renpySaveLocation(gameRoot: File?, sdkInt: Int): SaveLocation = when {

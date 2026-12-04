@@ -302,6 +302,7 @@ object GamePlaytimeRuntime {
                 else -> null
             }
             "com.core.fvp.FvpActivity" -> EngineType.FVP
+            "com.core.sena.SenaActivity" -> EngineType.SOFTPAL
             "com.core.ethornell.EthornellActivity" -> EngineType.ETHORNELL
             "com.core.xsys35.Xs35Activity" -> EngineType.XSYS35
             "com.core.xsys4.Xs4Activity" -> EngineType.XSYS4

@@ -1,5 +1,7 @@
 package com.tyranor.next.core.game.save
 
+import com.tyranor.next.R
+import com.tyranor.next.core.engine.EngineType
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -8,6 +10,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -17,6 +20,38 @@ import org.junit.rules.TemporaryFolder
 class GameSaveManagerMirrorFilterTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder(File(System.getProperty("java.io.tmpdir")).canonicalFile)
+
+    @Test
+    fun softpalUsesGameLocalSaveDirectoryAndSupportsFileSaves() {
+        // SoftPAL has no save-root ABI: upstream always writes <game root>/save.
+        // The context-free helper mirrors easyRpgSaveLocation/renpySaveLocation so the
+        // resolveSaveLocation branch can be asserted on the JVM.
+        for (sdkInt in listOf(26, 29, 36)) {
+            assertTrue(GameSaveManager.supportsFileSaves(EngineType.SOFTPAL, sdkInt))
+        }
+
+        val root = temporaryFolder.newFolder("softpal-save")
+        val location = GameSaveManager.softpalSaveLocation(root)
+        assertTrue(location.available)
+        assertEquals(File(root, "save"), location.directory)
+        assertEquals(R.string.save_location_engine_game_dir, location.descriptionRes)
+        // Resolution must not create the directory before the first game launch.
+        assertFalse(location.directory!!.exists())
+
+        val missing = GameSaveManager.softpalSaveLocation(null)
+        assertFalse(missing.available)
+        assertNull(missing.directory)
+        assertEquals(R.string.save_error_resolve_game_dir, missing.descriptionRes)
+    }
+
+    @Test
+    fun softpalSaveLocationIsUnavailableWhenAFileOccupiesTheSavePath() {
+        val root = temporaryFolder.newFolder("softpal-save-conflict")
+        val saveFile = root.resolve("save").apply { writeText("existing file") }
+
+        assertFalse(GameSaveManager.softpalSaveLocation(root).available)
+        assertEquals("existing file", saveFile.readText())
+    }
 
     @Test
     fun mirrorForcedListAndExportExcludeNestedEmptyPlaceholders() {

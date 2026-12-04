@@ -38,6 +38,7 @@ object GamePlaytimeRepository {
         EngineType.AVG32,
         EngineType.UK2,
         EngineType.FVP,
+        EngineType.SOFTPAL,
         EngineType.ETHORNELL,
         EngineType.CMVS,
         EngineType.SYSTEMNNN,

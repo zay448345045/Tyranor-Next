@@ -39,6 +39,7 @@ enum class EngineType(val displayName: String, val abbr: String, val isManual: B
     PSP("PSP", "PSP"),
     NINTENDO_SWITCH("Nintendo Switch", "NS"),
     CMVS("CMVS", "CMVS"),
+    SOFTPAL("SoftPAL", "SPAL"),
     UNKNOWN("Unknown", "UNK"),
     GODOT3("Godot 3", "GD3"),
     GODOT4("Godot 4", "GD4");

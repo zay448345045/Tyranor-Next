@@ -1,0 +1,43 @@
+SoftPAL / sena-rs third-party notices
+=====================================
+
+This directory accompanies libsena.so, the SoftPAL engine runtime consumed by
+TyranorNext. The prebuilt library is built from a user fork of the sena-rs
+project:
+
+  Source repository: https://github.com/Weiss-UltimateSavior/sena-rs
+  Source revision:   5ea58b0a02bd591b0267c8b48b6969147c76ccd3 (plus the local
+                     audio master-mute patch recorded in
+                     engine/src/main/jniLibs/arm64-v8a/libsena.provenance.json)
+  License:           Mozilla Public License 2.0 (MPL-2.0)
+
+The full MPL-2.0 text is provided in LICENSE-MPL-2.0.txt next to this file.
+Source code for the MPL-2.0 covered components is available from the
+repository above at the pinned revision.
+
+Embedded font
+-------------
+The runtime embeds an MS PGothic TrueType font (crates/pal-vm/src/default.ttf)
+that originates from the upstream sena-rs project and is redistributed inside
+libsena.so. It is used as the fallback CJK font on Android because the system
+font candidate list does not include Android font paths. Copyright for the
+font belongs to RICOH / RYOBI IMAGIX; the font metadata carries the Microsoft
+standard font license (installable-embedding flag 0x0008). The font is kept
+unmodified. Redistribution is accepted as-is for this build; any future
+distribution-policy change (for example a storefront requiring a font license)
+must re-evaluate this decision instead of silently stripping or replacing the
+font.
+
+kira audio library
+------------------
+sena-rs vendors kira 0.12.1 (vendor/kira) for audio playback and mixing. kira
+is dual-licensed under MIT OR Apache-2.0:
+
+  Copyright 2021 Andrew Minnich
+  MIT License and Apache License 2.0
+
+Other bundled components
+------------------------
+- wgpu, winit, softbuffer, ab_glyph, encoding_rs, plmpeg and the remaining
+  Rust crates keep their upstream licenses as declared by the sena-rs
+  workspace (see the source repository's Cargo metadata).

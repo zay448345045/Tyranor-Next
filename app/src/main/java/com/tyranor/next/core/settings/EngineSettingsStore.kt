@@ -80,6 +80,11 @@ object EngineSettingsStore {
 
     // CMVS（cmvs-rs）应用级字体；路径必须位于 App 私有 files/fonts/，face 为字体集合索引
     const val KEY_CMVS_FONT = "cmvs_font"
+    // SoftPAL（sena-rs）应用级默认（文本编码 / 界面语言 / 整数倍缩放 / 调试日志）
+    const val KEY_SENA_NLS = "sena_nls"
+    const val KEY_SENA_LANG = "sena_lang"
+    const val KEY_SENA_INTEGER_SCALE = "sena_integer_scale"
+    const val KEY_SENA_DEBUG = "sena_debug"
     private const val KEY_SYSTEMNNN_FULLSCREEN = "systemnnn_fullscreen"
     private const val KEY_SYSTEMNNN_READING_SIZE = "systemnnn_reading_size"
     private const val KEY_SYSTEMNNN_EXE_ANALYSIS = "systemnnn_exe_analysis"
@@ -508,6 +513,24 @@ object EngineSettingsStore {
         FVP_NLS_SJIS,
         FVP_NLS_GBK,
         FVP_NLS_UTF8,
+    )
+
+    // SoftPAL 文本编码与界面语言取值（创建引擎时固定，改动后需重启本局）
+    const val SENA_NLS_SJIS = "sjis"
+    const val SENA_NLS_GBK = "gbk"
+    const val SENA_NLS_UTF8 = "utf8"
+    val SENA_NLS_VALUES: Set<String> = linkedSetOf(
+        SENA_NLS_SJIS,
+        SENA_NLS_GBK,
+        SENA_NLS_UTF8,
+    )
+    const val SENA_LANG_JP = "jp"
+    const val SENA_LANG_CN = "cn"
+    const val SENA_LANG_TC = "tc"
+    val SENA_LANG_VALUES: Set<String> = linkedSetOf(
+        SENA_LANG_JP,
+        SENA_LANG_CN,
+        SENA_LANG_TC,
     )
 
     // System35 渲染后端取值（auto 不传 -renderer，交由 SDL 自动探测；opengl = GLES2，software 兜底）
@@ -978,6 +1001,26 @@ object EngineSettingsStore {
     fun setFvpFont(c: Context, v: String?) =
         prefs(c).edit().putString(KEY_FVP_FONT, normalizeFvpFont(v)).apply()
     fun normalizeFvpFont(v: String?): String = v?.trim().orEmpty()
+
+    // ---------- SoftPAL（sena-rs） ----------
+    fun getSenaNls(c: Context): String =
+        normalizeSenaNls(prefs(c).getString(KEY_SENA_NLS, SENA_NLS_SJIS))
+    fun setSenaNls(c: Context, v: String) =
+        prefs(c).edit().putString(KEY_SENA_NLS, normalizeSenaNls(v)).apply()
+    fun normalizeSenaNls(v: String?): String =
+        v?.trim()?.lowercase()?.takeIf { it in SENA_NLS_VALUES } ?: SENA_NLS_SJIS
+    fun getSenaLang(c: Context): String =
+        normalizeSenaLang(prefs(c).getString(KEY_SENA_LANG, SENA_LANG_JP))
+    fun setSenaLang(c: Context, v: String) =
+        prefs(c).edit().putString(KEY_SENA_LANG, normalizeSenaLang(v)).apply()
+    fun normalizeSenaLang(v: String?): String =
+        v?.trim()?.lowercase()?.takeIf { it in SENA_LANG_VALUES } ?: SENA_LANG_JP
+    fun isSenaIntegerScale(c: Context): Boolean = prefs(c).getBoolean(KEY_SENA_INTEGER_SCALE, false)
+    fun setSenaIntegerScale(c: Context, b: Boolean) =
+        prefs(c).edit().putBoolean(KEY_SENA_INTEGER_SCALE, b).apply()
+    fun isSenaDebug(c: Context): Boolean = prefs(c).getBoolean(KEY_SENA_DEBUG, false)
+    fun setSenaDebug(c: Context, b: Boolean) =
+        prefs(c).edit().putBoolean(KEY_SENA_DEBUG, b).apply()
 
     // ---------- SystemNNN ----------
     val SYSTEMNNN_READING_SIZES: List<Int> = SystemNnnHost.READING_SIZES

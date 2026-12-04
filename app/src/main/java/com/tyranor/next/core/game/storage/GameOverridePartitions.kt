@@ -100,6 +100,11 @@ internal object GameOverridePartitions {
     const val KEY_FVP_SYSTEM_FONT = "fvp_system_font"
     const val KEY_FVP_TEXT_HIDPI = "fvp_text_hidpi"
     const val KEY_FVP_FONT = "fvp_font"
+    // SoftPAL 无独立分区：四项覆盖同样随 tyrano 分区持久化（与 PerGameSettingsStore.F_SENA_* 字面量锚定）
+    const val KEY_SENA_NLS = "sena_nls"
+    const val KEY_SENA_LANG = "sena_lang"
+    const val KEY_SENA_INTEGER_SCALE = "sena_integer_scale"
+    const val KEY_SENA_DEBUG = "sena_debug"
     // System35 无独立分区：四项覆盖随 tyrano 分区持久化（与 PerGameSettingsStore.F_XSYS35_* 字面量锚定）
     const val KEY_XSYS35_SCOPED_SAVE_DIR = "xsys35_scoped_save_dir"
     const val KEY_XSYS35_RENDERER = "xsys35_renderer"
@@ -234,6 +239,7 @@ internal object GameOverridePartitions {
         KEY_FB_NLS,
         KEY_ETHORNELL_NLS, KEY_ETHORNELL_FONT, KEY_CMVS_FONT, KEY_CMVS_PROFILE,
         KEY_FVP_NLS, KEY_FVP_SYSTEM_FONT, KEY_FVP_TEXT_HIDPI, KEY_FVP_FONT,
+        KEY_SENA_NLS, KEY_SENA_LANG, KEY_SENA_INTEGER_SCALE, KEY_SENA_DEBUG,
         KEY_XSYS35_SCOPED_SAVE_DIR, KEY_XSYS35_RENDERER,
         KEY_XSYS35_INTEGER_SCALE, KEY_XSYS35_MUTE_UNFOCUS,
         KEY_XSYS4_SCOPED_SAVE_DIR, KEY_XSYS4_ENCODING,

@@ -29,6 +29,9 @@
     <string name="engine_launch_failed">起動に失敗しました</string>
     <string name="engine_return_and_retry">戻ってからもう一度お試しください</string>
     <string name="engine_another_game_running">別のゲームが実行中です。セーブして終了してから、新しいゲームを起動してください。</string>
+    <string name="sena_host_library_missing">SoftPAL の起動に失敗しました：ランタイムライブラリが見つからないか準備できていません</string>
+    <string name="sena_host_create_failed">SoftPAL の起動に失敗しました：エンジンの初期化に失敗しました</string>
+    <string name="sena_host_invalid_launch">SoftPAL の起動に失敗しました：起動パラメータが無効です。ローカルのゲームフォルダーを選択し直してください</string>
 
     <string name="engine_tyrano_empty_game_directory">Tyrano の起動に失敗しました：ゲームフォルダーが空です</string>
     <string name="engine_tyrano_unwritable_save_directory">Tyrano の起動に失敗しました：セーブフォルダーに書き込めません</string>

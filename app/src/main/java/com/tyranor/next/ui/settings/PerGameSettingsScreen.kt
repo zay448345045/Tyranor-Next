@@ -133,6 +133,50 @@ import com.tyranor.next.ui.common.notice.AppNotice
  * 单游戏（应用级）引擎设置页。每项基于「覆盖 ?: 全局」，可单独切回“跟随全局”。
  * 顶部右侧保存图标提交覆盖；左上返回。
  */
+/** SoftPAL 单游戏草稿：合并为单个 holder，避免父 Composable 的拆分 lambda 捕获过多状态。 */
+private class SenaOverrideDraft(
+    initialNls: String?,
+    initialLang: String?,
+    initialIntegerScale: Boolean?,
+    initialDebug: Boolean?,
+) {
+    var nls by mutableStateOf(initialNls)
+    var lang by mutableStateOf(initialLang)
+    var integerScale by mutableStateOf(initialIntegerScale)
+    var debug by mutableStateOf(initialDebug)
+}
+
+@Composable
+private fun SenaPerGameSettingsSection(draft: SenaOverrideDraft) {
+    val ctx = LocalContext.current
+    val globalNls = EngineSettingsStore.getSenaNls(ctx)
+    val globalLang = EngineSettingsStore.getSenaLang(ctx)
+    val globalIntegerScale = EngineSettingsStore.isSenaIntegerScale(ctx)
+    val globalDebug = EngineSettingsStore.isSenaDebug(ctx)
+    val nlsMap = listOf(
+        EngineSettingsStore.SENA_NLS_SJIS to stringResource(R.string.engine_settings_softpal_nls_sjis),
+        EngineSettingsStore.SENA_NLS_GBK to stringResource(R.string.engine_settings_softpal_nls_gbk),
+        EngineSettingsStore.SENA_NLS_UTF8 to stringResource(R.string.engine_settings_softpal_nls_utf8),
+    ).toMap()
+    val langMap = listOf(
+        EngineSettingsStore.SENA_LANG_JP to stringResource(R.string.engine_settings_softpal_lang_jp),
+        EngineSettingsStore.SENA_LANG_CN to stringResource(R.string.engine_settings_softpal_lang_cn),
+        EngineSettingsStore.SENA_LANG_TC to stringResource(R.string.engine_settings_softpal_lang_tc),
+    ).toMap()
+    SectionCard("SoftPAL") {
+        OverrideChoice(stringResource(R.string.engine_settings_softpal_nls_title), nlsMap, globalNls, draft.nls) { draft.nls = it }
+        OverrideChoice(stringResource(R.string.engine_settings_softpal_lang_title), langMap, globalLang, draft.lang) { draft.lang = it }
+        OverrideSwitch(stringResource(R.string.engine_settings_softpal_integer_scale_title), globalIntegerScale, draft.integerScale) { draft.integerScale = it }
+        OverrideSwitch(stringResource(R.string.engine_settings_softpal_debug_title), globalDebug, draft.debug) { draft.debug = it }
+        Text(
+            stringResource(R.string.engine_settings_softpal_note),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+    }
+}
+
 @Composable
 fun PerGameSettingsScreen(game: ScanGame) {
     val ctx = LocalContext.current
@@ -243,6 +287,14 @@ private fun PerGameSettingsView(
     }
     var fvpSystemFont by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_FVP_SYSTEM_FONT)) }
     var fvpTextHidpi by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_FVP_TEXT_HIDPI)) }
+    val senaDraft = remember(gid) {
+        SenaOverrideDraft(
+            PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_SENA_NLS),
+            PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_SENA_LANG),
+            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SENA_INTEGER_SCALE),
+            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SENA_DEBUG),
+        )
+    }
     var ppssppVersion by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_PPSSPP_VERSION)) }
     var webShellPort by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WEB_SHELL_PORT)) }
     var fvpFont by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_FVP_FONT)) }
@@ -930,6 +982,21 @@ private fun PerGameSettingsView(
         PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_PPSSPP_VERSION, ppssppVersion)
         PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_WEB_SHELL_PORT, webShellPort)
         PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_FVP_FONT, fvpFont)
+        // SoftPAL：非法取值不落盘（下拉只给白名单值，这里再按全局同款归一化兜底）
+        PerGameSettingsStore.setStr(
+            ctx,
+            gid,
+            PerGameSettingsStore.F_SENA_NLS,
+            senaDraft.nls?.takeIf { it in EngineSettingsStore.SENA_NLS_VALUES },
+        )
+        PerGameSettingsStore.setStr(
+            ctx,
+            gid,
+            PerGameSettingsStore.F_SENA_LANG,
+            senaDraft.lang?.takeIf { it in EngineSettingsStore.SENA_LANG_VALUES },
+        )
+        PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_SENA_INTEGER_SCALE, senaDraft.integerScale)
+        PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_SENA_DEBUG, senaDraft.debug)
         PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_XSYS35_SCOPED_SAVE_DIR, xs35Scoped)
         PerGameSettingsStore.setStr(
             ctx,
@@ -1689,6 +1756,9 @@ private fun PerGameSettingsView(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             )
                         }
+                    }
+                    EngineType.SOFTPAL -> item {
+                        SenaPerGameSettingsSection(senaDraft)
                     }
                     EngineType.CMVS -> item {
                         SectionCard("CMVS") {

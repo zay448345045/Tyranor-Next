@@ -237,6 +237,12 @@ private fun LaunchResult.Failure.toUserMessage(context: Context): String {
         LaunchResult.Failure.CmvsAlreadyRunning ->
             localized.getString(R.string.launch_cmvs_already_running)
 
+        LaunchResult.Failure.SenaSaveLocationUnavailable ->
+            localized.getString(R.string.launch_softpal_save_location_unavailable)
+
+        LaunchResult.Failure.SenaAlreadyRunning ->
+            localized.getString(R.string.launch_softpal_already_running)
+
         LaunchResult.Failure.AndroidAppMissing ->
             localized.getString(R.string.launch_android_app_missing)
 
