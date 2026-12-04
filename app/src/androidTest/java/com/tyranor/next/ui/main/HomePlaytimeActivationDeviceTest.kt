@@ -10,12 +10,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.playtime.GamePlaytimeDatabase
 import com.tyranor.next.core.game.playtime.PlaytimeCheckpointStore
+import com.tyranor.next.core.game.playtime.PlaytimeRecordEntity
 import com.tyranor.next.core.game.playtime.PlaytimeRecordSnapshot
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.TyranorNextTheme
@@ -32,11 +34,67 @@ import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 
-/** Imports synthetic checkpoints through the real home-page activation, without launching games. */
+/** Verifies home-page activation and display with synthetic persisted playtime. */
 class HomePlaytimeActivationDeviceTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun nativeHomeImportsOnSelectionAndReentryInEnhancedMode() = verifyActivation(enhanced = true)
+
+    @Test fun homeShowsModulePlaytimeOnlyWithImportedHistory() {
+        MotionDeviceAcceptance.require(enhanced = null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val oldStyle = AppSettingsStore.homeStyleState.value
+        val id = "module-home-${UUID.randomUUID()}"
+        val reported = ScanGame(
+            title = "Reported runtime game",
+            uri = "content://motion-review-fixture/$id",
+            engine = EngineType.RUNTIME_MODULE,
+            launchTarget = "",
+            runtimeModulePackage = "com.tyranor.runtime.example",
+        )
+        val unreported = reported.copy(title = "Unreported runtime game", uri = "${reported.uri}-unreported")
+        var game by mutableStateOf(reported)
+        val database = GamePlaytimeDatabase.get(context)
+        try {
+            compose.runOnUiThread {
+                AppSettingsStore.homeStyleState.value = AppSettingsStore.HOME_STYLE_NATIVE
+            }
+            compose.setContent {
+                TyranorNextTheme {
+                    HomeScreen(
+                        libraryState = MainLibraryUiState(games = listOf(game), recentGames = listOf(game), loaded = true),
+                        onGameUpdated = {},
+                        onGameDeleted = {},
+                        onRecentRemoved = {},
+                        onQuickLaunchToggle = { true },
+                    )
+                }
+            }
+            compose.onNodeWithText(reported.title).assertExists()
+            compose.onNodeWithText("0.2h").assertDoesNotExist()
+            runBlocking(Dispatchers.IO) {
+                database.records().merge(
+                    PlaytimeRecordEntity(id, id, reported.uri, durationMillis = 720_000L, sessionOrderMillis = 1L),
+                )
+            }
+            compose.waitUntil(5_000L) {
+                compose.onAllNodesWithText("0.2h").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.runOnIdle { game = reported.copy(engine = EngineType.UNKNOWN) }
+            compose.onNodeWithText("0.2h").assertExists()
+            compose.runOnIdle { game = unreported }
+            compose.onNodeWithText(unreported.title).assertExists()
+            compose.onNodeWithText("0.2h").assertDoesNotExist()
+        } finally {
+            database.openHelper.writableDatabase.execSQL(
+                "DELETE FROM playtime_records WHERE gameUri = ?",
+                arrayOf(reported.uri),
+            )
+            compose.runOnUiThread {
+                AppSettingsStore.homeStyleState.value = oldStyle
+            }
+        }
+    }
 
     private fun verifyActivation(enhanced: Boolean) {
         MotionDeviceAcceptance.require(enhanced = null)

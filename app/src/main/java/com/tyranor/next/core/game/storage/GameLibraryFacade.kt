@@ -129,6 +129,10 @@ object GameLibraryFacade {
             loadGamesLocked(context)
         }
 
+    /** Returns the current in-memory row without opening the library database on a cache miss. */
+    internal fun findCachedGame(uri: String): ScanGame? =
+        gamesCache?.firstOrNull { it.uri == uri }
+
     /** 在同一 `cacheLock` 下原子读取游戏列表与各条目当前绑定版本快照，消除刮削启动时的交错竞态。 */
     internal fun loadGamesWithBindingRevisions(
         context: Context,

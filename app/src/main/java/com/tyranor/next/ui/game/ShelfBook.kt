@@ -138,11 +138,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tyranor.next.R
 import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
-import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
+import com.tyranor.next.ui.common.RefreshRuntimeModulePlaytime
+import com.tyranor.next.ui.common.observeGamePlaytime
 import com.tyranor.next.core.game.playtime.GamePlaytimeStats
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.AppThemeColors
@@ -296,6 +296,7 @@ internal fun ShelfOpenBook(
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
             ) {
                 motion.BindWindow(scrimAlpha)
+                RefreshRuntimeModulePlaytime(game)
                 // 书是独立窗口、层级在解锁门之上：应用锁生效时立即收起
                 DismissOnAppLockEffect { motion.dismissImmediately() }
                 val screenshotOpen = screenshotViewer.hasImage
@@ -929,7 +930,6 @@ private fun ShelfBookPageBlock(
     onLeafSource: (ShelfBookTab) -> Unit,
 ) {
     val ribbon = androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.primary, com.tyranor.next.theme.ShelfRibbonDeep, 0.3f)
-    val context = LocalContext.current.applicationContext
     // 整本书正在起飞 / 落回 / 侧转 / 形变：书里每一页即便自己没翻，也在这段透视里逐帧被合成，
     // 需要贴着离屏纹理一起动（透视下整页宋体无法用字形图集，只能逐帧按轮廓重光栅化）。
     val wholeBookInMotion: () -> Boolean = {
@@ -940,8 +940,7 @@ private fun ShelfBookPageBlock(
             hinge = morph.hingeAngle,
         )
     }
-    val statsFlow = remember(context, game.uri) { GamePlaytimeRepository.observe(context, game.uri) }
-    val stats: GamePlaytimeStats? by statsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val stats = observeGamePlaytime(game)
     val clippedLeft = morph.isLeftBoardClipped
     val leftPaperVisible = morph.leftPaperAlpha > 0.5f
     val leftStack = BOOK_LEFT_STACK * morph.leftPaperAlpha

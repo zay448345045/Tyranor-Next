@@ -30,4 +30,24 @@ object RuntimeModuleContract {
 
     /** 当前主 App 支持的协议版本。 */
     const val PROTOCOL_VERSION = 1
+
+    private const val PLAYTIME_SUFFIX = ".tynplaytime"
+    private const val PLAYTIME_TEMP_SUFFIX = ".tmp"
+    private val playtimePackagePattern = Regex(
+        Regex.escape(PACKAGE_PREFIX) + "[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal fun playtimeFileName(packageName: String): String? =
+        packageName.takeIf { it.startsWith(PACKAGE_PREFIX) && playtimePackagePattern.matches(it) }
+            ?.plus(PLAYTIME_SUFFIX)
+
+    internal fun isReservedPlaytimeName(name: String): Boolean {
+        if (!name.startsWith(PACKAGE_PREFIX, ignoreCase = true)) return false
+        val publishedName = if (name.endsWith(PLAYTIME_TEMP_SUFFIX, ignoreCase = true)) {
+            name.dropLast(PLAYTIME_TEMP_SUFFIX.length)
+        } else name
+        return publishedName.endsWith(PLAYTIME_SUFFIX, ignoreCase = true) &&
+            playtimePackagePattern.matches(publishedName.dropLast(PLAYTIME_SUFFIX.length))
+    }
 }

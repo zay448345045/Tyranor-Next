@@ -91,11 +91,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
-import com.tyranor.next.core.engine.runtime.RuntimeModuleBindings
 import com.tyranor.next.core.game.playtime.GamePlaytimeRepository
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.storage.GameLibraryFacade
 import com.tyranor.next.core.settings.AppSettingsStore
+import com.tyranor.next.ui.common.formatPlaytimeHours
+import com.tyranor.next.ui.common.hasNativePlaytime
+import com.tyranor.next.ui.common.observeGamePlaytime
 import com.tyranor.next.theme.NavWhite
 import com.tyranor.next.theme.NavWhiteOverlay
 import com.tyranor.next.theme.PageSecondaryTextColor
@@ -535,15 +537,12 @@ private fun TabletRecentGames(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (selectedGame.supportsRecentPlaytime()) {
-                key(selectedGame.uri) {
-                    RecentGamePlaytime(
-                        gameUri = selectedGame.uri,
-                        color = PageSecondaryTextColor,
-                        textStyle = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
+            val stats = observeGamePlaytime(selectedGame)
+            RecentGamePlaytime(
+                duration = formatPlaytimeHours(stats?.totalMillis ?: 0L),
+                color = PageSecondaryTextColor,
+                textStyle = MaterialTheme.typography.bodyMedium,
+            )
             Spacer(Modifier.height(thumbnailSize + 8.dp))
         }
         TabletRecentCoverPager(
@@ -968,7 +967,9 @@ private fun RecentGameCard(
 
 @Composable
 private fun RecentGameDetails(game: ScanGame, modifier: Modifier = Modifier) {
-    val showPlaytime = game.supportsRecentPlaytime()
+    val stats = observeGamePlaytime(game)
+    val duration = formatPlaytimeHours(stats?.totalMillis ?: 0L)
+    val compactTitle = game.hasNativePlaytime() || duration != "0h"
     val titleStyle = MaterialTheme.typography.bodyMedium
     // 标题单行高度加上下各 12.5dp，随系统字体缩放。
     val panelHeight = with(LocalDensity.current) { titleStyle.lineHeight.toDp() } + 25.dp
@@ -984,21 +985,16 @@ private fun RecentGameDetails(game: ScanGame, modifier: Modifier = Modifier) {
     ) {
         Text(
             game.title,
-            style = if (showPlaytime) compactStyle else titleStyle,
+            style = if (compactTitle) compactStyle else titleStyle,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (showPlaytime) {
-            RecentGamePlaytime(
-                gameUri = game.uri,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textStyle = compactStyle,
-            )
-        }
+        RecentGamePlaytime(
+            duration = duration,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textStyle = compactStyle,
+        )
     }
 }
-
-private fun ScanGame.supportsRecentPlaytime(): Boolean =
-    GamePlaytimeRepository.supports(RuntimeModuleBindings.builtInSystemNnn(this).engine)
