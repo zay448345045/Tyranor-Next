@@ -10,6 +10,8 @@ build/
 .trae-html-share-packages/
 .zcode/
 .zcodeignore
+# 本地代码审核产物（报告、diff、临时基线）
+.review/
 
 # ===== IDE =====
 .idea/
