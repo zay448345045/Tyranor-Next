@@ -1609,7 +1609,7 @@
     <string name="graphics_filter_increase">+</string>
     <string name="ethornell_settings_title">Ethornell / BGI 设置</string>
     <string name="ethornell_error_session_busy">Ethornell 正在运行另一个游戏，或会话正在初始化/关闭。请先退出当前游戏再重试。</string>
-    <string name="ethornell_nls_title">图形文本编码</string>
+    <string name="ethornell_nls_title">剧情文本编码（回退）</string>
     <string name="ethornell_font_title">自定义字体</string>
     <string name="ethornell_font_default">使用引擎字体回退</string>
     <string name="ethornell_settings_note">编码仅影响图形文本，不改变资源名编码。修改后需重启游戏。存档保存在游戏目录的 savedata 文件夹中。</string>

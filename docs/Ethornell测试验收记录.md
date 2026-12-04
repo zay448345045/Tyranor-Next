@@ -1,5 +1,17 @@
 # Ethornell 测试验收记录
 
+## 2026-12-04 · f789215 运行库更新
+
+随包 arm64-v8a 库大小为 27,437,976 字节，SHA-256 为 `98215e365a80ac8e95800600266cbbe761aebf3db6f6113c9c1f89592e62cfce`。内嵌 revision 为 `f789215aec8197168f885632f5134f39ca501834`。用 NDK `28.0.13004108`、API 26、Rust `1.96.0` 和 `--locked` 构建。来源记录包含按顺序应用的七个补丁和 419 项构建输入，`dirty=true`。
+
+上游 Android C ABI 头文件与本项目逐字节一致。新旧库各有 15 个相同的 C ABI 导出，独立宿主 JNI 导出集合也一致。`verify_provenance.py --local-static` 通过，四个 ELF LOAD 段均为 16 KiB 对齐，`release_ready=false`。上游独立 App 的链接目录入口在 Java 层处理，TyranorNext 沿用既有启动契约。
+
+主机 Rust 测试共 1,013 项通过，14 项忽略。`ethornell-app` 588 项、`ethornell-mobile` 8 项、`ethornell-vm` 366 项、`ethornell-archive` 21 项、`ethornell-image` 30 项。Python 验证工具测试 80 项通过。
+
+App 的 65 项和 engine 的 98 项 Ethornell JVM 回归通过。隔离 Debug APK 与 androidTest APK 构建通过，APK 运行库分包及设备解压后的库均与随包 SHA-256 一致。设备 `build_info` 报告上表 revision、ABI v1 和 15 个导出，`RTLD_NOW` 加载成功。
+
+Lenovo TB375FC（Android 16 / API 36，arm64-v8a，4 KiB 页）使用 `com.tyranor.next.startuptest` 运行合成夹具。SJIS 轮 13 项通过并跳过 1 项可选商业样本，GBK 轮 9 项通过并跳过同一可选样本。范围覆盖 Surface 重挂、暂停恢复、正常退出再进入、私有与共享存储读写、Sys80 槽位以及公共存储写锁。该设备上 `flock` 返回 `ENOSYS`，OFD 锁成功，第二个描述符被拒绝，关闭后可重新取锁。商业游戏、API 26 与 16 KiB 设备运行本轮未验收。
+
 ## 2026-12-02 · 存档载入字体兼容修复（最终随包库）
 
 | 项目 | 本轮值 |

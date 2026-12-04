@@ -406,6 +406,8 @@ Hikarinagi 与 Bangumi OAuth 经 AppAuth 完成网页授权、回调校验及令
 
 Ethornell 已接入扫描、设置与内置宿主，仍属于实验运行时。当前 ABI、来源 revision、本地补丁与库身份以 `engine/src/main/jniLibs/arm64-v8a/libethornell.provenance.json` 为准；预编译来源与哈希检查不能证明商业游戏兼容性。
 
+运行库读取游戏根目录的 `config.toml`。`[game].system_nls` 控制归档名和系统字符串，默认 SJIS。`[game].nls` 控制 BCS 剧情字符串，显式配置优先于 App 的编码设置。缺少该项时，App 的 GBK 选项作为剧情回退，其余情况沿用系统编码。无效的 TOML 或编码配置会使宿主初始化失败。自动探测得到的 BP API 配置缓存存入 `savedata/.ethornell-api-profile-*.toml`，由存档管理按引擎内部文件保留。
+
 扫描与启动预检优先探测游戏根目录的 `system.arc`。该归档缺失或没有 `ipl._bp` 条目时，按上游顺序探测语言归档（如 `system.en.arc`、`system.cn.arc`），默认优先英语。探测要求 64 KiB 内有完整索引且启动条目非空。优先候选无法验证时停止探测，包括大小写重名、索引损坏或空启动条目。明确的 UK2 标记仍优先，实际归档读取由运行库负责。
 
 App 存档管理与 native 共用 `<游戏根>/savedata` user-root。宿主和 native 仅为这个固定子目录放行资源根与用户根的包含关系；其它重叠根、符号链接、资源写入和路径逃逸仍拒绝。共享存储不支持 `flock` 时，Android/Linux 宿主改用 OFD 非阻塞文件锁；锁被占用、权限错误或 OFD 同样不可用时仍拒绝启动，不跳过写入者排他保护。虚拟用户路径映射不等于 PC 存档格式转换，商业游戏内槽位保存/读回、字体、电影和长稳需分别验收。历史私有 user-root 的设备结果不代表新存储位置或当前产物已通过同样验收。

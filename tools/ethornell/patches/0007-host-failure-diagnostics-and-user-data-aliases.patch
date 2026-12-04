@@ -1,7 +1,8 @@
 diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/file_policy.rs
+index 25a4701..f4b351f 100644
 --- a/crates/ethornell-app/src/file_policy.rs
 +++ b/crates/ethornell-app/src/file_policy.rs
-@@ -11,6 +11,9 @@
+@@ -11,6 +11,9 @@ use std::{
  // Bounded, non-secret diagnostics. Do not embed any user path or upstream IO
  // message: the ABI may safely expose this numeric stage and errno only.
  fn policy_error(code: u32, error: io::Error) -> io::Error {
@@ -10,8 +11,8 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
 +    }
      io::Error::new(error.kind(), format!("host_policy:{code}:{}", error.raw_os_error().unwrap_or(0)))
  }
- 
-@@ -129,8 +132,17 @@
+
+@@ -130,8 +133,17 @@ pub(crate) fn user_data_alias(name: &str) -> String {
          normalized=format!("bgi-resource/{rest}");
      }
      if let Some(rest)=normalized.strip_prefix("bgi-resource/") {
@@ -30,7 +31,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
              return format!("bgi-user/{rest}");
          }
          // `Sys80:78/79` load and save config slots as validated-root +
-@@ -827,10 +839,10 @@
+@@ -850,10 +862,10 @@ impl FilePolicy {
          };
          let normalized = user_data_alias(name);
          if normalized.starts_with("bgi-resource/") {
@@ -43,7 +44,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
          let parts = rel
              .components()
              .filter_map(|c| {
-@@ -842,15 +854,15 @@
+@@ -865,15 +877,15 @@ impl FilePolicy {
              })
              .collect::<Vec<_>>();
          if parts.is_empty() {
@@ -63,7 +64,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
                  }
              }
              let fd = unsafe {
-@@ -861,11 +873,12 @@
+@@ -884,11 +896,12 @@ impl FilePolicy {
                  )
              };
              if fd < 0 {
@@ -78,7 +79,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
          Ok((dir, leaf))
      }
      pub fn create_directory(&self, name: &str) -> io::Result<()> {
-@@ -988,15 +1001,16 @@
+@@ -1011,15 +1024,16 @@ impl FilePolicy {
              os::fd::{AsRawFd, FromRawFd, OwnedFd},
          };
          if bytes.len() > 64 * 1024 * 1024 {
@@ -98,7 +99,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
          let fd = unsafe {
              libc::openat(
                  dir.as_raw_fd(),
-@@ -1006,12 +1020,12 @@
+@@ -1029,12 +1043,12 @@ impl FilePolicy {
              )
          };
          if fd < 0 {
@@ -114,7 +115,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
              if unsafe {
                  libc::renameat(
                      dir.as_raw_fd(),
-@@ -1021,10 +1035,9 @@
+@@ -1044,10 +1058,9 @@ impl FilePolicy {
                  )
              } < 0
              {
@@ -127,7 +128,7 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
          })();
          if result.is_err() {
              unsafe {
-@@ -1200,12 +1213,21 @@
+@@ -1226,13 +1239,22 @@ mod tests {
          p.atomic_write("UserData/slot.sud", b"save bytes").unwrap();
          p.atomic_write("BGI.gdb", b"global data").unwrap();
          p.atomic_write("BGI0007.cad", b"config").unwrap();
@@ -142,17 +143,19 @@ diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/
          assert_eq!(
              std::fs::read(savedata.join("UserData/slot.sud")).unwrap(),
              b"save bytes"
-+        );
+         );
 +        assert_eq!(
 +            std::fs::read(savedata.join("UserData/virtual.sud")).unwrap(),
 +            b"virtual save"
-         );
++        );
          assert_eq!(p.read_resource("story.dat", 100).unwrap(), b"game asset");
          assert!(p.read_resource("savedata/UserData/slot.sud", 100).is_err());
+         assert!(p.read_loose("bgi-resource/savedata/UserData/slot.sud").is_err());
 diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src/host_runtime.rs
+index 8d5b12f..a6cc437 100644
 --- a/crates/ethornell-app/src/host_runtime.rs
 +++ b/crates/ethornell-app/src/host_runtime.rs
-@@ -116,6 +116,8 @@
+@@ -117,6 +117,8 @@ pub(super) struct HostServices {
      /// Pending Sys80:3C prompts: the message and the file they wait for.
      retries: BTreeMap<u64, (String, String)>,
      fatal: Option<String>,
@@ -161,7 +164,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
      pub(super) input_trace: bool,
      input_trace_count: u32,
  }
-@@ -151,10 +153,55 @@
+@@ -166,10 +168,55 @@ impl HostServices {
          if !self.enabled {
              return;
          }
@@ -217,13 +220,10 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
      /// Event kind 5 names the dialog type; the host fetches the JSON payload
      /// with `HostRuntime::request_payload` and answers with JSON text.
      pub(super) fn request_dialog(&mut self, request: ethornell_vm::UserDialogRequest) -> u64 {
-@@ -191,9 +238,117 @@
-             text,
-         });
-         id
-+    }
-+}
-+
+@@ -209,6 +256,114 @@ impl HostServices {
+     }
+ }
+
 +const ORIGIN_HOST_FATAL: u8 = 1;
 +const ORIGIN_VM: u8 = 2;
 +const ORIGIN_RASTER: u8 = 3;
@@ -250,9 +250,9 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
 +            self.origin = origin;
 +        }
 +        result
-     }
- }
- 
++    }
++}
++
 +fn step_failure(
 +    error: EthornellError,
 +    report: Option<&ethornell_vm::VmRunReport>,
@@ -335,7 +335,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
  pub struct HostRuntime {
      runtime: RuntimeEngine,
      policy: file_policy::FilePolicy,
-@@ -653,86 +808,28 @@
+@@ -690,86 +845,28 @@ impl HostRuntime {
      }
      pub fn step(&mut self, now: u64) -> Result<()> {
          self.scope(|this| {
@@ -436,8 +436,8 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
          else {
              return Ok(());
          };
-@@ -741,35 +838,49 @@
-         #[cfg(feature = "console")]
+@@ -781,29 +878,39 @@ impl HostRuntime {
+         #[cfg(all(feature = "console", not(target_os = "vita")))]
          let elapsed =
              timing::console_engine_elapsed_ms(elapsed, self.runtime.vm.clock_jump_threshold_ms());
 -        self.runtime
@@ -452,6 +452,8 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
 +                .map_err(|e| EthornellError::Other(e.to_string())),
 +        )?;
          let audio_required = self.audio.is_some();
+         #[cfg(target_os = "vita")]
+         let update_start = Instant::now();
 -        let report = runtime_frontend::drive_runtime_frame_checked(
 -            &mut self.runtime,
 -            &mut self.input_queue,
@@ -475,23 +477,27 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
 +                "android",
 +                audio_required,
 +            ),
-         )?;
--        self.runtime
--            .vm
--            .check_resource_budget(self.vm_budget)
--            .map_err(|e| EthornellError::Other(e.to_string()))?;
++        )?;
 +        diagnostic.track(
 +            ORIGIN_VM,
 +            self.runtime
 +                .vm
 +                .check_resource_budget(self.vm_budget)
 +                .map_err(|e| EthornellError::Other(e.to_string())),
-+        )?;
+         )?;
+-        self.runtime
+-            .vm
+-            .check_resource_budget(self.vm_budget)
+-            .map_err(|e| EthornellError::Other(e.to_string()))?;
          if let Some(error) = snapshot::take_raster_error() {
 +            diagnostic.origin = ORIGIN_RASTER;
              return Err(EthornellError::Other(error));
          }
-         if snapshot::take_missing_glyphs() {
+         // Normal mobile playback can continue with a placeholder for one
+@@ -811,11 +918,15 @@ impl HostRuntime {
+         if snapshot::take_missing_glyphs()
+             && (!cfg!(any(target_os = "android", target_os = "ios")) || self.runtime.options.fail_on_stub)
+         {
 +            diagnostic.origin = ORIGIN_RASTER;
              return Err(EthornellError::Other(
                  "font lacks required CPU bitmap/text glyphs".into(),
@@ -505,7 +511,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
              return Err(EthornellError::Other(message));
          }
          if report
-@@ -777,6 +888,7 @@
+@@ -823,6 +934,7 @@ impl HostRuntime {
              .as_ref()
              .is_some_and(|r| r.stop_reason.is_fatal())
          {
@@ -513,7 +519,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
              return Err(EthornellError::Other(format!(
                  "VM stopped: {:?}",
                  report.last_report.as_ref().unwrap().stop_reason
-@@ -795,32 +907,38 @@
+@@ -841,12 +953,12 @@ impl HostRuntime {
              return Ok(());
          }
          if std::mem::take(&mut self.runtime.api.pending_window_close_request) {
@@ -528,7 +534,9 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
          renderer.set_virtual_size(
              self.runtime.api.screen_width.max(1) as f32,
              self.runtime.api.screen_height.max(1) as f32,
-         );
+@@ -854,8 +966,14 @@ impl HostRuntime {
+         #[cfg(target_os = "vita")]
+         let compose_start = Instant::now();
          self.runtime.api.performance_profile.begin();
 -        let commands = frame_presenter::prepare_frame(
 -            renderer, &mut self.runtime.api, &mut self.textures, &mut self.presenter,
@@ -543,13 +551,16 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
          )?;
          let changed = commands.is_some();
          if let Some(commands) = commands {
-             renderer.submit(&commands);
-         }
+@@ -864,7 +982,7 @@ impl HostRuntime {
          self.runtime.api.performance_profile.end(changed);
+         #[cfg(target_os = "vita")]
+         let render_start = Instant::now();
 -        renderer.render()?;
 +        diagnostic.track(ORIGIN_RENDERER, renderer.render())?;
-         self.runtime.api.presentation_state =
-             self.runtime
+         #[cfg(target_os = "vita")]
+         if update_start.elapsed() >= Duration::from_millis(80)
+             && (self.last_slow_frame_log == 0
+@@ -899,7 +1017,7 @@ impl HostRuntime {
                  .api
                  .clock_base_ms
                  .wrapping_add(self.runtime.api.engine_time_ms as u32) as i32;
@@ -558,12 +569,10 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
      }
      fn close(&mut self) {
          if self.closed { return; }
-@@ -1080,8 +1198,169 @@
-         gate.input_gate([u32::MAX; 9]);
-         assert_eq!(gate.events[0].code, 1002);
+@@ -1163,6 +1281,167 @@ mod tests {
          assert!(gate.events[0].text.len() <= 384);
-+    }
-+    #[test]
+     }
+     #[test]
 +    fn unsupported_host_capabilities_use_the_fixed_numeric_protocol() {
 +        let capabilities = [
 +            ("missing BP program; empty-program fallback denied", 1),
@@ -609,8 +618,8 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
 +                None
 +            ))
 +        );
-     }
-     #[test]
++    }
++    #[test]
 +    fn fatal_and_capability_are_consumed_together_without_residual_state() {
 +        let mut host = HostServices::default();
 +        host.enabled = true;
@@ -728,7 +737,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
      fn measured_workload_has_bounded_headroom_only_on_eligible_device_profile() {
          let low = host_vm_budget(None);
          let small = host_vm_budget(Some(3 * 1024 * 1024 * 1024));
-@@ -1175,7 +1454,7 @@
+@@ -1255,7 +1534,7 @@ mod tests {
                          .vm
                          .check_resource_budget(host.vm_budget)
                          .map_err(|error| EthornellError::Other(error.to_string()))?;
@@ -737,7 +746,7 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
                          return Err(EthornellError::Other(format!(
                              "restricted startup frame={frame}: {message}; {}",
                              host.diagnostics(),
-@@ -1275,7 +1554,7 @@
+@@ -1355,7 +1634,7 @@ mod tests {
                      let report = runtime_frontend::drive_runtime_frame_checked(&mut host.runtime,&mut host.input_queue,&mut input,RuntimeFramePacing,16,16,None,"restricted-repro",false)?;
                      host.runtime.vm.check_resource_budget(budget).map_err(|_|EthornellError::Other(format!("restricted budget failed after frame={frame} root_memory={} usage={:?} tasks={:#?}",host.runtime.vm.memory.len(),host.runtime.vm.resource_usage(),host.runtime.vm.task_memory_breakdown())))?;
                      let usage=host.runtime.vm.resource_usage();peak_capacity=peak_capacity.max(usage.memory_capacity_bytes);peak_vms=peak_vms.max(usage.vm_count);
@@ -747,9 +756,10 @@ diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src
                          let unsupported=report.recent_trace.iter().any(|t|t.contains("unsupported"));
                          return Err(EthornellError::Other(format!("restricted VM fatal frame={frame} stop={:?} pc={} offset={:?} opcode={:?} unsupported={unsupported} local_trace={:?}",report.stop_reason,report.pc,report.offset,host.runtime.api.last_native_call,report.recent_trace.iter().rev().take(2).collect::<Vec<_>>())));
 diff --git a/crates/ethornell-app/src/lib.rs b/crates/ethornell-app/src/lib.rs
+index 84bf344..7b4a3e3 100644
 --- a/crates/ethornell-app/src/lib.rs
 +++ b/crates/ethornell-app/src/lib.rs
-@@ -23189,8 +23234,7 @@
+@@ -24061,8 +24061,7 @@ impl ethornell_vm::SysApi for RuntimeTraceApi {
              self.file_exists_cache.clear();
              self.file_size_cache.clear();
              if !ok {
@@ -760,13 +770,13 @@ diff --git a/crates/ethornell-app/src/lib.rs b/crates/ethornell-app/src/lib.rs
              return ok;
          }
 diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/lib.rs
+index db194f3..aba73dd 100644
 --- a/crates/ethornell-mobile/src/lib.rs
 +++ b/crates/ethornell-mobile/src/lib.rs
-@@ -123,17 +123,38 @@
-             }
+@@ -124,16 +124,37 @@ fn with_session(
          })
      })
-+}
+ }
 +fn runtime_diagnostic(message: &str) -> Option<Vec<u64>> {
 +    let (_,context)=message.rsplit_once("; host_runtime_diag:")?;
 +    if context.split(':').any(|field| field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit())) {
@@ -790,7 +800,7 @@ diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/li
 +        Some(fields) if matches!(fields.len(),8|10) => fields[6]==1 && fields[5]==1,
 +        _ => message.contains("unsupported"),
 +    }
- }
++}
  fn redact(message: &str) -> String {
      let mut result=redact_class(message);
 -    if let Some((_,context))=message.split_once("; host_runtime_diag:") {
@@ -809,7 +819,7 @@ diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/li
      }
      result
  }
-@@ -142,7 +163,7 @@
+@@ -142,7 +163,7 @@ fn redact_class(message: &str) -> String {
      // diagnostics intentionally publish a class, not unredacted engine logs.
      if let Some(code) = policy_diagnostic(message) { return code; }
      if let Some(reason) = gpu_diagnostic(message) { return reason; }
@@ -818,7 +828,7 @@ diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/li
          "unsupported host/game capability".into()
      } else if message.contains("denied") || message.contains("roots") {
          "filesystem policy denied operation".into()
-@@ -216,7 +237,7 @@
+@@ -216,7 +237,7 @@ fn policy_diagnostic(message: &str) -> Option<String> {
  fn classify(message: &str) -> i32 {
      if policy_diagnostic(message).is_some() { return -5; }
      if gpu_diagnostic(message).is_some() {return -7;}
@@ -827,12 +837,10 @@ diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/li
          -10
      } else if message.contains("denied") || message.contains("roots") {
          -5
-@@ -557,8 +578,63 @@
-         assert!(!redact("VM secret dialogue; host_runtime_diag:15:1234:5678:/secret:60").contains("secret"));
-         assert!(!redact("VM secret; host_runtime_diag:15:1234:5678:128:60:secret").contains("secret"));
+@@ -559,6 +580,61 @@ mod tests {
          assert_eq!(redact("VM stopped; host_runtime_diag:15:1234:5678:128:60:1"),"runtime resource/VM operation failed stop=15 pc=1234 offset=5678 group=128 id=60 cause=1");
-+    }
-+    #[test]
+     }
+     #[test]
 +    fn new_runtime_diagnostics_use_origin_for_unsupported_classification() {
 +        let host="host failed; host_runtime_diag:15:1234:5678:128:60:1:1:8";
 +        assert_eq!(classify(host),-10);
@@ -861,8 +869,8 @@ diff --git a/crates/ethornell-mobile/src/lib.rs b/crates/ethornell-mobile/src/li
 +        let legacy="unsupported legacy VM error; host_runtime_diag:15:1234:5678:128:60:1";
 +        assert_eq!(classify(legacy),-10);
 +        assert_eq!(redact(legacy),"unsupported host/game capability stop=15 pc=1234 offset=5678 group=128 id=60 cause=1");
-     }
-     #[test]
++    }
++    #[test]
 +    fn malformed_runtime_diagnostics_publish_no_partial_or_unbounded_fields() {
 +        let invalid=[
 +            "15:1234:5678:128:60:1:2",

@@ -183,6 +183,7 @@ WebView 数据目录另行隔离：API 28+ 主进程用 `home` 后缀，`:tyrano
 - 同一模拟器验证了独立版的全局进度主备恢复。有效主档配损坏备份时隔离备份，损坏主档配有效备份时恢复进度并保留原文件。两次检查都保留扩展和剧情存档。用游戏原片头临时开启不可跳过，切后台暂停，回前台恢复音频焦点并在播放完成后进入标题。
 - Android 8、Android 10、ARM64 真机和真实 WebDAV 服务的设备验收待执行。存档替换与锁冲突另有 JVM 回归。
 - Ethornell `.so`、provenance JSON 与 ABI header 必须成套核对。运行库基线 revision、补丁及最终库哈希以 provenance 为准。当前补丁链收敛一层重复的 `bgi-resource`，将 `UserData/**`、`BGI.gdb` 和 `BGI####.cad` 路由至 user-root，并在共享存储上提供 OFD 写锁回退。`savedata` 仅作为固定直接子目录放行，并排除于普通资源读取和遍历；`BGIError.txt` 与 `bgi-resource/savedata/**` 同样归入该 user-root。宿主失败只发布有界数值字段。绘制期未登记字体 id 不再中止（按默认命名变换渲染），字体登记保持严格；`B0:CF` 只清空字体文件资源，不重置已登记字体 id。带本地补丁的产物标记为 `dirty=true` 和 `release_ready=false`。严格来源审计要求已发布的干净源码。
+- Ethornell 的 BP API 探测缓存通过 user-root 文件描述符读写 `.ethornell-api-profile-*.toml`。该前缀同时用于引擎文件访问限制和 App 存档管理的内部文件保留。Android 宿主从根目录读取 `config.toml`，仍经 ABI v1 传递剧情编码回退值。
 
 预编译源码归属决策见 [ADR 0002](docs/adr/0002-prebuilt-engine-libs-source-in-fork.md)。所有生成目录禁止手工维护；共享字体保持不压缩，并兼顾 System35、System4 与 ONS。
 

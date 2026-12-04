@@ -1609,7 +1609,7 @@
     <string name="graphics_filter_increase">+</string>
     <string name="ethornell_settings_title">Ethornell / BGI 設定</string>
     <string name="ethornell_error_session_busy">Ethornell で別のゲームが実行中、またはセッションを開始・終了しています。現在のゲームを終了してから再試行してください。</string>
-    <string name="ethornell_nls_title">描画テキストの文字コード</string>
+    <string name="ethornell_nls_title">シナリオの文字コード（既定値）</string>
     <string name="ethornell_font_title">カスタムフォント</string>
     <string name="ethornell_font_default">エンジンのフォント候補を使用</string>
     <string name="ethornell_settings_note">文字コードは描画テキストにのみ適用され、リソース名には影響しません。変更後はゲームを再起動してください。セーブデータはゲームフォルダー内の savedata に保存されます。</string>
