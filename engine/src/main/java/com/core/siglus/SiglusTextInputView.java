@@ -10,6 +10,8 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
+import java.nio.charset.StandardCharsets;
+
 /**
  * 软键盘接收视图：不显示任何内容，仅承载 {@link InputConnection} 把 IME 事件
  * 转成引擎事件（commit → text_input，组合中 → ime_preedit，退格 → 键事件）。
@@ -42,6 +44,12 @@ final class SiglusTextInputView extends View {
         return true;
     }
 
+    static String printingText(KeyEvent event) {
+        int unicode = event.getUnicodeChar();
+        return Character.isValidCodePoint(unicode) && !Character.isISOControl(unicode)
+                ? new String(Character.toChars(unicode)) : null;
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         // Keep suggestions off without requesting a password variation: a
@@ -67,6 +75,11 @@ final class SiglusTextInputView extends View {
         try {
             android.view.inputmethod.CursorAnchorInfo.Builder builder =
                     new android.view.inputmethod.CursorAnchorInfo.Builder();
+            int[] location = new int[2];
+            getLocationOnScreen(location);
+            android.graphics.Matrix matrix = new android.graphics.Matrix();
+            matrix.setTranslate(location[0], location[1]);
+            builder.setMatrix(matrix);
             builder.setInsertionMarkerLocation(
                     rectPx.left, rectPx.top, rectPx.bottom, rectPx.bottom, 0);
             android.view.inputmethod.InputMethodManager imm =
@@ -97,8 +110,9 @@ final class SiglusTextInputView extends View {
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
             if (listener != null) {
-                int length = text == null ? 0 : text.length();
-                listener.onPreedit(text == null ? "" : text.toString(), 0, length);
+                String composing = text == null ? "" : text.toString();
+                // The Rust editbox caret uses UTF-8 byte offsets.
+                listener.onPreedit(composing, 0, composing.getBytes(StandardCharsets.UTF_8).length);
             }
             return super.setComposingText(text, newCursorPosition);
         }
@@ -124,16 +138,16 @@ final class SiglusTextInputView extends View {
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
             if (listener != null) {
-                boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-                if (down && event.isPrintingKey()) {
-                    int unicode = event.getUnicodeChar();
-                    if (unicode != 0) {
-                        listener.onCommitText(String.valueOf((char) unicode));
-                        return true;
-                    }
+                int action = event.getAction();
+                String text = printingText(event);
+                if (event.isPrintingKey() && text != null) {
+                    if (action == KeyEvent.ACTION_DOWN) listener.onCommitText(text);
+                    return true;
                 }
-                listener.onImeKeyEvent(event.getKeyCode(), down);
-                return true;
+                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+                    listener.onImeKeyEvent(event.getKeyCode(), action == KeyEvent.ACTION_DOWN);
+                    return true;
+                }
             }
             return super.sendKeyEvent(event);
         }

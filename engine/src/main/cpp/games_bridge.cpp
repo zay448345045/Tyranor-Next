@@ -7,6 +7,8 @@
 #include <mutex>
 #include <string>
 
+#include "siglus_jni_strings.h"
+
 #define LOG_TAG "games_bridge"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -59,6 +61,21 @@ static GamesApi g_api;
 static std::once_flag g_api_once;
 static void* g_lib_handle = nullptr;
 
+// Absolute path of the engine library, supplied by Java before the first native call.
+// Empty (legacy callers) keeps the plain soname lookup for libraries shipped in lib/.
+static std::mutex g_engine_library_path_mutex;
+static std::string g_engine_library_path;
+
+static std::string engine_library_path() {
+    std::lock_guard<std::mutex> lock(g_engine_library_path_mutex);
+    return g_engine_library_path;
+}
+
+static void set_engine_library_path(const std::string& path) {
+    std::lock_guard<std::mutex> lock(g_engine_library_path_mutex);
+    g_engine_library_path = path;
+}
+
 static JavaVM* g_java_vm = nullptr;
 
 static void* load_symbol(const char* sym) {
@@ -71,9 +88,11 @@ static void* load_symbol(const char* sym) {
 
 static void load_api_once() {
     std::call_once(g_api_once, []() {
-        g_lib_handle = dlopen("libsiglus.so", RTLD_NOW);
+        const std::string configured = engine_library_path();
+        const char* library = configured.empty() ? "libsiglus.so" : configured.c_str();
+        g_lib_handle = dlopen(library, RTLD_NOW);
         if (!g_lib_handle) {
-            LOGE("dlopen libsiglus.so failed: %s", dlerror());
+            LOGE("dlopen %s failed: %s", library, dlerror());
             return;
         }
         g_api.init_context = reinterpret_cast<init_context_fn_t>(load_symbol("siglus_android_init_context"));
@@ -107,26 +126,20 @@ static void load_api_once() {
     });
 }
 
-static std::string jstring_to_string(JNIEnv* env, jstring value) {
-    if (value == nullptr) {
-        return std::string();
-    }
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    if (chars == nullptr) {
-        return std::string();
-    }
-    std::string out(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return out;
+/** Absolute path of libsiglus.so (extracted runtime pack); must precede any other native call. */
+extern "C" JNIEXPORT void JNICALL
+Java_com_core_games_NativeGames_nativeSetEngineLibraryPath(JNIEnv* env, jclass, jstring path) {
+    auto value = siglus_jni::to_utf8(env, path);
+    if (!env->ExceptionCheck()) set_engine_library_path(value);
 }
 
-static jstring string_to_jstring(JNIEnv* env, const char* value) {
+static jstring consume_string(JNIEnv* env, char* value) {
     if (value == nullptr) {
         return nullptr;
     }
-    jstring out = env->NewStringUTF(value);
+    jstring out = siglus_jni::from_utf8(env, value);
     if (g_api.string_free != nullptr) {
-        g_api.string_free(const_cast<char*>(value));
+        g_api.string_free(value);
     }
     return out;
 }
@@ -167,14 +180,15 @@ Java_com_core_games_NativeGames_scanJson(JNIEnv* env, jclass, jstring path, jint
     if (g_api.scan_json == nullptr) {
         return nullptr;
     }
-    std::string path_value = jstring_to_string(env, path);
+    std::string path_value = siglus_jni::to_utf8(env, path);
     if (path_value.empty()) {
         return nullptr;
     }
-    std::string cache_value = jstring_to_string(env, cover_cache_dir);
+    std::string cache_value = siglus_jni::to_utf8(env, cover_cache_dir);
+    if (env->ExceptionCheck()) return nullptr;
     char* json = g_api.scan_json(path_value.c_str(), static_cast<int32_t>(depth),
                                  cache_value.empty() ? nullptr : cache_value.c_str());
-    return string_to_jstring(env, json);
+    return consume_string(env, json);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -184,15 +198,16 @@ Java_com_core_games_NativeGames_probeJson(JNIEnv* env, jclass, jstring root, jst
     if (g_api.probe_json == nullptr) {
         return nullptr;
     }
-    std::string root_value = jstring_to_string(env, root);
+    std::string root_value = siglus_jni::to_utf8(env, root);
     if (root_value.empty()) {
         return nullptr;
     }
-    std::string nls_value = jstring_to_string(env, nls);
-    std::string cache_value = jstring_to_string(env, cover_cache_dir);
+    std::string nls_value = siglus_jni::to_utf8(env, nls);
+    std::string cache_value = siglus_jni::to_utf8(env, cover_cache_dir);
+    if (env->ExceptionCheck()) return nullptr;
     char* json = g_api.probe_json(root_value.c_str(), nls_value.empty() ? nullptr : nls_value.c_str(),
                                   cache_value.empty() ? nullptr : cache_value.c_str());
-    return string_to_jstring(env, json);
+    return consume_string(env, json);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -201,7 +216,7 @@ Java_com_core_games_NativeGames_addFontFile(JNIEnv* env, jclass, jstring path) {
     if (g_api.add_font_file == nullptr) {
         return -1;
     }
-    std::string value = jstring_to_string(env, path);
+    std::string value = siglus_jni::to_utf8(env, path);
     if (value.empty()) {
         return -1;
     }
@@ -219,23 +234,28 @@ Java_com_core_games_NativeGames_fbOpen(JNIEnv* env, jclass, jstring root, jstrin
     if (g_api.fb_open == nullptr) {
         return 0;
     }
-    std::string root_value = jstring_to_string(env, root);
+    std::string root_value = siglus_jni::to_utf8(env, root);
     if (root_value.empty()) {
         return 0;
     }
-    std::string engine_value = jstring_to_string(env, engine);
-    std::string nls_value = jstring_to_string(env, nls);
+    std::string engine_value = siglus_jni::to_utf8(env, engine);
+    std::string nls_value = siglus_jni::to_utf8(env, nls);
+    if (env->ExceptionCheck()) return 0;
 
     char* error = nullptr;
     void* handle = g_api.fb_open(root_value.c_str(),
                                  engine_value.empty() ? nullptr : engine_value.c_str(),
                                  nls_value.empty() ? nullptr : nls_value.c_str(),
                                  &error);
-    if (handle == nullptr && error != nullptr && error_out != nullptr) {
-        jstring message = string_to_jstring(env, error);
-        if (message != nullptr) {
-            env->SetObjectArrayElement(error_out, 0, message);
-            env->DeleteLocalRef(message);
+    if (error != nullptr) {
+        if (handle == nullptr && error_out != nullptr && env->GetArrayLength(error_out) > 0) {
+            jstring message = consume_string(env, error);
+            if (message != nullptr) {
+                env->SetObjectArrayElement(error_out, 0, message);
+                env->DeleteLocalRef(message);
+            }
+        } else if (g_api.string_free != nullptr) {
+            g_api.string_free(error);
         }
     }
     return reinterpret_cast<jlong>(handle);
@@ -332,7 +352,7 @@ Java_com_core_games_NativeGames_fbText(JNIEnv* env, jclass, jlong handle, jstrin
     if (g_api.fb_text == nullptr || handle == 0) {
         return;
     }
-    std::string value = jstring_to_string(env, text);
+    std::string value = siglus_jni::to_utf8(env, text);
     if (!value.empty()) {
         g_api.fb_text(reinterpret_cast<void*>(handle), value.c_str());
     }
@@ -355,7 +375,7 @@ Java_com_core_games_NativeGames_fbTitle(JNIEnv* env, jclass, jlong handle) {
     if (title == nullptr) {
         return nullptr;
     }
-    return env->NewStringUTF(title);
+    return siglus_jni::from_utf8(env, title);
 }
 
 extern "C" JNIEXPORT void JNICALL

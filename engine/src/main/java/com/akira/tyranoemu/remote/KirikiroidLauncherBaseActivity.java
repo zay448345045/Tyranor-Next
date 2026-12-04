@@ -3,27 +3,19 @@ package com.akira.tyranoemu.remote;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
-import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.util.Xml;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
 import android.widget.Toast;
 
+import com.core.engine.EnginePlayerOrientation;
+import com.core.engine.EngineStartupOverlay;
 import com.core.engine.LaunchContract;
 
 import java.io.File;
@@ -39,6 +31,7 @@ import java.util.Map;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserFactory;
 import org.xmlpull.v1.XmlSerializer;
 
 import bridge.NativeBridge;
@@ -65,21 +58,23 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     private static final long SAFE_FALLBACK_REVEAL_MS = 20_000L;
     @SuppressLint("StaticFieldLeak") // Dedicated process activity; cleared immediately before process termination.
     public static Context app;
-    private FrameLayout mask;
-    private TextView maskMessage;
-    private TextView maskHint;
-    private ProgressBar loadingSpinner;
+    private EngineStartupOverlay mask;
     private volatile boolean nativeBridgeInitialized;
     private volatile boolean destroyed;
     private volatile boolean firstFrameRendered;
     private volatile boolean launchDispatched;
     private volatile boolean launchSucceeded;
     private volatile boolean maskRevealRequested;
-    private volatile boolean launchOrientationGuardEnabled;
     private volatile String resolvedGameLibrary;
     private int launchReadinessFrames;
+
+    @Override
+    public void setRequestedOrientation(int requestedOrientation) {
+        EnginePlayerOrientation.applyWithSuper(this, super::setRequestedOrientation);
+    }
     private String pendingGamePath;
     private boolean pendingMaps;
+    private com.core.gl.ArtemisPerformanceOverlay graphicsOverlay;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -97,88 +92,25 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
 
     @Override
     public void onCreate(Bundle bundle) {
-        launchOrientationGuardEnabled = !getIntent().getBooleanExtra(LaunchContract.ORIGIN_MODE, false);
-        applyKrkrRequestedOrientation();
+        EnginePlayerOrientation.lockOnCreate(this, bundle);
         doSetSystemUiVisibility();
-        NativeBridge.configureSafMirror(getIntent().getStringExtra(LaunchContract.SAF_MIRROR_INDEX));
+        NativeBridge.configureSafMirror(
+                getIntent().getStringExtra(LaunchContract.SAF_MIRROR_INDEX),
+                getIntent().getStringExtra(LaunchContract.SAF_MIRROR_ROOT));
         // Anime4K 后处理：必须在 super.onCreate（GL SurfaceView 构造，EGL 版本定型）前配置
-        com.core.gl.Anime4kRuntime.configure(this, getIntent().getStringExtra(com.core.gl.Anime4kRuntime.EXTRA_MODE));
+        com.core.gl.Anime4kRuntime.configureFromIntent(this, getIntent());
         // Must run before super.onCreate (native library loading and preference singleton construction).
         applyFontPreferences();
         applyEnginePreferences();
         super.onCreate(bundle);
         app = this;
-        // KR2 宿主不是 SDLActivity（SDL.setContext 从未被调用），须显式注册耳机
-        // 热插拔监听，否则游戏中插拔耳机后静态 AudioTrack 失联、永久静音。
-        org.libsdl.app.AudioRouteWatcher.ensureRegistered(this);
+        graphicsOverlay = new com.core.gl.ArtemisPerformanceOverlay(this, com.core.gl.Anime4kRuntime.source());
         if (getIntent().getBooleanExtra(LaunchContract.ORIGIN_MODE, false)) {
             return;
         }
-        int primaryColor = launcherPrimaryColor();
-        int backgroundColor = launcherColor("launcher_bg_color", Color.rgb(244, 245, 245));
-        int textColor = launcherColor("launcher_text_color", Color.rgb(20, 34, 27));
-        int mutedTextColor = launcherColor("launcher_text_muted_color", Color.rgb(130, 144, 138));
-
-        FrameLayout launchMask = new FrameLayout(this);
-        launchMask.setBackgroundColor(backgroundColor);
-        configureLandscapeLoadingWindow(backgroundColor);
-        // Never expose the KRKR shell scene while the selected game is being
-        // started. The overlay is removed only after the game's first frames.
-        FrameLayout safeContent = new FrameLayout(this);
-        launchMask.addView(safeContent, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout loadingPanel = new LinearLayout(this);
-        loadingPanel.setOrientation(LinearLayout.VERTICAL);
-        loadingPanel.setGravity(Gravity.CENTER_HORIZONTAL);
-        loadingPanel.setPadding(dp(22), dp(20), dp(22), dp(16));
-
-        ProgressBar spinner = new ProgressBar(this);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(primaryColor));
-        spinner.getIndeterminateDrawable().setColorFilter(primaryColor, PorterDuff.Mode.SRC_IN);
-        spinner.setContentDescription(uiString(R.string.engine_game_loading));
-
-        TextView title = new TextView(this);
-        title.setText(uiString(R.string.engine_starting_game));
-        title.setTextColor(textColor);
-        title.setTextSize(16.0f);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, -2);
-        titleParams.topMargin = dp(0);
-        loadingPanel.addView(title, titleParams);
-
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(32), dp(32));
-        spinnerParams.gravity = Gravity.CENTER_HORIZONTAL;
-        spinnerParams.topMargin = dp(14);
-        loadingPanel.addView(spinner, spinnerParams);
-
-        TextView hint = new TextView(this);
-        hint.setText(uiString(R.string.engine_preparing_game));
-        hint.setTextColor(mutedTextColor);
-        hint.setTextSize(11.0f);
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, -2);
-        hintParams.topMargin = dp(10);
-        loadingPanel.addView(hint, hintParams);
-
-        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-        safeContent.addView(loadingPanel, panelParams);
-        safeContent.setOnApplyWindowInsetsListener((view, insets) -> {
-            // Match PadUi: the background can occupy the whole display, while
-            // interactive/readable content stays clear of cutouts and bars.
-            safeContent.setPadding(
-                    insets.getSystemWindowInsetLeft(),
-                    insets.getSystemWindowInsetTop(),
-                    insets.getSystemWindowInsetRight(),
-                    insets.getSystemWindowInsetBottom());
-            return insets;
-        });
-        safeContent.requestApplyInsets();
-        launchMask.setLayoutParams(new ViewGroup.LayoutParams(-1, -1));
-        this.mask = launchMask;
-        this.maskMessage = title;
-        this.maskHint = hint;
-        this.loadingSpinner = spinner;
-        this.mFrameLayout.addView(launchMask);
+        configureLandscapeLoadingWindow(Color.BLACK);
+        mask = new EngineStartupOverlay(this);
+        mask.attachTo(mFrameLayout);
         NativeBridge.setKrkrGameReadyListener(this::revealGame);
         String path = getIntent().getStringExtra(LaunchContract.PATH);
         if (path != null && path.length() != 0) {
@@ -209,29 +141,76 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
      * the launcher wants a key removed (empty font / restore), a global XML entry is
      * removed only while it still holds the value we injected last time (tracked via
      * a hidden _rinne_injected_* Item); a value the user changed in the engine UI is
-     * left alone. Game directory files are launcher-managed and cleared unconditionally.
+     * left alone. Game directory clear is ownership-tracked as well: only an entry still
+     * equal to the injected value (marker match) is removed, a user-changed entry is
+     * disowned by dropping the marker, and unmarked kernel-written entries are kept.
      * Known limitation: keys written by pre-marker builds carry no marker and survive
-     * one restore cycle; picking a launcher font again re-establishes the marker.
+     * the ownership-tracked clear; the legacy app-written font values are migrated
+     * separately via clearLegacyAppPrivateFontItem (private fonts directory prefix).
+     * Since the round-2 review, a game-scope write also converges the global file's
+     * injected copy toward the app's current global value (the FONT_GLOBAL_* reference
+     * extras): a marked entry holding a different value is rewritten to the reference —
+     * deleted when the reference is empty — healing the pre-#183 global leak without
+     * waiting for a follow-global launch (see clearStaleGlobalFontItem).
      */
     private void applyFontPreferences() {
         Intent intent = getIntent();
         if (intent == null) return;
         File globalFile = globalPreferenceFile();
-        if (globalFile == null) {
-            Log.w(TAG, "font pref global file unavailable");
-            return;
-        }
         File gameFile = gamePreferenceFile();
+        // App-side global baselines (see LaunchContract.FONT_GLOBAL_*): the reference for what
+        // the global file SHOULD hold, used to recycle stale injected entries after game-scope
+        // writes. Compared only when the extra is actually present — absent (old app build)
+        // must not fall back to the get-default value, which would masquerade as a reference.
+        String globalFontRef = safeTrim(intent.getStringExtra(LaunchContract.FONT_GLOBAL_DEFAULT));
+        boolean globalForceRef = intent.getBooleanExtra(LaunchContract.FONT_GLOBAL_FORCE, false);
         // Keys fail independently: a read-only game directory must not block the other key.
         if (intent.hasExtra(LaunchContract.DEFAULT_FONT)) {
             try {
                 String font = safeTrim(intent.getStringExtra(LaunchContract.DEFAULT_FONT));
-                File target = fontTarget(intent, "font_scope_default", gameFile, globalFile);
-                boolean changed = applyPreferenceItem(
-                        target, "default_font", markerFor("default_font"), font.isEmpty() ? null : font);
-                Log.i(TAG, "font pref default_font='" + font + "' -> " + target
-                        + (changed ? "" : " (unchanged)"));
-                clearStalePreferenceItem(target, gameFile, "default_font", markerFor("default_font"));
+                boolean gameScope = LaunchContract.SCOPE_GAME.equals(
+                        intent.getStringExtra(LaunchContract.FONT_SCOPE_DEFAULT));
+                File target = scopeWriteTarget(gameScope, gameFile, globalFile);
+                if (target == null) {
+                    // The XML file required by the requested scope is unavailable: skip instead of
+                    // silently degrading. A global-scope fallback would re-introduce the very leak
+                    // this path eliminates (or clear the global font for every game); a game-scope
+                    // write does not need the global file at all, so its unavailability must not
+                    // block it. The scope is read once above and drives both this decision and the
+                    // write below, so the two can never drift apart.
+                    Log.w(TAG, "font pref default_font skipped: " + (gameScope ? "game" : "global")
+                            + " file unavailable");
+                } else {
+                    // "" keeps its #74 cleanup semantics (ownership unset) only in the global scope;
+                    // in the game scope it writes an empty Item so just THIS game falls back to the
+                    // built-in font while other games keep the global font (an empty default_font
+                    // value is equivalent to the kernel default: the built-in font).
+                    int outcome = applyPreferenceItemDetailed(
+                            target, "default_font", markerFor("default_font"), fontItemValue(font, gameScope));
+                    Log.i(TAG, "font pref default_font='" + font + "' -> " + target
+                            + prefWriteOutcomeSuffix(outcome));
+                    clearStalePreferenceItem(target, gameFile, "default_font", markerFor("default_font"));
+                    if (gameScope && intent.hasExtra(LaunchContract.FONT_GLOBAL_DEFAULT)) {
+                        // Reference-driven global recycle: runs even when the game write above was
+                        // skipped (the global file's health is independent), and is gated on the
+                        // gameScope branch plus the reference extra's presence — never on the
+                        // game write outcome.
+                        int recycle = clearStaleGlobalFontItem(globalFile, "default_font",
+                                markerFor("default_font"), globalFontRef);
+                        if (recycle != FONT_RECYCLE_NONE) {
+                            Log.i(TAG, "font pref default_font global recycle" + prefWriteOutcomeSuffix(recycle));
+                        }
+                    }
+                    if (gameFile != null) {
+                        // Pre-marker legacy builds wrote the app-imported font path (inside this
+                        // app's private fonts directory) without a marker; ownership tracking
+                        // keeps such unmarked entries, so migrate the recognized ones here.
+                        // Kernel-UI-picked fonts (paths outside the private fonts directory)
+                        // carry no such prefix and are kept.
+                        clearLegacyAppPrivateFontItem(gameFile, "default_font", markerFor("default_font"),
+                                new File(getFilesDir(), "fonts").getPath());
+                    }
+                }
             } catch (Exception error) {
                 Log.w(TAG, "apply default_font failed", error);
             }
@@ -239,12 +218,26 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         if (intent.hasExtra(LaunchContract.FORCE_DEFAULT_FONT)) {
             try {
                 boolean force = intent.getBooleanExtra(LaunchContract.FORCE_DEFAULT_FONT, false);
-                File target = fontTarget(intent, "font_scope_force", gameFile, globalFile);
-                boolean changed = applyPreferenceItem(
-                        target, "force_default_font", markerFor("force_default_font"), force ? "1" : "0");
-                Log.i(TAG, "font pref force_default_font=" + force + " -> " + target
-                        + (changed ? "" : " (unchanged)"));
-                clearStalePreferenceItem(target, gameFile, "force_default_font", markerFor("force_default_font"));
+                boolean forceGameScope = LaunchContract.SCOPE_GAME.equals(
+                        intent.getStringExtra(LaunchContract.FONT_SCOPE_FORCE));
+                File target = scopeWriteTarget(forceGameScope, gameFile, globalFile);
+                if (target == null) {
+                    Log.w(TAG, "font pref force_default_font skipped: "
+                            + (forceGameScope ? "game" : "global") + " file unavailable");
+                } else {
+                    int outcome = applyPreferenceItemDetailed(
+                            target, "force_default_font", markerFor("force_default_font"), force ? "1" : "0");
+                    Log.i(TAG, "font pref force_default_font=" + force + " -> " + target
+                            + prefWriteOutcomeSuffix(outcome));
+                    clearStalePreferenceItem(target, gameFile, "force_default_font", markerFor("force_default_font"));
+                    if (forceGameScope && intent.hasExtra(LaunchContract.FONT_GLOBAL_FORCE)) {
+                        int recycle = clearStaleGlobalFontItem(globalFile, "force_default_font",
+                                markerFor("force_default_font"), globalForceRef ? "1" : "0");
+                        if (recycle != FONT_RECYCLE_NONE) {
+                            Log.i(TAG, "font pref force_default_font global recycle" + prefWriteOutcomeSuffix(recycle));
+                        }
+                    }
+                }
             } catch (Exception error) {
                 Log.w(TAG, "apply force_default_font failed", error);
             }
@@ -266,10 +259,6 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         String enginePrefsJson = intent.getStringExtra(LaunchContract.KR_ENGINE_PREFS);
         if (enginePrefsJson == null || enginePrefsJson.isEmpty()) return;
         File globalFile = globalPreferenceFile();
-        if (globalFile == null) {
-            Log.w(TAG, "engine pref global file unavailable");
-            return;
-        }
         File gameFile = gamePreferenceFile();
         try {
             JSONObject json = new JSONObject(enginePrefsJson);
@@ -279,13 +268,23 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
                 try {
                     JSONObject pref = json.getJSONObject(key);
                     String value = safeTrim(pref.optString("v", ""));
-                    boolean gameScope = "game".equals(pref.optString("s", "global"));
-                    File target = scopeTarget(gameScope, gameFile, globalFile);
-                    boolean changed = applyPreferenceItem(
+                    boolean gameScope = LaunchContract.SCOPE_GAME.equals(pref.optString("s", LaunchContract.SCOPE_GLOBAL));
+                    File target = scopeWriteTarget(gameScope, gameFile, globalFile);
+                    if (target == null) {
+                        // Same no-fallback rule as the font channel: a game-scope key must not
+                        // land in the global file when the game directory XML is unavailable
+                        // (that would leak this game's renderer/memory override to every other
+                        // game), and an unavailable global file must not block game-scope keys
+                        // that do have a game directory to write. Only this key is skipped.
+                        Log.w(TAG, "engine pref " + key + " skipped: " + (gameScope ? "game" : "global")
+                                + " file unavailable");
+                        continue;
+                    }
+                    int outcome = applyPreferenceItemDetailed(
                             target, key, markerFor(key), value.isEmpty() ? null : value);
                     Log.i(TAG, "engine pref " + key + "='" + value + "' scope="
-                            + (gameScope ? "game" : "global") + " -> " + target
-                            + (changed ? "" : " (unchanged)"));
+                            + (gameScope ? LaunchContract.SCOPE_GAME : LaunchContract.SCOPE_GLOBAL) + " -> " + target
+                            + prefWriteOutcomeSuffix(outcome));
                     clearStalePreferenceItem(target, gameFile, key, markerFor(key));
                 } catch (Exception error) {
                     Log.w(TAG, "apply engine pref " + key + " failed", error);
@@ -315,26 +314,88 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         return new File(root, "Kirikiroid2Preference.xml");
     }
 
-    /** Resolves the target file for one key: the game directory when scoped to game, else global. */
-    private static File fontTarget(Intent intent, String scopeExtra, File gameFile, File globalFile) {
-        return scopeTarget("game".equals(intent.getStringExtra(scopeExtra)), gameFile, globalFile);
-    }
-
-    /** Chooses the game directory XML for game scope (when available), otherwise the global XML. */
-    private static File scopeTarget(boolean gameScope, File gameFile, File globalFile) {
-        return gameScope && gameFile != null ? gameFile : globalFile;
+    /**
+     * Decision for one scoped preference write (font keys and the krkr_engine_prefs keys share
+     * it): returns the argument File the value lands in, or null when the write must be skipped
+     * because the file required by the requested scope is unavailable. Skipping must not
+     * silently degrade: a game-scope fallback to the global file would re-leak this game's
+     * override globally (or, for an empty font value, clear the global font for every game),
+     * and an unavailable global file must not block a game-scope write that does have a game
+     * directory to write. Symmetrically, the target for a global-scope write never depends on
+     * the game file (the later stale-item cleanup is still best-effort). Callers rely on the
+     * returned instance being one of the arguments (reference identity in clearStalePreferenceItem).
+     */
+    static File scopeWriteTarget(boolean requestedGameScope, File gameFile, File globalFile) {
+        return requestedGameScope ? gameFile : globalFile;
     }
 
     /**
-     * When a key lands in the global file, removes its stale copy (including any
-     * leftover _rinne_injected_* marker) from the game directory XML so the game
-     * follows the global value. Game files are launcher-managed: removal is
-     * unconditional (legacy pre-marker builds wrote keys without markers).
+     * Resolves the Item value for one font key: an empty string is an ownership-tracked unset
+     * (cleanup) in the global scope (issue #74), while in the game scope it writes an empty Item
+     * so just this game falls back to the built-in font (an empty default_font value is
+     * equivalent to the kernel default: the built-in font).
      */
-    private static void clearStalePreferenceItem(File target, File gameFile, String name, String markerName)
+    static String fontItemValue(String font, boolean gameScope) {
+        return (font.isEmpty() && !gameScope) ? null : font;
+    }
+
+    /**
+     * When a key lands in the global file, removes the launcher's stale copy (including the
+     * _rinne_injected_* marker) from the game directory XML so the game follows the global
+     * value. Removal is ownership-tracked: engine preference keys are real kernel keys, so
+     * the game directory XML may also hold values the user wrote through the kernel's own
+     * preference UI. Those entries carry no marker and must survive the clear (the kernel
+     * applies a per-game value ahead of the global one); only an entry still equal to the
+     * value this launcher injected (marker match) is removed, and an entry the user has
+     * since changed in the kernel UI is disowned by dropping the marker and keeping the value.
+     */
+    static void clearStalePreferenceItem(File target, File gameFile, String name, String markerName)
             throws Exception {
         if (target == gameFile || gameFile == null || !gameFile.isFile()) return;
-        applyPreferenceItem(gameFile, name, markerName, null, false);
+        applyPreferenceItem(gameFile, name, markerName, null, true);
+    }
+
+    /**
+     * Converges the global file's copy of a font key toward the app's current global value
+     * after a game-scope write. The launcher is the global file's only writer, so its
+     * injected marker records what it last put there; a marker disagreeing with the
+     * reference is either this game's override leaked by pre-#183 builds or an outdated
+     * global font the app has since changed. When the entry still equals the marker it is
+     * <b>rewritten to the reference</b> (marker synced) rather than merely deleted, so the
+     * other games' font converges to the app's global value immediately instead of waiting
+     * for a follow-global launch; an empty reference deletes exactly like the ownership
+     * unset path did. An entry the engine UI has since rewritten (current != marker) is
+     * disowned (marker dropped, value kept) — a defensive path reachable only if the
+     * single-writer invariant is broken, not a supported flow. Entries without a marker
+     * carry no ownership signal and are never touched (pre-marker legacy values need the
+     * documented manual cleanup). The recycle is reference-driven: it runs even when the
+     * game-scope write itself was skipped (e.g. a corrupt game XML), and is gated only on
+     * the gameScope branch plus the presence of the reference extra. Old app builds send
+     * no reference extra; the caller then skips this entirely.
+     *
+     * @return a {@link #prefWriteOutcomeSuffix} outcome for the recycle write, or
+     *         {@link #FONT_RECYCLE_NONE} when no recycle was due (no global file, unparsable
+     *         file, no marker, or marker already equal to the reference).
+     */
+    static int clearStaleGlobalFontItem(File globalFile, String name, String markerName, String referenceValue)
+            throws Exception {
+        if (globalFile == null || !globalFile.isFile()) return FONT_RECYCLE_NONE;
+        LinkedHashMap<String, String> items = new LinkedHashMap<>();
+        List<String[]> customs = new ArrayList<>();
+        LinkedHashMap<Integer, Integer> keyMaps = new LinkedHashMap<>();
+        if (readPreferenceFile(globalFile, items, customs, keyMaps) != PREF_PARSE_COMPLETE) return FONT_RECYCLE_NONE;
+        String marker = items.get(markerName);
+        if (marker == null || marker.equals(referenceValue)) return FONT_RECYCLE_NONE;
+        String current = items.get(name);
+        if (current != null && !current.equals(marker)) {
+            // Defensive path (single-writer invariant broken): keep the rewritten value, drop
+            // our stale marker only — the ownership disown semantics.
+            return applyPreferenceItemDetailed(globalFile, name, markerName, null, true);
+        }
+        // Reference-driven convergence: rewrite the stale injected value to the app's current
+        // global value (an empty reference deletes, matching the ownership unset semantics).
+        return applyPreferenceItemDetailed(globalFile, name, markerName,
+                referenceValue.isEmpty() ? null : referenceValue, true);
     }
 
     private String gameRootDir() {
@@ -347,6 +408,35 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
 
     private static String safeTrim(String value) {
         return value == null ? "" : value.trim();
+    }
+
+    /** Sentinel returned by {@link #clearStaleGlobalFontItem} when no recycle was due. */
+    static final int FONT_RECYCLE_NONE = -1;
+
+    /** Write outcomes reported by {@link #applyPreferenceItemDetailed} (see {@link #readPreferenceFile}). */
+    static final int PREF_WRITE_APPLIED = 0;
+    static final int PREF_WRITE_UNCHANGED = 1;
+    static final int PREF_WRITE_SKIPPED_PARSE_INCOMPLETE = 2;
+    static final int PREF_WRITE_SKIPPED_NOT_FILE = 3;
+
+    /**
+     * Log suffix distinguishing the three reasons a key may end up not written: no change,
+     * or a write that was requested but skipped because the file is truncated/corrupt (a
+     * partial snapshot must not be written back) or not a regular file (a directory standing
+     * at the path must not be replaced). Callers log it so a skipped write-back is not
+     * misread as "the value did not change" during troubleshooting.
+     */
+    static String prefWriteOutcomeSuffix(int outcome) {
+        switch (outcome) {
+            case PREF_WRITE_APPLIED:
+                return "";
+            case PREF_WRITE_UNCHANGED:
+                return " (unchanged)";
+            case PREF_WRITE_SKIPPED_PARSE_INCOMPLETE:
+                return " (skipped: preference xml parse incomplete)";
+            default:
+                return " (skipped: preference path is not a regular file)";
+        }
     }
 
     /**
@@ -365,41 +455,112 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
      */
     private static boolean applyPreferenceItem(
             File file, String name, String markerName, String value) throws Exception {
-        return applyPreferenceItem(file, name, markerName, value, true);
+        return applyPreferenceItemDetailed(file, name, markerName, value, true) == PREF_WRITE_APPLIED;
     }
 
-    private static boolean applyPreferenceItem(
+    /** Preference XML parse outcomes (see {@link #readPreferenceFile}). */
+    private static final int PREF_PARSE_MISSING = 0;
+    private static final int PREF_PARSE_COMPLETE = 1;
+    private static final int PREF_PARSE_INCOMPLETE = 2;
+    private static final int PREF_PARSE_NOT_FILE = 3;
+
+    /**
+     * Parses Item/Custom/KeyMap entries out of a preference XML file and returns the parse
+     * outcome: {@link #PREF_PARSE_MISSING} when the file does not exist (first launch / new
+     * game directory — callers treat it as an empty configuration and may create it by
+     * writing), {@link #PREF_PARSE_COMPLETE} when parsed to the end, and
+     * {@link #PREF_PARSE_INCOMPLETE} when a mid-parse failure (truncated/corrupt file)
+     * leaves the maps holding only the entries before the failure point — callers must not
+     * write such a partial snapshot back, doing so would permanently drop the tail entries.
+     * {@link #PREF_PARSE_NOT_FILE} when the path exists but is not a regular file (e.g. a
+     * directory) — callers must not write: the replace retry in {@link #writePreferenceXml}
+     * would otherwise delete an empty directory standing at the path.
+     */
+    private static int readPreferenceFile(
+            File file,
+            LinkedHashMap<String, String> items,
+            List<String[]> customs,
+            LinkedHashMap<Integer, Integer> keyMaps) {
+        if (!file.exists()) return PREF_PARSE_MISSING;
+        if (!file.isFile()) return PREF_PARSE_NOT_FILE;
+        XmlPullParser parser;
+        try {
+            parser = XmlPullParserFactory.newInstance().newPullParser();
+        } catch (Exception error) {
+            return PREF_PARSE_INCOMPLETE;
+        }
+        boolean complete = false;
+        try (FileInputStream in = new FileInputStream(file)) {
+            parser.setInput(in, null);
+            for (int event = parser.getEventType();
+                    event != XmlPullParser.END_DOCUMENT;
+                    event = parser.next()) {
+                if (event != XmlPullParser.START_TAG) continue;
+                String tag = parser.getName();
+                String key = parser.getAttributeValue(null, "key");
+                String attr = parser.getAttributeValue(null, "value");
+                if ("Item".equals(tag)) {
+                    if (key != null && attr != null) items.put(key, attr);
+                } else if ("Custom".equals(tag)) {
+                    if (key != null && attr != null) customs.add(new String[]{key, attr});
+                } else if ("KeyMap".equals(tag) && key != null && attr != null) {
+                    try {
+                        int keyCode = Integer.parseInt(key);
+                        int mapped = Integer.parseInt(attr);
+                        if (keyCode != 0 && mapped != 0) keyMaps.put(keyCode, mapped);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            complete = true;
+        } catch (Exception ignored) {
+            // Mid-parse failure: report incomplete so callers skip the write-back.
+        }
+        return complete ? PREF_PARSE_COMPLETE : PREF_PARSE_INCOMPLETE;
+    }
+
+    /**
+     * Migrates a pre-marker legacy app-written entry whose value points into the app's
+     * private {@code appFontsDirPrefix}: ownership tracking keeps unmarked entries, but
+     * unmarked values under the private fonts directory were written by legacy launcher
+     * builds (the app only stores imported font paths from that directory), so they can
+     * be recognized and removed. Kernel-UI-written values point elsewhere and are kept.
+     */
+    static void clearLegacyAppPrivateFontItem(
+            File gameFile, String name, String markerName, String appFontsDir) throws Exception {
+        LinkedHashMap<String, String> items = new LinkedHashMap<>();
+        List<String[]> customs = new ArrayList<>();
+        LinkedHashMap<Integer, Integer> keyMaps = new LinkedHashMap<>();
+        int parse = readPreferenceFile(gameFile, items, customs, keyMaps);
+        String value = items.get(name);
+        if (parse != PREF_PARSE_COMPLETE || value == null || items.containsKey(markerName) ||
+                !(value.equals(appFontsDir) || value.startsWith(appFontsDir + "/"))) return;
+        items.remove(name);
+        writePreferenceXml(gameFile, items, customs, keyMaps);
+    }
+
+    static boolean applyPreferenceItem(
+            File file, String name, String markerName, String value, boolean trackOwnership)
+            throws Exception {
+        return applyPreferenceItemDetailed(file, name, markerName, value, trackOwnership) == PREF_WRITE_APPLIED;
+    }
+
+    /**
+     * Same decision as {@link #applyPreferenceItem} but reporting <em>why</em> nothing was
+     * written (unchanged vs skipped), so callers can log the difference.
+     */
+    static int applyPreferenceItemDetailed(
+            File file, String name, String markerName, String value) throws Exception {
+        return applyPreferenceItemDetailed(file, name, markerName, value, true);
+    }
+
+    static int applyPreferenceItemDetailed(
             File file, String name, String markerName, String value, boolean trackOwnership)
             throws Exception {
         LinkedHashMap<String, String> items = new LinkedHashMap<>();
         List<String[]> customs = new ArrayList<>();
         LinkedHashMap<Integer, Integer> keyMaps = new LinkedHashMap<>();
-        if (file.isFile()) {
-            XmlPullParser parser = Xml.newPullParser();
-            try (FileInputStream in = new FileInputStream(file)) {
-                parser.setInput(in, null);
-                for (int event = parser.getEventType();
-                        event != XmlPullParser.END_DOCUMENT;
-                        event = parser.next()) {
-                    if (event != XmlPullParser.START_TAG) continue;
-                    String tag = parser.getName();
-                    String key = parser.getAttributeValue(null, "key");
-                    String attr = parser.getAttributeValue(null, "value");
-                    if ("Item".equals(tag)) {
-                        if (key != null && attr != null) items.put(key, attr);
-                    } else if ("Custom".equals(tag)) {
-                        if (key != null && attr != null) customs.add(new String[]{key, attr});
-                    } else if ("KeyMap".equals(tag) && key != null && attr != null) {
-                        try {
-                            int keyCode = Integer.parseInt(key);
-                            int mapped = Integer.parseInt(attr);
-                            if (keyCode != 0 && mapped != 0) keyMaps.put(keyCode, mapped);
-                        } catch (NumberFormatException ignored) {
-                        }
-                    }
-                }
-            }
-        }
+        int parse = readPreferenceFile(file, items, customs, keyMaps);
         boolean changed = false;
         if (value != null) {
             changed |= !value.equals(items.put(name, value));
@@ -424,9 +585,14 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
             changed |= items.remove(name) != null;
             changed |= items.remove(markerName) != null;
         }
-        if (!changed) return false;
+        // 文件缺失（首次启动/新游戏目录）按空配置创建写入；不完整解析（截断/损坏）
+        // 跳过写回——部分快照会永久丢失损坏点之后的条目；存在但非普通文件（目录等）
+        // 同样禁止写回——替换重试会删除路径上的空目录。
+        if (!changed) return PREF_WRITE_UNCHANGED;
+        if (parse == PREF_PARSE_INCOMPLETE) return PREF_WRITE_SKIPPED_PARSE_INCOMPLETE;
+        if (parse == PREF_PARSE_NOT_FILE) return PREF_WRITE_SKIPPED_NOT_FILE;
         writePreferenceXml(file, items, customs, keyMaps);
-        return true;
+        return PREF_WRITE_APPLIED;
     }
 
     /**
@@ -445,7 +611,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
             return;
         }
         File tmp = new File(parent, file.getName() + ".tmp");
-        XmlSerializer serializer = Xml.newSerializer();
+        XmlSerializer serializer = XmlPullParserFactory.newInstance().newSerializer();
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             serializer.setOutput(out, "UTF-8");
             serializer.startDocument("UTF-8", true);
@@ -490,8 +656,10 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     @Override
     public void onLoadNativeLibraries() {
         String gameLibrary = gameLibraryForBridge();
+        nativeInstallAudioControl(gameLibrary);
         boolean initialized = NativeBridge.initialize(gameLibrary);
         nativeBridgeInitialized = initialized;
+        if (initialized) com.core.gl.KirikiroidRawFrameBridge.configureLibrary(gameLibrary);
         recordBridgeDiagnostic("initialize=" + initialized + " library=" + gameLibrary);
         Log.i(TAG, "native initialize result=" + initialized + " so=" + gameLibrary);
         if (!initialized) {
@@ -520,6 +688,14 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
 
         NativeBridge.configurePatchOverlay(patchOverlayTarget, patchOverlayPath);
         NativeBridge.configureSteamConfigOverlay(steamConfigOverlayTarget, steamConfigOverlayPath);
+
+        // Mirror-only prefix (base for relative-path rewriting) must be refreshed on every
+        // launch, including the early-exit path below: gMirrorPrefix is a process-level
+        // static in krkr_bridge_v2.so, so a second KR activity in the same process (another
+        // kernel variant, "launch kr2 native") would otherwise inherit the previous game's
+        // mirror prefix and misroute internal-storage relative paths.
+        String mirrorRootForPrefix = normalizeKrPath(intent.getStringExtra(LaunchContract.SAF_MIRROR_ROOT));
+        NativeBridge.setMirrorPrefix(mirrorRootForPrefix.toLowerCase(Locale.ROOT));
 
         if (!scopedSaveDir && !safFileFallback && !patchOverlay && !steamConfigOverlay) {
             Log.i(TAG, "native interceptor skipped: save redirect, SAF fallback and read-only overlay disabled");
@@ -632,7 +808,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
             Log.e(TAG, "renderer-ready launch failed", t);
         }
         if (!launchSucceeded) {
-            showLaunchFailure(uiString(R.string.engine_launch_failed));
+            showLaunchFailure();
         } else if (mask != null) {
             // Keep the KRKR shell hidden until the native update hook reports
             // that doStartup and the menu transition completed. The fallback
@@ -652,21 +828,19 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         mask.post(() -> {
             if (!destroyed && mask != null) {
                 Log.i(TAG, "hide KRKR launch mask after game-ready signal");
-                mask.animate().alpha(0.0f).setDuration(150L).withEndAction(() -> {
-                    if (mask != null) mask.setVisibility(android.view.View.GONE);
-                    launchOrientationGuardEnabled = false;
-                    applyKrkrRequestedOrientation();
-                }).start();
+                mask.reveal();
             }
         });
+    }
+
+    private void showLaunchFailure() {
+        showLaunchFailure(null);
     }
 
     private void showLaunchFailure(String message) {
         runOnUiThread(() -> {
             if (destroyed || isFinishing() || mask == null) return;
-            if (loadingSpinner != null) loadingSpinner.setVisibility(View.GONE);
-            if (maskMessage != null) maskMessage.setText(message);
-            if (maskHint != null) maskHint.setText(uiString(R.string.engine_return_and_retry));
+            if (mask != null) mask.fail(message);
         });
     }
 
@@ -677,10 +851,6 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     protected final String gameLibraryForBridge() {
         String library = resolvedGameLibrary;
         return library != null && library.length() != 0 ? library : soName();
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private void configureLandscapeLoadingWindow(int backgroundColor) {
@@ -698,54 +868,9 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
         }
-        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
-        if (!isLauncherDarkMode()) {
-            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        }
-        window.getDecorView().setSystemUiVisibility(flags);
-    }
-
-    private int launcherPrimaryColor() {
-        Intent intent = getIntent();
-        if (intent != null && intent.hasExtra(LaunchContract.PRIMARY_COLOR)) {
-            return intent.getIntExtra(LaunchContract.PRIMARY_COLOR, Color.rgb(24, 185, 120));
-        }
-        // Deprecated reflection fallback: com.apps should pass "primaryColor" via Intent extra.
-        // TODO: remove reflection once com.apps migration is complete.
-        try {
-            Object value = Class.forName("com.apps.LauncherActivity")
-                    .getMethod("launcherPrimaryColor", Context.class)
-                    .invoke(null, this);
-            if (value instanceof Integer) return (Integer) value;
-        } catch (Throwable ignored) {
-            // 反射失败时忽略，回退 Intent extra 主色（兼容兜底）
-        }
-        return launcherColor("launcher_primary_color", Color.rgb(24, 185, 120));
-    }
-
-    @SuppressLint("DiscouragedApi") // Engine cannot compile against the app module's generated R class.
-    private int launcherColor(String name, int fallback) {
-        Context uiContext = launcherUiContext();
-        int id = uiContext.getResources().getIdentifier(name, "color", getPackageName());
-        return id == 0 ? fallback : uiContext.getColor(id);
-    }
-
-    private Context launcherUiContext() {
-        // Deprecated reflection fallback: com.apps should pass "darkMode" via Intent extra.
-        // Note: this Context does NOT automatically resolve values-night resources based on
-        // the "darkMode" Intent extra; wrapLauncherUiMode in com.apps wraps the Context with
-        // a UiModeManager override to force day/night resource resolution. When the reflection
-        // fallback is removed, callers passing "darkMode" extra must also apply the night mode
-        // override via AppCompatDelegate.setDefaultNightMode() or similar before retrieving colors.
-        try {
-            Object value = Class.forName("com.apps.LauncherActivity")
-                    .getMethod("wrapLauncherUiMode", Context.class)
-                    .invoke(null, this);
-            if (value instanceof Context) return (Context) value;
-        } catch (Throwable ignored) {
-            // 反射失败时忽略，回退默认 Context（兼容兜底）
-        }
-        return this;
+        // Loading bars are fixed black, so keep white system-bar icons in every launcher theme.
+        window.getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
 
     private String uiString(int resourceId) {
@@ -758,25 +883,6 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         } catch (Throwable ignored) {
             return getString(resourceId);
         }
-    }
-
-    private boolean isLauncherDarkMode() {
-        Intent intent = getIntent();
-        if (intent != null && intent.hasExtra(LaunchContract.DARK_MODE)) {
-            return intent.getBooleanExtra(LaunchContract.DARK_MODE, false);
-        }
-        // Deprecated reflection fallback: com.apps should pass "darkMode" via Intent extra.
-        try {
-            Object value = Class.forName("com.apps.LauncherActivity")
-                    .getMethod("isLauncherDarkMode", Context.class)
-                    .invoke(null, this);
-            if (value instanceof Boolean) return (Boolean) value;
-        } catch (Throwable ignored) {
-            // 反射失败时忽略，回退系统 uiMode 判断（兼容兜底）
-        }
-        return (getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
 
     private static String normalizeKrPath(String path) {
@@ -792,7 +898,9 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     private static String storagePrefix(String path) {
         String p = normalizeKrPath(path);
         String lower = p.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("/storage/emulated/0/")) return "/storage/emulated/0";
+        // Primary mount root is per-process (Secure Folder mounts at /storage/emulated/<uid>).
+        String primaryRoot = bridge.PrimaryStorageRoot.get();
+        if (lower.startsWith(primaryRoot.toLowerCase(Locale.ROOT) + "/")) return primaryRoot;
         if (lower.startsWith("/sdcard/")) return "/sdcard";
         if (lower.startsWith("/storage/")) {
             String rest = p.substring("/storage/".length());
@@ -815,24 +923,22 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     }
 
     @Override
+    public void onPause() {
+        if (graphicsOverlay != null) graphicsOverlay.hide();
+        super.onPause();
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
-        applyKrkrRequestedOrientation();
+        EnginePlayerOrientation.applyLocked(this);
+        if (graphicsOverlay != null) graphicsOverlay.show();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        applyKrkrRequestedOrientation();
         doSetSystemUiVisibility();
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        String focus = getIntent().getStringExtra(LaunchContract.FOCUS);
-        boolean forceFocus = focus != null && Boolean.parseBoolean(focus);
-        super.onWindowFocusChanged(hasFocus || forceFocus);
-        if (hasFocus || forceFocus) doSetSystemUiVisibility();
     }
 
     @Override
@@ -840,10 +946,9 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     public void onDestroy() {
         try {
             destroyed = true;
+            if (graphicsOverlay != null) graphicsOverlay.hide();
+            if (mask != null) mask.dispose();
             mask = null;
-            maskMessage = null;
-            maskHint = null;
-            loadingSpinner = null;
             NativeBridge.setKrkrGameReadyListener(null);
             com.core.gl.Anime4kRuntime.reset();
             if (app == this) app = null;
@@ -858,26 +963,4 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
 
     public abstract String soName();
 
-    private void applyKrkrRequestedOrientation() {
-        try {
-            setRequestedOrientation(currentKrkrRequestedOrientation());
-        } catch (Throwable t) {
-            Log.w(TAG, "apply KRKR orientation failed", t);
-        }
-    }
-
-    private int currentKrkrRequestedOrientation() {
-        int requested = getIntent() == null
-                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                : getIntent().getIntExtra(LaunchContract.ORIENTATION, ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-        if (!launchOrientationGuardEnabled) return requested;
-        // Kirikiroid2/Cocos is fragile while startupFrom/doStartup is still loading XP3/TJS.
-        // During the launch mask, always use a concrete landscape orientation.  Do not use
-        // SCREEN_ORIENTATION_LOCKED here: some tablets lock the transient portrait state and
-        // leave the loading overlay mismatched with the touch/surface coordinates.
-        if (requested == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
-            return ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
-        }
-        return ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
-    }
 }

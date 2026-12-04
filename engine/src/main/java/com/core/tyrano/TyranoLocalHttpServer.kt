@@ -16,6 +16,8 @@ import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.HashMap
+import com.core.rpgmaker.parseRangeHeader
+import com.core.web.AsarWebRoot
 import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -29,6 +31,8 @@ internal class TyranoLocalHttpServer(
     scriptAppends: Map<String, ByteArray> = emptyMap(),
     private val injectedHtml: String = "",
     internalResources: Map<String, ByteArray> = emptyMap(),
+    /** 期望的固定端口（0 = 随机）；被占用时回退随机并由 [usedFallbackPort] 标记。 */
+    preferredPort: Int = com.core.web.WebShellServerSocket.RANDOM_PORT,
 ) : Runnable {
     private val root: File
     private val asar: AsarArchive?
@@ -40,6 +44,8 @@ internal class TyranoLocalHttpServer(
     }
     private val serverSocket: ServerSocket
     private val thread: Thread
+    /** 期望端口被占用而回退随机端口（调用方据此提示用户）。 */
+    val usedFallbackPort: Boolean
     @Volatile
     private var running = true
     private val clients: ThreadPoolExecutor
@@ -48,14 +54,11 @@ internal class TyranoLocalHttpServer(
         this.root = root.canonicalFile
         this.asar = asar
         this.tyranoHook = tyranoHook ?: ByteArray(0)
-        this.asarRootPrefix = when {
-            asar == null || asar.has("index.html") -> ""
-            asar.has("www/index.html") -> "www/"
-            asar.has("app/index.html") -> "app/"
-            asar.has("resources/app/index.html") -> "resources/app/"
-            else -> ""
-        }
-        this.serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        // 与 rpgmaker 服务器/fs 桥共用同一探测规则（com.core.web.AsarWebRoot）
+        this.asarRootPrefix = if (asar == null) "" else AsarWebRoot.prefixFor { asar.has(it) }
+        val bound = com.core.web.WebShellServerSocket.bind(preferredPort)
+        this.serverSocket = bound.socket
+        this.usedFallbackPort = bound.usedFallbackPort
         this.thread = Thread(this, "YukiTyranoLocalHttpServer").apply { isDaemon = true }
         this.clients = ThreadPoolExecutor(
             2, 8, 30L, TimeUnit.SECONDS,
@@ -72,7 +75,8 @@ internal class TyranoLocalHttpServer(
         scriptAppends: Map<String, ByteArray> = emptyMap(),
         injectedHtml: String = "",
         internalResources: Map<String, ByteArray> = emptyMap(),
-    ) : this(root, null, tyranoHook, injectBeforeBody, scriptAppends, injectedHtml, internalResources)
+        preferredPort: Int = com.core.web.WebShellServerSocket.RANDOM_PORT,
+    ) : this(root, null, tyranoHook, injectBeforeBody, scriptAppends, injectedHtml, internalResources, preferredPort)
 
     fun start() { thread.start() }
     val port: Int get() = serverSocket.localPort
@@ -97,9 +101,14 @@ internal class TyranoLocalHttpServer(
 
     companion object {
         private const val TAG = "YukiTyrano"
+        /** asar 模式下的 index 入口回退路径，与 asarRootPrefix 探测保持一致。 */
+        private val ASAR_INDEX_CANDIDATES = arrayOf(
+            "index.html", "www/index.html", "app/index.html", "resources/app/index.html",
+        )
     }
 
-    private class ResolvedFile(val file: File?, val data: ByteArray?)
+    /** 命中结果：散文件 [file] 或 asar 内条目 [asarPath]，二者至多其一非空。 */
+    private class ResolvedFile(val file: File?, val asarPath: String?)
 
     private fun handle(socket: Socket) {
         try {
@@ -130,26 +139,30 @@ internal class TyranoLocalHttpServer(
                 sendBytes(socket, resource, uri, method.equals("HEAD", true))
                 return
             }
+            val headOnly = method.equals("HEAD", true)
             val resolved = resolveRequestedFile(uri)
-            if (resolved == null || (resolved.file == null && resolved.data == null)) {
+            val asarEntry = resolved.asarPath
+            if (asarEntry != null) {
+                // 仅 index 注入与脚本追加需要整体字节；其余（含视频）按 Range 流式读取，避免大文件整体入内存。
+                if (isIndexHtml(uri)) sendInjectedIndex(socket, asar?.read(asarEntry), headOnly)
+                else if (hasScriptAppend(uri)) sendAppendedBytes(socket, asar?.read(asarEntry) ?: ByteArray(0), uri, headOnly)
+                else sendAsarResource(socket, asarEntry, headers["range"], headOnly)
+                return
+            }
+            val file = resolved.file
+            if (file == null) {
                 sendText(socket, 404, "Not Found", "not found: $uri")
                 return
             }
-            if (resolved.data != null) {
-                if (isIndexHtml(uri)) sendInjectedIndex(socket, resolved.data, method.equals("HEAD", true))
-                else if (hasScriptAppend(uri)) sendAppendedBytes(socket, resolved.data, uri, method.equals("HEAD", true))
-                else sendBytes(socket, resolved.data, uri, method.equals("HEAD", true))
-                return
-            }
-            if (isIndexHtml(uri, resolved.file)) {
-                sendInjectedIndex(socket, resolved.file!!, method.equals("HEAD", true))
+            if (isIndexHtml(uri, file)) {
+                sendInjectedIndex(socket, file, headOnly)
                 return
             }
             if (hasScriptAppend(uri)) {
-                sendAppendedFile(socket, resolved.file!!, uri, method.equals("HEAD", true))
+                sendAppendedFile(socket, file, uri, headOnly)
                 return
             }
-            sendFile(socket, resolved.file, headers["range"], method.equals("HEAD", true))
+            sendFile(socket, file, headers["range"], headOnly)
         } catch (t: Throwable) {
             if (isExpectedClientDisconnect(t)) {
                 Log.d(TAG, "client disconnected while serving local resource: ${t.javaClass.simpleName}")
@@ -176,18 +189,21 @@ internal class TyranoLocalHttpServer(
             target = canonicalIfValid(alt)
             if (target != null) { Log.i(TAG, "resource fallback rpgmvm->rpgmvo $uri -> $alt"); return ResolvedFile(target, null) }
         }
-        if (asar != null) {
-            val data = asar.read(asarRootPrefix + uri) ?: asar.read(uri)
-            if (data != null) return ResolvedFile(null, data)
-            if (uri.equals("index.html", true) || uri.equals("index.htm", true)) {
-                var indexBytes = asar.read("index.html")
-                if (indexBytes == null) indexBytes = asar.read("www/index.html")
-                if (indexBytes == null) indexBytes = asar.read("app/index.html")
-                if (indexBytes == null) indexBytes = asar.read("resources/app/index.html")
-                if (indexBytes != null) return ResolvedFile(null, indexBytes)
+        resolveAsarEntry(uri)?.let { return ResolvedFile(null, it) }
+        return ResolvedFile(resolveCaseInsensitive(uri), null)
+    }
+
+    /** 在 asar 中定位 [uri]：先按包内根前缀，再按原路径；仅 index 请求额外回退到常见入口路径。 */
+    private fun resolveAsarEntry(uri: String): String? {
+        val archive = asar ?: return null
+        if (archive.fileSize(asarRootPrefix + uri) != null) return asarRootPrefix + uri
+        if (archive.fileSize(uri) != null) return uri
+        if (uri.equals("index.html", true) || uri.equals("index.htm", true)) {
+            for (candidate in ASAR_INDEX_CANDIDATES) {
+                if (archive.fileSize(candidate) != null) return candidate
             }
         }
-        return ResolvedFile(resolveCaseInsensitive(uri), null)
+        return null
     }
 
     private fun canonicalIfValid(uri: String?): File? {
@@ -293,22 +309,16 @@ internal class TyranoLocalHttpServer(
     private fun sendFile(socket: Socket, file: File?, rangeHeader: String?, headOnly: Boolean) {
         if (file == null) { sendText(socket, 404, "Not Found", "file missing"); return }
         val fileLen = file.length()
-        var start = 0L
-        var end = fileLen - 1
-        var partial = false
-        if (rangeHeader != null && rangeHeader.lowercase(Locale.ROOT).startsWith("bytes=")) {
-            val range = rangeHeader.substring(6).trim()
-            val dash = range.indexOf('-')
-            if (dash >= 0) {
-                val a = range.substring(0, dash).trim()
-                val b = range.substring(dash + 1).trim()
-                if (a.isNotEmpty()) start = a.toLong()
-                if (b.isNotEmpty()) end = b.toLong()
-                if (end >= fileLen) end = fileLen - 1
-                if (start < 0) start = 0
-                if (start <= end) partial = true
-            }
-        }
+        // 复用 rpgmaker 宿主已单测的 Range 解析（同为 engine 模块的 internal 工具）。
+        // 本文件此前内联了一份简化实现，且已漂移出三处行为差异：
+        //   bytes=-100（后缀式）→ 旧实现当作 0..100（返回错误字节段而非末尾 100 字节）
+        //   bytes=999999-（起点越界）→ 旧实现得 len=0（Content-Length: 0，播放器卡死）
+        //   多段/畸形 Range → 旧实现抛 NumberFormatException（500）
+        // 共享实现把这三类分别处理为：末尾 N 字节 / 回退全量 200 / 回退全量 200。
+        val range = parseRangeHeader(rangeHeader, fileLen)
+        val start = range?.start ?: 0L
+        val end = range?.end ?: (fileLen - 1)
+        val partial = range?.partial == true
         val len = Math.max(0, end - start + 1)
         val status = if (partial) "206 Partial Content" else "200 OK"
         val raw = BufferedOutputStream(socket.getOutputStream())
@@ -343,6 +353,39 @@ internal class TyranoLocalHttpServer(
                 try { inStream.close() } catch (_: Throwable) {}
             }
         }
+        raw.flush()
+    }
+
+    /**
+     * asar 内资源的 Range 响应：按区间从归档流式读取，不整体载入内存。
+     * 视频等大文件必须走此路径，否则单次请求会分配上百 MB 大对象并因缺少分段支持导致
+     * 播放器报 `net::ERR_FAILED`。
+     */
+    private fun sendAsarResource(socket: Socket, entryPath: String, rangeHeader: String?, headOnly: Boolean) {
+        val archive = asar
+        val fileLen = archive?.fileSize(entryPath)
+        if (archive == null || fileLen == null) {
+            sendText(socket, 404, "Not Found", "asar entry missing: $entryPath")
+            return
+        }
+        // 与 sendFile 共用 rpgmaker 宿主的 parseRangeHeader，避免同规则两份实现漂移。
+        val range = parseRangeHeader(rangeHeader, fileLen)
+        val start = range?.start ?: 0L
+        val end = range?.end ?: (fileLen - 1)
+        val partial = range?.partial == true
+        val len = Math.max(0, end - start + 1)
+        val raw = BufferedOutputStream(socket.getOutputStream())
+        val h = StringBuilder()
+        h.append("HTTP/1.1 ").append(if (partial) "206 Partial Content" else "200 OK").append("\r\n")
+        h.append("Accept-Ranges: bytes\r\n")
+        h.append("Content-Type: ").append(mime(entryPath)).append("\r\n")
+        h.append("Cache-Control: no-cache\r\n")
+        h.append("Access-Control-Allow-Origin: *\r\n")
+        h.append("Content-Length: ").append(len).append("\r\n")
+        if (partial) h.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(fileLen).append("\r\n")
+        h.append("Connection: close\r\n\r\n")
+        raw.write(h.toString().toByteArray(StandardCharsets.UTF_8))
+        if (!headOnly) archive.writeRange(entryPath, start, len, raw)
         raw.flush()
     }
 
@@ -423,8 +466,11 @@ internal fun buildInjectedHtml(
     val script = String(hook, StandardCharsets.UTF_8)
     val hookTag = if (script.isBlank()) "" else "\n<script type='text/javascript'>\n$script\n</script>\n"
     val injected = hookTag + injectedHtml
-    val marker = if (beforeBody) "</body>" else "</head>"
-    val position = html.lowercase(Locale.ROOT).indexOf(marker)
+    // 首选标记缺失时回退到另一个，避免缺少 </body> 的页面被退化为「整体前置」而触发怪异模式
+    val lower = html.lowercase(Locale.ROOT)
+    val primary = if (beforeBody) "</body>" else "</head>"
+    val secondary = if (beforeBody) "</head>" else "</body>"
+    val position = lower.indexOf(primary).takeIf { it >= 0 } ?: lower.indexOf(secondary)
     val result = if (position >= 0) {
         html.substring(0, position) + injected + html.substring(position)
     } else {

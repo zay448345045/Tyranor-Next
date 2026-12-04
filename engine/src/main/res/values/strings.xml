@@ -1,18 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="engine_game_loading">游戏加载中</string>
-    <string name="engine_starting_game">正在启动游戏</string>
-    <string name="engine_preparing_game">请稍候，正在准备游戏内容</string>
+    <string name="engine_ethornell_invalid_config">Ethornell 启动配置无效，请重新选择本地游戏目录</string>
+    <string name="engine_ethornell_failed">Ethornell 运行失败；请检查游戏资源、字体与当前支持范围</string>
+    <string name="engine_ethornell_game_menu">打开游戏菜单（右键）</string>
+    <string name="engine_ethornell_backlog">回看（向上滚动）</string>
+    <string name="engine_ethornell_virtual_mouse_on">开启虚拟鼠标</string>
+    <string name="engine_ethornell_virtual_mouse_off">关闭虚拟鼠标</string>
+    <string name="engine_ethornell_host_request">游戏确认</string>
+    <string name="engine_ethornell_dialog_unavailable">无法加载输入对话框</string>
+    <string name="engine_ethornell_dialog_unavailable_detail">游戏传来的输入内容不可用，只能取消本次输入。</string>
+    <string name="engine_ethornell_dialog_default_title">输入</string>
+    <string name="engine_ethornell_dialog_date_title">日期</string>
+    <string name="engine_ethornell_dialog_field">输入内容</string>
+    <string name="engine_ethornell_dialog_date_field">日期字段 %1$d</string>
+    <string name="engine_ethornell_dialog_segment">第 %1$d/%2$d 段</string>
+    <string name="engine_ethornell_dialog_month">月</string>
+    <string name="engine_ethornell_dialog_day">日</string>
+    <string name="engine_ethornell_dialog_empty_option">（空）</string>
+    <string-array name="engine_startup_quotes">
+        <item>开始你的甜蜜时间 ... ...</item>
+        <item>妹妹或许就是我的全部！</item>
+        <item>原X，启动！</item>
+        <item>你会相信光吗？</item>
+        <item>你为什么那么熟练！</item>
+        <item>宇宙，在向我歌唱！</item>
+    </string-array>
     <string name="engine_krkr_initialization_failed">KRKR 引擎初始化失败</string>
     <string name="engine_launch_failed">启动失败</string>
     <string name="engine_return_and_retry">请返回后重试</string>
     <string name="engine_another_game_running">已有游戏在运行，请先存档并退出游戏后再启动新游戏</string>
+    <string name="sena_host_library_missing">SoftPAL 启动失败：运行库缺失或尚未就绪</string>
+    <string name="sena_host_create_failed">SoftPAL 启动失败：引擎初始化失败</string>
+    <string name="sena_host_invalid_launch">SoftPAL 启动失败：启动参数无效，请重新选择本地游戏目录</string>
 
     <string name="engine_tyrano_empty_game_directory">Tyrano 启动失败：游戏目录为空</string>
     <string name="engine_tyrano_unwritable_save_directory">Tyrano 启动失败：存档目录不可写</string>
     <string name="engine_tyrano_entry_not_found">Tyrano 启动失败：未找到 index.html 或 app.asar</string>
     <string name="engine_tyrano_asar_unreadable">Tyrano 启动失败：无法读取 app.asar</string>
     <string name="engine_tyrano_server_failed">Tyrano 启动失败：本地服务器启动失败</string>
+    <string name="engine_web_shell_port_fallback">端口 %1$d 被占用，本次改用 %2$d，网页存档可能不会延续</string>
     <string name="engine_rpgmaker_empty_game_directory">RPG Maker 启动失败：游戏目录为空</string>
     <string name="engine_rpgmaker_unwritable_save_directory">RPG Maker 启动失败：存档目录不可写</string>
     <string name="engine_rpgmaker_entry_not_found">RPG Maker 启动失败：未找到 index.html 或 app.asar</string>
@@ -25,6 +51,7 @@
     <string name="engine_yes">是</string>
     <string name="engine_no">否</string>
     <string name="engine_prompt">提示</string>
+    <string name="engine_sdl_start_failed_detail">SDL 启动失败。请重试或重新安装应用。\n\n%1$s</string>
     <string name="engine_error">错误</string>
     <string name="engine_exit_game">结束游戏</string>
     <string name="engine_exit_game_message">确定要结束当前游戏吗？</string>
@@ -35,7 +62,18 @@
     <string name="engine_fvp_missing_game_dir">FVP 启动失败：缺少游戏目录</string>
     <string name="engine_fvp_init_failed">FVP 引擎初始化失败</string>
     <string name="engine_fvp_back_again_to_exit">再按一次返回键退出游戏</string>
+    <string name="engine_xsys35_missing_game_dir">System35 启动失败：缺少游戏目录</string>
+    <string name="engine_xsys35_init_failed">System35 引擎初始化失败：未找到场景档（S*.ALD）</string>
+    <string name="engine_xsys35_runtime_pack_missing">System35 引擎运行库未就绪，请重启应用或重新安装</string>
+    <string name="engine_xsys35_back_again_to_exit">再按一次返回键退出游戏</string>
+    <string name="engine_xsys4_missing_game_dir">System4 启动失败：缺少游戏目录</string>
+    <string name="engine_xsys4_init_failed">System4 引擎初始化失败：未找到 System40.ini / AliceStart.ini</string>
+    <string name="engine_xsys4_runtime_pack_missing">System4 引擎运行库未就绪，请重启应用或重新安装</string>
+    <string name="engine_xsys4_gles3_required">需要支持 OpenGL ES 3.0 的设备</string>
+    <string name="engine_xsys4_back_again_to_exit">再按一次返回键退出游戏</string>
     <string name="engine_fb_missing_game_dir">启动失败：缺少游戏目录</string>
+    <string name="engine_krkrsdl3_init_failed">krkrsdl3 引擎初始化失败</string>
+    <string name="engine_krkrsdl3_runtime_pack_missing">krkrsdl3 引擎运行库未就绪，请重启应用或重新安装</string>
     <string name="engine_fb_init_failed">引擎初始化失败</string>
     <string name="engine_fb_back_again_to_exit">再按一次返回键退出游戏</string>
     <string name="engine_fb_ime_show">输入法</string>
@@ -44,4 +82,87 @@
     <string name="engine_fb_skip_off">停止跳过</string>
     <string name="engine_fb_menu">菜单</string>
     <string name="engine_ons_video_skip_hint">轻触画面跳过</string>
+    <string name="art_graphics_active">滤镜链已启用</string>
+    <string name="art_graphics_missing_abi">内核缺少帧接口 · 使用原始画面</string>
+    <string name="art_graphics_es3_unavailable">GLES 3 不可用 · 使用原始画面</string>
+    <string name="art_graphics_native_failed">帧接口失败 · 使用原始画面</string>
+    <string name="art_graphics_filter_failed">滤镜失败 · 使用原始画面</string>
+    <string name="art_graphics_waiting">等待引擎画面</string>
+    <string name="art_graphics_size_unavailable">处理尺寸不可用 · 使用原始画面</string>
+
+    <string name="graphics_siglus_fallback">画质增强不可用，已恢复原画显示</string>
+    <string name="graphics_analyzer_resolution_flow">输入 %1$s；处理输出 %2$s；显示区域 %3$s</string>
+    <string name="graphics_analyzer_presentation">Resize</string>
+    <string name="graphics_analyzer_unavailable">—</string>
+    <string name="graphics_analyzer_metrics">%1$s FPS · GPU %2$sms%3$s · %4$s →</string>
+    <string name="graphics_analyzer_device_metrics">%1$s · %2$s</string>
+    <string name="graphics_analyzer_status_marker">" !"</string>
+    <string name="graphics_analyzer_output">" → %1$s"</string>
+    <string name="graphics_analyzer_dimensions">%1$d×%2$d</string>
+    <string name="graphics_analyzer_node_label">%1$s%2$s %3$s</string>
+    <string name="graphics_analyzer_scale_unavailable">" (—)"</string>
+    <string name="graphics_analyzer_scale">" (%1$sX)"</string>
+    <string name="graphics_analyzer_scale_range">%1$s–%2$s</string>
+    <string name="graphics_analyzer_filter_name">%1$s %2$s</string>
+    <string name="graphics_analyzer_node_timing">%1$s%2$s，GPU 用时 %3$s ms</string>
+    <string name="graphics_analyzer_accessibility">%1$s；%2$s；%3$s；%4$s；%5$s；%6$s</string>
+    <string name="graphics_analyzer_unknown_filter">未知滤镜</string>
+    <string name="engine_input_select_hint">点按画面中的按键开始编辑</string>
+    <string name="engine_input_selected">已选中：%1$s</string>
+    <string name="engine_input_button_text">按钮文字</string>
+    <string name="engine_input_size">尺寸：%1$d%%</string>
+    <string name="engine_input_auto_keep">按下后保持（再按一次释放）</string>
+    <string name="engine_input_visible">显示该按键</string>
+    <string name="engine_input_eight_dir">八方向</string>
+    <string name="engine_input_pick_keys">选择键位</string>
+    <string name="engine_input_direction">方向键</string>
+    <string name="engine_input_duplicate">复制</string>
+    <string name="engine_input_add">新增</string>
+    <string name="engine_input_new_button">普通按钮（椭圆）</string>
+    <string name="engine_input_new_round_button">圆形按钮</string>
+    <string name="engine_input_new_screenshot">截屏按钮</string>
+    <string name="engine_input_new_direction">方向键（摇杆）</string>
+    <string name="engine_input_direction_exists">方向键已存在</string>
+    <string name="engine_input_button_limit">按钮数已达上限 %1$d 个</string>
+    <string name="engine_input_direction_keys_title">方向键位</string>
+    <string name="engine_input_direction_up">上</string>
+    <string name="engine_input_direction_down">下</string>
+    <string name="engine_input_direction_left">左</string>
+    <string name="engine_input_direction_right">右</string>
+    <string name="engine_input_pick_direction_key">选择该方向的键位</string>
+    <string name="engine_input_unavailable_format">%1$s（%2$s）</string>
+    <string name="engine_input_binding_empty">未绑定</string>
+    <string name="engine_input_delete">删除</string>
+    <string name="engine_input_reset">恢复默认</string>
+    <string name="engine_input_save">保存</string>
+    <string name="engine_input_cancel">取消</string>
+    <string name="engine_input_confirm">确定</string>
+    <string name="engine_input_group_letters">字母</string>
+    <string name="engine_input_group_digits">数字</string>
+    <string name="engine_input_group_direction">方向</string>
+    <string name="engine_input_group_function">功能键</string>
+    <string name="engine_input_group_mouse">鼠标</string>
+    <string name="engine_input_mouse_left">鼠标左键</string>
+    <string name="engine_input_mouse_right">鼠标右键</string>
+    <string name="engine_input_mouse_middle">鼠标中键</string>
+    <string name="engine_input_scroll_up">滚轮上</string>
+    <string name="engine_input_scroll_down">滚轮下</string>
+    <string name="engine_input_screenshot_failed">截屏失败</string>
+    <string name="engine_input_save_failed">保存失败，请检查存储空间后重试</string>
+    <string name="engine_input_screenshot_busy">上一张截图仍在保存中…</string>
+    <string name="engine_input_screenshot_saved">截图已保存到相册：%1$s</string>
+    <string name="engine_input_screenshot_saved_private">无法写入相册目录，截图已存到应用目录：%1$s</string>
+    <string name="engine_input_action_screenshot">截屏</string>
+    <string name="engine_input_group_actions">动作</string>
+    <string name="engine_cmvs_init_failed">CMVS 引擎初始化失败</string>
+    <string name="engine_cmvs_runtime_pack_missing">CMVS 引擎运行库未就绪，请重启应用或重新安装</string>
+    <string name="engine_cmvs_back_again_to_exit">再按一次返回键退出游戏</string>
+    <string name="engine_cmvs_unregistered">该作品未在 CMVS 登记列表中，暂不支持</string>
+    <string name="engine_cmvs_font_invalid">CMVS 字体不可用，请重新选择字体</string>
+    <string name="engine_cmvs_vulkan_unavailable">当前设备不支持 Vulkan，无法启动 CMVS</string>
+    <string name="engine_cmvs_audio_failed">CMVS 音频初始化失败</string>
+    <string name="engine_cmvs_font_index_title">字体集合索引</string>
+    <string name="engine_cmvs_font_index_message">普通字体请填 0</string>
+    <string name="engine_cmvs_save_comment">存档备注</string>
+    <string name="engine_systemnnn_host_ext_unresolved">无法确定本游戏的 EXT 存档起始编号，已停止启动。请在单游戏引擎设置中点击“分析并生成配置”。若仍显示“解析失败”，当前 EXE 写档格式尚未被识别。</string>
 </resources>

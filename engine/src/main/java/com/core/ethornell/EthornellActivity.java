@@ -1,0 +1,683 @@
+package com.core.ethornell;
+
+import android.app.Dialog;
+import android.content.DialogInterface;
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
+import android.view.Choreographer;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.WindowCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.core.engine.EnginePlayerOrientation;
+import com.core.engine.EngineSessionRegistry;
+import com.core.engine.EngineStartupOverlay;
+import com.core.engine.EngineSurfaceReadyProbe;
+import com.core.engine.EngineThemeColors;
+import com.core.engine.EngineUiText;
+import com.core.engine.LaunchContract;
+import com.core.engine.R;
+import com.core.input.CanonicalKeys;
+import com.core.input.VirtualMouseLayer;
+import com.core.input.InputRemapController;
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import org.tvp.kirikiri2.KrDialogStyle;
+
+/** Fullscreen game host, not an application management page. VM/GPU/IO never run on UI. */
+public final class EthornellActivity extends AppCompatActivity implements SurfaceHolder.Callback, Choreographer.FrameCallback {
+    @Override
+    public void setRequestedOrientation(int requestedOrientation) {
+        EnginePlayerOrientation.applyWithSuper(this, super::setRequestedOrientation);
+    }
+
+    private static final AtomicLong TOKENS = new AtomicLong(1);
+    private static final long LEFT_PRESS_DELAY_MS = 90L;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private EthornellSession session;
+    private EthornellInputSink input;
+    private InputRemapController remap;
+    private SurfaceView surface;
+    private FrameLayout root;
+    private VirtualMouseLayer virtualMouse;
+    private EngineStartupOverlay loading;
+    private EngineSurfaceReadyProbe startupProbe;
+    private Payload payload;
+    private long generation, attachedGeneration;
+    private int surfaceWidth, surfaceHeight;
+    private boolean resumed, destroyed, frameScheduled, processVerified;
+    private final Set<Integer> mouseButtons = new HashSet<>();
+    private AudioManager audio;
+    private AudioFocusRequest focusRequest;
+    private Dialog dialog;
+    private EthornellHostDialog inputDialog;
+    private final ArrayDeque<EthornellSession.Event> requests = new ArrayDeque<>();
+    private final Set<Long> uiPending = new HashSet<>();
+    private final EthornellMenuAction menuAction = new EthornellMenuAction();
+    private final Runnable sendLeftPress = () -> EthornellActivity.this.touchState.fireLeft();
+    private final EthornellTouchState touchState = new EthornellTouchState(new EthornellTouchState.Listener() {
+        @Override public void move(float x, float y) { if (input != null) input.position(x, y); }
+        @Override public void left(boolean down) { if (input != null) input.send(CanonicalKeys.MOUSE_LEFT, down); }
+        @Override public void leftTimer(boolean armed) {
+            ui.removeCallbacks(sendLeftPress);
+            if (armed) ui.postDelayed(sendLeftPress, LEFT_PRESS_DELAY_MS);
+        }
+        @Override public void right(float x, float y) {
+            if (input == null) return;
+            input.position(x, y);
+            input.send(CanonicalKeys.MOUSE_RIGHT, true);
+            input.send(CanonicalKeys.MOUSE_RIGHT, false);
+        }
+        @Override public void wheel(boolean up) { if (input != null) input.wheel(up ? 1 : -1); }
+        @Override public void cancel() { releaseInput(); }
+    });
+    private final EthornellProcessExit processExit = new EthornellProcessExit();
+    private String dispatchToken, dispatchIdentity, dispatchStart;
+    private int dispatchPid;
+    private boolean dispatchClaimed;
+    private boolean noisyRegistered;
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) || session == null) return;
+            releaseInput(); session.pause(EthornellSession.PAUSE_AUDIO, true);
+            if (audio != null && focusRequest != null) audio.abandonAudioFocusRequest(focusRequest);
+        }
+    };
+
+    private static final class Payload {
+        final String identity, identityHash, root, user, font, nls;
+        Payload(Intent intent) throws IOException {
+            if (intent == null || !LaunchContract.LAUNCH_MODE_ETHORNELL.equals(intent.getStringExtra(LaunchContract.LAUNCH_MODE)))
+                throw new IllegalArgumentException("mode");
+            identity = required(intent, LaunchContract.ROOT_URI);
+            identityHash = EthornellPaths.identitySha256(identity);
+            root = required(intent, LaunchContract.PATH);
+            user = required(intent, LaunchContract.ETHORNELL_USER_DATA_DIR);
+            EthornellPaths.validateGameUserDataDir(new File(root), user);
+            String selected = intent.getStringExtra(LaunchContract.ETHORNELL_NLS);
+            nls = selected == null ? "sjis" : selected;
+            if (!nls.equals("sjis") && !nls.equals("gbk")) throw new IllegalArgumentException("encoding");
+            String selectedFont = intent.getStringExtra(LaunchContract.ETHORNELL_FONT_PATH);
+            font = selectedFont == null ? "" : selectedFont;
+            if (font.length() > 8192 || font.indexOf('\0') >= 0) throw new IllegalArgumentException("font");
+        }
+        private static String required(Intent intent, String name) {
+            String value = intent.getStringExtra(name);
+            if (value == null || value.isEmpty() || value.length() > 8192 || value.indexOf('\0') >= 0)
+                throw new IllegalArgumentException(name);
+            return value;
+        }
+        boolean same(Payload other) {
+            return identity.equals(other.identity) && root.equals(other.root) && user.equals(other.user)
+                    && font.equals(other.font) && nls.equals(other.nls);
+        }
+    }
+    @Override protected void onCreate(Bundle saved) {
+        EnginePlayerOrientation.lockOnCreate(this, saved);
+        super.onCreate(saved);
+        processVerified = isOwnEngineProcess();
+        if (!processVerified) { finish(); return; }
+        try {
+            // Claim BEFORE user-data validation/creation or native initialization. Durable even on fast failure.
+            Intent incoming = getIntent();
+            dispatchToken = Payload.required(incoming, LaunchContract.ETHORNELL_DISPATCH_TOKEN);
+            dispatchIdentity = Payload.required(incoming, LaunchContract.ROOT_URI);
+            dispatchPid = Process.myPid(); dispatchStart = EthornellDispatchRegistry.processStart(dispatchPid);
+            dispatchClaimed = EthornellDispatchRegistry.claim(getFilesDir(), dispatchToken, dispatchIdentity, dispatchPid, dispatchStart);
+            if (!dispatchClaimed) {
+                processExit.afterCleanup(processVerified, true, this::finish, this::terminateOwnProcess);
+                return; // revoked/terminal/missing/old Recents dispatch never creates a runtime
+            }
+            payload = new Payload(incoming);
+        }
+        catch (RuntimeException | IOException e) {
+            toast(R.string.engine_ethornell_invalid_config);
+            finishDispatch(); // If claim never happened, leave ISSUED for the parent's atomic revoke.
+            processExit.afterCleanup(processVerified, true, this::finish, this::terminateOwnProcess);
+            return;
+        }
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        root = new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
+        surface = new SurfaceView(this); surface.setKeepScreenOn(true);
+        surface.setFocusableInTouchMode(true);
+        root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        // 虚拟鼠标层（issue #147）：默认隐藏，菜单开启后覆盖在 surface 上；
+        // 真实鼠标事件由容器继续派发给 surface，不受影响。
+        EthornellVirtualMouseSink mouseSink = new EthornellVirtualMouseSink(
+                () -> input, getResources().getDisplayMetrics().density);
+        // 默认手柄位置取屏幕中上：避开虚拟按键 FAB（0.055/0.48）与左侧摇杆区。
+        virtualMouse = new VirtualMouseLayer(this, mouseSink, "ethornell_virtual_mouse", 0.5f, 0.48f);
+        virtualMouse.setVisibility(View.GONE);
+        root.addView(virtualMouse, new FrameLayout.LayoutParams(-1, -1));
+        loading = new EngineStartupOverlay(this);
+        loading.attachTo(root);
+        setContentView(root);
+        startupProbe = new EngineSurfaceReadyProbe(this, new EngineSurfaceReadyProbe.SurfaceProvider() {
+            @Override public android.view.Surface currentSurface() { return surface.getHolder().getSurface(); }
+            @Override public long currentGeneration() { return attachedGeneration; }
+        }, new EngineSurfaceReadyProbe.Listener() {
+            @Override public void onReady(long sourceGeneration) {
+                if (!destroyed && sourceGeneration == attachedGeneration && loading != null) loading.reveal();
+            }
+            @Override public void onFailure(EngineSurfaceReadyProbe.Failure failure) {
+                if (!destroyed && loading != null) loading.fail(null);
+            }
+        });
+        long sessionToken = TOKENS.getAndIncrement();
+        // Lifecycle identity remains SHA-256(ROOT_URI UTF-8), independent of the game-local save path.
+        EthornellLifecycle lifecycle = new EthornellLifecycle(payload.identityHash, sessionToken,
+                message -> android.util.Log.i(EthornellLifecycle.TAG, message));
+        EthornellInputTrace inputTrace = new EthornellInputTrace(
+                message -> android.util.Log.i(EthornellInputTrace.TAG, message));
+        session = new EthornellSession(sessionToken, backend(lifecycle), new EthornellSession.Listener() {
+            @Override public void event(long token, EthornellSession.Event event) {
+                lifecycle.observe(event); // Worker observed the actual Rust event, before UI dispatch.
+                inputTrace.observe(event); // Only exact bounded numeric codes 1001/1002, never arbitrary text.
+                ui.post(() -> hostEvent(token, event));
+            }
+            @Override public void failed(long token) {
+                lifecycle.failed();
+                ui.post(() -> {
+                    if (alive(token)) {
+                        if (loading != null && loading.isLoading()) loading.fail(text(R.string.engine_ethornell_failed));
+                        toast(R.string.engine_ethornell_failed);
+                    }
+                });
+            }
+            @Override public void failedDetail(long token, String safeDetail) { lifecycle.failedDetail(safeDetail); }
+            @Override public void forcedExit(long token, String safeReason) { lifecycle.forcedExit(safeReason); }
+            @Override public void closed(long token) { ui.post(() -> {
+                finishDispatch(); // Only reached after destroy ACK, or failed creation with no runtime.
+                EngineSessionRegistry.clear(EthornellActivity.this, EngineSessionRegistry.HOST_ETHORNELL);
+                // Listener.closed is emitted only after native destroy ACK (including failed init cleanup).
+                // Android otherwise caches this process and launcher conservatively treats it as BUSY.
+                lifecycle.cleanupExit();
+                processExit.afterCleanup(processVerified, true,
+                        () -> { dismissDialogs(); if (!isFinishing()) finish(); }, EthornellActivity.this::terminateOwnProcess);
+            }); }
+        }, this::terminateOwnProcess);
+        input = new EthornellInputSink(session);
+        remap = InputRemapController.Companion.install(this, root, payload.identity,
+                EngineThemeColors.fromIntent(getIntent()), input, false);
+        surface.setOnTouchListener((view, event) -> touch(event));
+        surface.setOnGenericMotionListener((view, event) -> pointerMotion(event));
+        surface.getHolder().addCallback(this);
+        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        AudioAttributes attributes = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
+        focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(change -> {
+                    if (session == null || destroyed) return;
+                    session.pause(EthornellSession.PAUSE_AUDIO, change != AudioManager.AUDIOFOCUS_GAIN);
+                    // 音频恢复后补发光标位置：焦点可能早于音频恢复，之前的 syncCursor 会被 PAUSE_AUDIO 丢弃。
+                    if (change == AudioManager.AUDIOFOCUS_GAIN && virtualMouse != null && virtualMouse.isActive()) {
+                        virtualMouse.syncCursor();
+                    }
+                }, ui).build();
+        ContextCompat.registerReceiver(this, noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED);
+        noisyRegistered = true;
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (inputDialog != null) { inputDialog.cancel(); return; }
+                if (remap != null && remap.handleBack()) return;
+                showMenu();
+            }
+        });
+        immersive();
+    }
+    private EthornellSession.Backend backend(EthornellLifecycle lifecycle) {
+        final Context application = getApplicationContext();
+        final Payload config = payload;
+        return new EthornellSession.Backend() {
+            @Override public long create() throws Exception {
+                if (!new File(config.root).isAbsolute() || !new File(config.user).isAbsolute()
+                        || (!config.font.isEmpty() && !new File(config.font).isAbsolute())) throw new IOException("absolute paths required");
+                File resource = new File(config.root).getCanonicalFile();
+                File user = EthornellPaths.validateGameUserDataDir(resource, config.user);
+                if (!resource.isDirectory() || !resource.canRead() || config.root.startsWith("content:")) throw new IOException("resource");
+                if (!user.isDirectory() && !user.mkdirs()) throw new IOException("user directory");
+                user = EthornellPaths.validateGameUserDataDir(resource, config.user);
+                File probe = File.createTempFile(".ethornell-probe-", ".tmp", user);
+                if (!probe.delete()) throw new IOException("user write");
+                String font = "";
+                if (!config.font.isEmpty()) {
+                    File chosen = new File(config.font).getCanonicalFile();
+                    File fontRoot = new File(application.getFilesDir().getCanonicalFile(), "fonts");
+                    if (!fontRoot.equals(fontRoot.getCanonicalFile()) || !within(chosen, fontRoot) || !chosen.isFile()
+                            || !chosen.canRead() || chosen.length() == 0 || chosen.length() > 64L * 1024 * 1024) throw new IOException("font policy");
+                    font = chosen.getPath();
+                }
+                if (!NativeEthornell.prepareEngineLibrary(application)) throw new IOException("ethornell runtime pack");
+                NativeEthornell.load();
+                long handle = NativeEthornell.create(application, resource.getPath(), user.getPath(), font, config.nls.equals("gbk") ? 1 : 0);
+                if (handle != 0) EngineSessionRegistry.record(application, EngineSessionRegistry.HOST_ETHORNELL, config.identity);
+                return handle;
+            }
+            @Override public void attach(long h, Object s, int w, int height, long g) { NativeEthornell.setSurface(h, (android.view.Surface) s, w, height, g); }
+            @Override public void detach(long h, long g) { NativeEthornell.detachSurface(h, g); }
+            @Override public void pause(long h, int reasons) { NativeEthornell.setPaused(h, reasons); }
+            @Override public void input(long h, EthornellSession.Input i) { NativeEthornell.input(h, i.kind, i.code, i.x, i.y, i.value); }
+            @Override public void step(long h, long now) { NativeEthornell.step(h, now); }
+            @Override public EthornellSession.Event poll(long h) { return NativeEthornell.pollEvent(h); }
+            @Override public String requestPayload(long h, long id) { return NativeEthornell.requestPayload(h, id); }
+            @Override public void respond(long h, long id, int result, String text) { NativeEthornell.completeRequest(h, id, result, text); }
+            @Override public void requestClose(long h) { NativeEthornell.requestClose(h); }
+            @Override public void destroy(long h) { lifecycle.destroy(() -> NativeEthornell.destroy(h)); }
+        };
+    }
+    private static boolean within(File file, File directory) {
+        return file.toPath().startsWith(directory.toPath()) && !file.equals(directory);
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        try {
+            if (dispatchClaimed && !dispatchToken.equals(intent.getStringExtra(LaunchContract.ETHORNELL_DISPATCH_TOKEN)))
+                throw new IllegalArgumentException("different dispatch");
+            Payload candidate = new Payload(intent);
+            if (payload != null && payload.same(candidate) && !destroyed && session != null
+                    && session.state() != EthornellSession.State.CLOSED && session.state() != EthornellSession.State.FAILED) {
+                surface.requestFocus(); return;
+            }
+        } catch (RuntimeException | IOException ignored) { /* Reject invalid and different payloads alike. */ }
+        toast(R.string.engine_another_game_running);
+    }
+    @Override protected void onResume() {
+        super.onResume(); resumed = true;
+        EnginePlayerOrientation.applyLocked(this);
+        if (session == null) return;
+        if (remap != null) remap.onResume();
+        session.pause(EthornellSession.PAUSE_ACTIVITY, false);
+        requestAudio();
+        // 焦点恢复可能早于 onResume（或音频焦点被拒导致 PAUSE_AUDIO 延迟清除）：
+        // 暂停位全部解除后再补发一次光标位置，避免 native hover 停在旧位置。
+        if (virtualMouse != null && virtualMouse.isActive()) virtualMouse.syncCursor();
+        updateStartupProbe();
+        scheduleFrame(); immersive();
+        // Covers focus arriving before resume; the action itself clears PAUSE_FOCUS in FIFO order.
+        menuAction.onResume(hasWindowFocus(), menuSurfaceReady());
+    }
+    private void requestAudio() {
+        boolean granted = false;
+        try { granted = audio != null && audio.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED; }
+        catch (RuntimeException ignored) { /* Permission/device errors suspend, never pretend silence. */ }
+        session.pause(EthornellSession.PAUSE_AUDIO, !granted);
+    }
+    @Override protected void onPause() {
+        resumed = false; stopFrames();
+        if (startupProbe != null) startupProbe.stop();
+        if (remap != null) remap.onPause();
+        if (virtualMouse != null) virtualMouse.reset();
+        releaseInput();
+        if (session != null) {
+            session.pause(EthornellSession.PAUSE_ACTIVITY, true);
+            session.pause(EthornellSession.PAUSE_AUDIO, true);
+        }
+        if (audio != null && focusRequest != null) audio.abandonAudioFocusRequest(focusRequest);
+        super.onPause();
+    }
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (!focus) {
+            if (remap != null) remap.onPause();
+            // 焦点丢失（宿主对话框/系统弹窗）会中断进行中的触摸；清理手势，
+            // 避免残留 pid1 让恢复后的第一次触摸被整体放行。
+            if (virtualMouse != null) virtualMouse.reset();
+            releaseInput();
+        }
+        if (session != null) session.pause(EthornellSession.PAUSE_FOCUS, !focus);
+        updateStartupProbe();
+        if (focus) {
+            immersive();
+            // 开启虚拟鼠标时若窗口尚未恢复焦点，setActive 发出的位置会被 PAUSE_FOCUS 丢弃；
+            // 焦点恢复后补发一次，避免原生光标停留在旧位置。
+            if (virtualMouse != null && virtualMouse.isActive()) virtualMouse.syncCursor();
+            // Covers resume arriving before focus. request() uses this same single pending slot.
+            menuAction.onWindowFocusChanged(true, resumed && !destroyed, menuSurfaceReady());
+        }
+    }
+    @Override protected void onDestroy() {
+        destroyed = true; stopFrames(); dismissDialogs();
+        if (noisyRegistered) { unregisterReceiver(noisyReceiver); noisyRegistered = false; }
+        if (remap != null) remap.onDestroy();
+        releaseInput();
+        if (startupProbe != null) startupProbe.dispose();
+        if (loading != null) loading.dispose();
+        if (session != null) session.close();
+        // Never clear the registry until native destroy has actually completed.
+        super.onDestroy();
+    }
+    @Override public void surfaceCreated(@NonNull SurfaceHolder holder) { /* actual physical dimensions arrive in changed */ }
+    @Override public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int width, int height) {
+        if (session == null || destroyed) return;
+        if (attachedGeneration != 0) session.detachAndWait(attachedGeneration);
+        attachedGeneration = 0;
+        surfaceWidth = 0; surfaceHeight = 0;
+        if (width > 0 && height > 0) {
+            attachedGeneration = ++generation;
+            surfaceWidth = width; surfaceHeight = height;
+            session.attach(holder.getSurface(), width, height, attachedGeneration);
+            // Touch-free right-click/backlog controls must also work before the first pointer event.
+            input.position(width / 2f, height / 2f);
+            // surface 重建会把原生光标移到中心；虚拟光标仍保留原位置，重新同步一次。
+            if (virtualMouse != null) virtualMouse.syncCursor();
+            scheduleFrame();
+            updateStartupProbe();
+        }
+        // A menu action may have been requested while this Surface was detached or invalid.
+        menuAction.onSurfaceChanged(menuSurfaceReady(), resumed && !destroyed, hasWindowFocus());
+    }
+    @Override public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
+        stopFrames(); releaseInput();
+        if (startupProbe != null) startupProbe.stop();
+        if (session != null && attachedGeneration != 0) session.detachAndWait(attachedGeneration);
+        attachedGeneration = 0;
+        surfaceWidth = 0; surfaceHeight = 0;
+    }
+    private void updateStartupProbe() {
+        if (startupProbe == null) return;
+        if (resumed && hasWindowFocus() && attachedGeneration != 0) startupProbe.start();
+        else startupProbe.stop();
+    }
+    @Override public void doFrame(long timeNs) {
+        frameScheduled = false;
+        if (!resumed || destroyed || attachedGeneration == 0 || session == null) return;
+        session.frame(timeNs, attachedGeneration);
+        scheduleFrame();
+    }
+    private void scheduleFrame() {
+        if (resumed && !destroyed && attachedGeneration != 0 && !frameScheduled) {
+            frameScheduled = true; Choreographer.getInstance().postFrameCallback(this);
+        }
+    }
+    private void stopFrames() { Choreographer.getInstance().removeFrameCallback(this); frameScheduled = false; }
+    private boolean touch(MotionEvent event) {
+        if (input == null) return false;
+        // Physical mouse buttons and AXIS_VSCROLL retain their own route and button-state tracking.
+        if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) return pointerMotion(event);
+        int action = event.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                touchState.down(event.getPointerId(0), event.getX(), event.getY(), insideSurface(event.getX(), event.getY()));
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                touchState.pointerDown(event.getPointerCount(), averageY(event, -1));
+                break;
+            case MotionEvent.ACTION_MOVE: {
+                int index = event.findPointerIndex(touchState.primaryPointer());
+                boolean present = index >= 0;
+                float x = present ? event.getX(index) : Float.NaN;
+                float y = present ? event.getY(index) : Float.NaN;
+                touchState.move(averageY(event, -1), present, x, y, present && insideSurface(x, y));
+                break;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                // The event still contains the lifting pointer; exclude it from the new anchor.
+                int upIndex = event.getActionIndex();
+                touchState.pointerUp(event.getPointerCount() - 1, averageY(event, upIndex),
+                        event.getPointerId(upIndex) == touchState.primaryPointer());
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+                touchState.up(event.getX(), event.getY(), insideSurface(event.getX(), event.getY()));
+                break;
+            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_OUTSIDE:
+                touchState.cancel();
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+    private boolean insideSurface(float x, float y) {
+        return surface != null && EthornellTouchState.inside(x, y, surface.getWidth(), surface.getHeight());
+    }
+    private static float averageY(MotionEvent event, int excludeIndex) {
+        float sum = 0f;
+        int included = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (i == excludeIndex) continue;
+            float y = event.getY(i);
+            if (!Float.isFinite(y)) return Float.NaN;
+            sum += y;
+            included++;
+        }
+        float average = included == 0 ? Float.NaN : sum / included;
+        return Float.isFinite(average) ? average : Float.NaN;
+    }
+    private boolean pointerMotion(MotionEvent event) {
+        if (input == null || !event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) return false;
+        if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) { releaseInput(); return true; }
+        input.position(event.getX(), event.getY());
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) input.wheel(event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+        int[] flags = {MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY};
+        int[] keys = {CanonicalKeys.MOUSE_LEFT, CanonicalKeys.MOUSE_RIGHT, CanonicalKeys.MOUSE_MIDDLE};
+        for (int i = 0; i < flags.length; i++) {
+            boolean down = (event.getButtonState() & flags[i]) != 0;
+            if (down && mouseButtons.add(keys[i])) input.send(keys[i], true);
+            if (!down && mouseButtons.remove(keys[i])) input.send(keys[i], false);
+        }
+        return true;
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (remap != null && remap.dispatchKeyEvent(event)) return true;
+        if (input != null && event.getKeyCode() != KeyEvent.KEYCODE_BACK && EthornellInputSink.descriptor(event.getKeyCode()) != 0) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) input.send(event.getKeyCode(), true);
+            else if (event.getAction() == KeyEvent.ACTION_UP) input.send(event.getKeyCode(), false);
+            return true;
+        }
+        return super.dispatchKeyEvent(event); // volume/system buttons belong to Android
+    }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (remap != null && remap.dispatchGenericMotionEvent(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
+    private void releaseInput() {
+        touchState.reset(); mouseButtons.clear();
+        if (input != null) input.releaseAll();
+    }
+    private boolean alive(long token) { return !destroyed && !isFinishing() && session != null && session.token() == token; }
+    private void hostEvent(long token, EthornellSession.Event event) {
+        if (!alive(token)) return;
+        if (event.kind == 2 || event.kind == 5) {
+            if (!uiPending.add(event.requestId)) return;
+            requests.add(event); showNextRequest();
+        } else if (event.kind == 3) { dismissDialogs(); }
+        else if (event.kind == 4) setTitle(event.text);
+        else if (event.kind == 1 && event.code < 0) toast(R.string.engine_ethornell_failed);
+    }
+    private void showNextRequest() {
+        if (dialog != null || inputDialog != null || requests.isEmpty() || destroyed
+                || isFinishing() || session == null) return;
+        EthornellSession.Event request = requests.remove();
+        final long token = session.token();
+        if (request.kind == 5) { showInputRequest(token, request); return; }
+        showDialog(text(R.string.engine_ethornell_host_request), request.text,
+                new String[]{text(R.string.engine_yes), text(R.string.engine_no)}, new Runnable[]{
+                    () -> answer(token, request.requestId, 1), () -> answer(token, request.requestId, 0)},
+                () -> answer(token, request.requestId, 0));
+    }
+    private void showInputRequest(long token, EthornellSession.Event event) {
+        // The worker already fetched the bounded kind-5 JSON; the UI only parses the immutable string.
+        EthornellDialogProtocol.Request request = null;
+        String reason = "payload_unavailable";
+        if (event.payloadError != null && !event.payloadError.isEmpty()) {
+            reason = "payload_error";
+        } else if (event.payload == null) {
+            reason = "payload_missing";
+        } else {
+            try {
+                request = EthornellDialogProtocol.parse(event.payload);
+                if (event.text == null || !event.text.equals(request.type)) {
+                    request = null; reason = "type_mismatch";
+                }
+            } catch (EthornellDialogProtocol.ProtocolException | RuntimeException e) {
+                request = null; reason = "payload_invalid";
+            }
+        }
+        session.pause(EthornellSession.PAUSE_DIALOG, true); releaseInput();
+        // 输入请求对话框同样会中断触摸，清理虚拟鼠标手势。
+        if (virtualMouse != null) virtualMouse.reset();
+        EthornellHostDialog shown = request == null
+                ? EthornellHostDialog.unavailable(this) : EthornellHostDialog.forRequest(this, request);
+        if (request == null) android.util.Log.w("EthornellDialog", "kind5 " + reason);
+        final EthornellHostDialog host = shown;
+        host.setListener(new EthornellHostDialog.Listener() {
+            @Override public void onAnswer(String json) { answerJson(token, event.requestId, json); }
+            @Override public void onDismissed() {
+                if (inputDialog == host) inputDialog = null;
+                if (session != null && !destroyed) session.pause(EthornellSession.PAUSE_DIALOG, false);
+                showNextRequest();
+            }
+        });
+        inputDialog = host;
+        try { host.show(); }
+        catch (RuntimeException e) {
+            // A window that cannot be displayed must not strand the VM pending request.
+            android.util.Log.w("EthornellDialog", "kind5 dialog_show_failed");
+            if (inputDialog == host) inputDialog = null;
+            host.dismiss();
+            answerJson(token, event.requestId, EthornellDialogProtocol.cancel());
+            if (session != null && !destroyed) session.pause(EthornellSession.PAUSE_DIALOG, false);
+            showNextRequest();
+        }
+    }
+    private void answer(long token, long requestId, int answer) {
+        if (uiPending.remove(requestId) && alive(token)) session.respond(token, requestId, answer, "");
+    }
+    private void answerJson(long token, long requestId, String json) {
+        if (json == null || json.isEmpty()) json = EthornellDialogProtocol.cancel();
+        if (uiPending.remove(requestId) && alive(token)) session.respond(token, requestId, 0, json);
+    }
+    private void showMenu() {
+        if (session == null || destroyed || dialog != null || inputDialog != null || !uiPending.isEmpty()) return;
+        boolean virtualMouseOn = virtualMouse != null && virtualMouse.isActive();
+        showDialog(text(R.string.engine_prompt), "", new String[]{text(R.string.engine_ethornell_game_menu),
+                        text(R.string.engine_ethornell_backlog),
+                        text(virtualMouseOn ? R.string.engine_ethornell_virtual_mouse_off
+                                : R.string.engine_ethornell_virtual_mouse_on),
+                        text(R.string.engine_exit_game), text(R.string.engine_cancel)},
+                new Runnable[]{() -> pulse(CanonicalKeys.MOUSE_RIGHT), () -> pulse(CanonicalKeys.SCROLL_UP),
+                        this::toggleVirtualMouse, this::showExitConfirmation, () -> {}}, () -> {});
+    }
+    /** 菜单项：开启/关闭虚拟鼠标层（会话内开关，默认关闭）。 */
+    private void toggleVirtualMouse() {
+        if (virtualMouse == null || input == null) return;
+        boolean on = !virtualMouse.isActive();
+        virtualMouse.setVisibility(on ? View.VISIBLE : View.GONE);
+        virtualMouse.setActive(on);
+    }
+    private void pulse(int key) {
+        // A dialog may dismiss before either focus or resume. Keep only this explicit menu action,
+        // never ordinary paused gameplay input, and execute it once after both are ready.
+        menuAction.request(() -> {
+            if (destroyed || input == null || session == null) return;
+            float[] center = EthornellMenuAction.surfaceCenter(validSurface(), surfaceWidth, surfaceHeight);
+            if (center == null) return; // No attached Surface: do not inject a cached/black-border position.
+            // FIFO: clear only FOCUS before DOWN/WHEEL; ACTIVITY/AUDIO/DIALOG remain independent.
+            session.pause(EthornellSession.PAUSE_FOCUS, false);
+            input.position(center[0], center[1]);
+            input.send(key, true); input.send(key, false);
+        }, resumed && !destroyed, hasWindowFocus(), menuSurfaceReady());
+    }
+    private boolean menuSurfaceReady() {
+        return validSurface() && surfaceWidth > 0 && surfaceHeight > 0;
+    }
+    private boolean validSurface() {
+        if (surface == null || attachedGeneration == 0) return false;
+        android.view.Surface current = surface.getHolder().getSurface();
+        return current != null && current.isValid();
+    }
+    private void showExitConfirmation() {
+        // A request is not permission to finish: mode 0 must let the game process WM_CLOSE.
+        // Normal finish is exclusively in Listener.closed, after the Closed event and destroy ACK.
+        showDialog(text(R.string.engine_exit_game), text(R.string.engine_exit_game_message),
+                new String[]{text(R.string.engine_ok), text(R.string.engine_cancel)},
+                new Runnable[]{() -> session.requestClose(), () -> {}}, () -> {});
+    }
+    private void showDialog(String title, String message, String[] labels, Runnable[] actions, Runnable cancel) {
+        session.pause(EthornellSession.PAUSE_DIALOG, true);
+        releaseInput();
+        // 对话框会抢焦点中断触摸；清理虚拟鼠标进行中的手势，避免残留 pid1。
+        if (virtualMouse != null) virtualMouse.reset();
+        Dialog shown = KrDialogStyle.createDialog(this, title, message, null, labels,
+                true, true, (selected, which) -> resolveDialog(selected, actions[which]));
+        dialog = shown;
+        shown.setOnCancelListener(selected -> resolveDialog(selected, cancel));
+        shown.setOnDismissListener(selected -> resolveDialog(selected, null));
+        shown.show();
+    }
+
+    private void resolveDialog(DialogInterface selected, Runnable action) {
+        if (dialog != selected) return;
+        dialog = null;
+        session.pause(EthornellSession.PAUSE_DIALOG, false);
+        if (action != null) action.run();
+        if (dialog == null) showNextRequest();
+    }
+
+    private void dismissDialogs() {
+        menuAction.dismiss();
+        uiPending.clear(); requests.clear();
+        if (inputDialog != null) { EthornellHostDialog old = inputDialog; inputDialog = null; old.dismiss(); }
+        if (dialog != null) { Dialog old = dialog; dialog = null; old.setOnCancelListener(null); old.setOnDismissListener(null); old.dismiss(); }
+    }
+    private void immersive() {
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        bars.hide(WindowInsetsCompat.Type.systemBars());
+        bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+    private boolean isOwnEngineProcess() {
+        String expected = getPackageName() + ":ethornell";
+        if (Build.VERSION.SDK_INT >= 28) return expected.equals(android.app.Application.getProcessName());
+        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        if (manager != null && manager.getRunningAppProcesses() != null) {
+            for (ActivityManager.RunningAppProcessInfo process : manager.getRunningAppProcesses())
+                if (process.pid == Process.myPid() && process.uid == Process.myUid()) return expected.equals(process.processName);
+        }
+        return false;
+    }
+    private void terminateOwnProcess() {
+        // Pre-validated before worker creation. Never kill another pid or an unverified main process.
+        if (processVerified) Process.killProcess(Process.myPid());
+    }
+    private void finishDispatch() {
+        if (!dispatchClaimed) return;
+        try {
+            if (EthornellDispatchRegistry.finish(getFilesDir(), dispatchToken, dispatchIdentity, dispatchPid, dispatchStart))
+                dispatchClaimed = false;
+            // Failure stays CLAIMED. Process death remains independently provable; never fabricate terminal.
+        } catch (IOException ignored) { /* Fail closed in durable metadata; process teardown still proceeds. */ }
+    }
+    private String text(int id) { return EngineUiText.get(this, id); }
+    private void toast(int id) { Toast.makeText(this, text(id), Toast.LENGTH_LONG).show(); }
+}

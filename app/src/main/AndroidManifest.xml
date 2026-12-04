@@ -2,22 +2,49 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
     <!-- 应用内下载更新后调起系统安装器所需（canRequestPackageInstalls 判断依据） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 引擎模块管理页发起由系统确认的卸载请求 -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <queries>
         <package android:name="cyou.joiplay.runtime.rpgmaker" />
         <package android:name="cyou.joiplay.runtime.renpy.v8d4d1" />
         <package android:name="cyou.joiplay.runtime.renpy.v7d7d1" />
+        <!-- Ren'Py 8.6 运行时（t-satoru-Studio/renpy-android-runtime），内置注册表硬编码 -->
+        <package android:name="com.tyranor.runtime.renpy86" />
+        <package android:name="cyou.joiplay.runtime.ruffle" />
+        <package android:name="cyou.joiplay.runtime.godot3" />
+        <package android:name="cyou.joiplay.runtime.godot4" />
+        <!-- Impacto 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
+        <package android:name="com.tyranor.next.impacto" />
+        <!-- EasyRPG 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
+        <package android:name="com.tyranor.next.easyrpg" />
+        <package android:name="com.tyranor.next.shiinario" />
+        <!-- YU-RIS 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
+        <package android:name="com.tyranor.next.yuris" />
         <!-- 外置主机模拟器跳转目标（安装探测 + 显式组件启动） -->
         <package android:name="org.ppsspp.ppsspp" />
         <package android:name="dev.eden.eden_emulator" />
-        <!-- YU-RIS 经外置 Winlator（winlator-cn 外置启动协议；应用 id 为 com.winlator） -->
+        <!-- Winlator（winlator-cn 外置启动协议；应用 id 为 com.winlator）承载 CatSystem2 / 手动添加的 PC -->
         <package android:name="com.winlator" />
+        <!-- 「添加安卓游戏」枚举可启动应用（Android 11+ 包可见性：只放开有 LAUNCHER 入口的应用，
+             不使用过宽的 QUERY_ALL_PACKAGES；getLaunchIntentForPackage 对这些包同样可见） -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- 第三方运行时模块发现（包名前缀 com.tyranor.runtime. + 该 action；不申请 QUERY_ALL_PACKAGES） -->
+        <intent>
+            <action android:name="com.tyranor.runtime.action.LAUNCH" />
+            <category android:name="android.intent.category.DEFAULT" />
+        </intent>
     </queries>
 
     <application
@@ -27,7 +54,7 @@
         android:enableOnBackInvokedCallback="false"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${launcherLabel}"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -59,8 +86,16 @@
         </provider>
 
         <activity
+            android:name=".ui.archive.ArchiveUnpackActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
             android:name=".ui.save.SaveManagementActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity android:name=".ui.save.WebDavSettingsActivity" android:exported="false" android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <receiver android:name=".core.game.save.sync.SaveSyncExitReceiver" android:exported="false" />
+        <receiver android:name=".ui.game.GameShortcutResultReceiver" android:exported="false" />
         <!-- 桌面快捷方式回跳蹦床：exported=true 为桌面 Launcher 跨进程显式启动所必需，勿改回 false（见 GameShortcutActivity KDoc） -->
         <activity
             android:name=".ui.game.GameShortcutActivity"
@@ -70,25 +105,64 @@
             android:theme="@style/Theme.TyranorNext.Translucent" />
         <activity
             android:name=".ui.patch.KrkrOnlinePatchActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
             android:name=".ui.settings.EngineSettingsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
-            android:name=".ui.settings.EngineSettingsMenuActivity"
-            android:exported="false" />
+            android:name=".ui.game.NotesShareActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
+            android:name=".ui.settings.AboutAppActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
+            android:name=".ui.runtime.EngineModuleManagementActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
             android:name=".ui.settings.PerGameSettingsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
+            android:name=".ui.settings.GamepadMapActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
+            android:name=".ui.settings.InputSettingsActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <!-- 布局编辑器：横屏 + 不因常见配置变化重建（用户可能正拖拽/编辑未保存的草稿）；
+             与 engine 宿主的 configChanges 集合保持一致 -->
+        <activity
+            android:name=".ui.settings.PadLayoutEditActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection" />
         <activity
             android:name=".ui.settings.AppSettingsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
             android:name=".ui.cover.CoverScraperSettingsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
+            android:name=".ui.settings.PrivacySettingsActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
             android:name=".ui.auth.HikarinagiOAuthCallbackActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection"
+            android:theme="@style/Theme.TyranorNext.Translucent" />
+        <activity
+            android:name=".ui.auth.BangumiOAuthCallbackActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection"
             android:theme="@style/Theme.TyranorNext.Translucent" />
         <activity
             android:name="net.openid.appauth.RedirectUriReceiverActivity"
@@ -104,16 +178,49 @@
                     android:host="oauth"
                     android:path="/hikarinagi"
                     android:scheme="tyranornext" />
+
+                <data
+                    android:host="oauth"
+                    android:path="/bangumi"
+                    android:scheme="tyranornext" />
             </intent-filter>
         </activity>
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="true" />
+        <!--
+          启动器图标通过 activity-alias 切换（Android 不支持运行时直接替换 manifest 图标）：
+          应用设置「经典应用图标」开启时启用 LauncherClassic、禁用 LauncherDefault，关闭时反之。
+          保持 MainActivity 自身不挂 MAIN/LAUNCHER，避免两个入口同时出现在桌面。
+        -->
+        <activity-alias
+            android:name="${applicationId}.LauncherDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="${launcherLabel}"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name="${applicationId}.LauncherClassic"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_classic"
+            android:label="${launcherLabel}"
+            android:roundIcon="@mipmap/ic_launcher_classic_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
     </application>
 
 </manifest>

@@ -9,8 +9,8 @@ import org.json.JSONObject
 /**
  * Ren'Py 外置 APK 引擎模块家族（issue #52）。
  *
- * - Ren'Py 8.5 / 7.7.1 走外置 runtime 模块协议（`cyou.joiplay.runtime.renpy.run`），
- *   两者仅包名不同，共享 [RenPyRuntimeModule] 的 intent 构造。
+ * - Ren'Py 8.5.0 / 8.5.3 / 7.7.1 共享 runtime.run 协议。
+ *   8.5.0 与 8.5.3 包名相同，按 APK 版本区分，设备上不能同时安装。
  * 启动协议集中在模块文件内，UI / 扫描器不散落 package/action 字符串。
  */
 
@@ -44,14 +44,17 @@ abstract class RenPyRuntimeModule(
         return null
     }
 
-    override fun buildLaunchIntent(request: ExternalEngineLaunchRequest): Intent =
+    override fun buildLaunchIntent(context: Context, request: ExternalEngineLaunchRequest): Intent =
         Intent(action).setPackage(packageName).apply {
             putExtra(ExternalEngineContract.GAME, buildGameJson(request))
             putExtra(
                 ExternalEngineContract.SETTINGS,
                 buildSettingsJson(request.resolvedSettings?.renpy),
             )
-            putExtra(ExternalEngineContract.ORIENTATION, 6)
+            putExtra(
+                ExternalEngineContract.ORIENTATION,
+                ExternalEngineContract.normalizeOrientation(request.orientation),
+            )
             putExtra(ExternalEngineContract.ROOT_URI, request.game.uri)
             putExtra(ExternalEngineContract.LAUNCH_TARGET, request.launchTarget)
         }
@@ -102,15 +105,30 @@ abstract class RenPyRuntimeModule(
     internal fun gameIdFor(folder: String): String = Integer.toHexString(folder.hashCode())
 }
 
-/** Ren'Py 8.5 runtime 模块（默认版本）。 */
+/** Ren'Py 8.5.0 runtime 模块（默认版本，兼容旧 8.5 选择值）。 */
 object RenPyExternalEngineModule : RenPyRuntimeModule(
     id = "renpy85",
-    displayName = "Ren'Py 8.5",
+    displayName = "Ren'Py 8.5.0",
     packageName = "cyou.joiplay.runtime.renpy.v8d4d1",
     installUrl = "https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/RenPy-Plugin-8.5.apk",
     defaultAlias = "internal.renpy",
     supportedAliases = setOf("external.renpy", "internal.renpy8"),
-)
+) {
+    override val minimumVersionCode: Long = 10100L
+    override val maximumVersionCode: Long = 10199L
+}
+
+/** Ren'Py 8.5.3 为独立选择项，不覆盖历史 8.5 选择值。 */
+object RenPy853ExternalEngineModule : RenPyRuntimeModule(
+    id = "renpy853",
+    displayName = "Ren'Py 8.5.3",
+    packageName = "cyou.joiplay.runtime.renpy.v8d4d1",
+    installUrl = "https://github.com/Weiss-UltimateSavior/RinneMobile/releases/download/test/RenPyPlugin-8.5.3-1.02.00.apk",
+    defaultAlias = "internal.renpy853",
+    supportedAliases = setOf("external.renpy853"),
+) {
+    override val minimumVersionCode: Long = 10200L
+}
 
 /** Ren'Py 7.7.1 runtime 模块（与 8.5 同协议，仅包名不同）。 */
 object RenPy77ExternalEngineModule : RenPyRuntimeModule(

@@ -1,0 +1,24 @@
+{
+  "library": "libcmvs_android.so",
+  "upstream": "cmvs-rs",
+  "upstream_commit": "23718ecf515022722dca6bc2e58a8b95b4f362e9",
+  "source_state": "23718ecf515022722dca6bc2e58a8b95b4f362e9 + tools/cmvs/patches/0001-absolute-launch-paths.patch",
+  "dirty": true,
+  "patches": [
+    {
+      "path": "tools/cmvs/patches/0001-absolute-launch-paths.patch",
+      "sha256": "06660458619449753b087dc7aca1f6174d3ebd3fb6c79357aeff671efbd5b194"
+    }
+  ],
+  "sha256": "9e48d6579a74a59b440c99fe99c925459a9524b9a2a24bd02cf26e15dd899267",
+  "size": 9728376,
+  "api_level": 26,
+  "ndk": "28.0.13004108",
+  "build_command": "CMVS_SOURCE=/Volumes/HUAWEI-M2LITE/app/cmvs-rs bash tools/cmvs/build_android.sh",
+  "instrumentation": "local patch only; no engine repository changes",
+  "source_repository": "https://github.com/Weiss-UltimateSavior/cmvs-rs",
+  "rustc": "1.96.0 (ac68faa20 2026-05-25)",
+  "cargo_ndk": "4.1.2",
+  "profiles_sha256": "571af2f41228be40695b4f4efd9a64b0d903573198613507ea4882c1a19c4c7f",
+  "xz_size": 2881540
+}

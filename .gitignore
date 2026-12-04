@@ -7,14 +7,19 @@ build/
 .kotlin/
 
 .trae/
+.trae-html-share-packages/
 .zcode/
+.zcodeignore
+# 本地代码审核产物（报告、diff、临时基线）
+.review/
 
 # ===== IDE =====
 .idea/
 .vscode/
 *.iml
 .DS_Store
-
+.dsh*/
+.dsh-review-latest-commit.diff
 # ===== Android 本地配置与产物 =====
 local.properties
 captures/
@@ -43,3 +48,11 @@ captures/
 
 # ===== 外部参考仓库（仅本地参考，不入库） =====
 /reference/
+
+# Isolated upstream Impacto candidate builds; never game data or shipped libraries.
+/.impacto-upstream-build/
+# Python 工具缓存（全目录，不限 impacto 子目录）
+/tools/**/__pycache__/
+
+# ===== Rust 构建中间产物（engine/rust 源码入库，target 不入库） =====
+/engine/rust/target/

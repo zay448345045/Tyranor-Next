@@ -1,0 +1,124 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 3,
+    "identityHash": "d70af0a366af03123dee4e74cab191f9",
+    "entities": [
+      {
+        "tableName": "playtime_records",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `gameUri` TEXT NOT NULL, `durationMillis` INTEGER NOT NULL, `startedAtMillis` INTEGER NOT NULL, `wallStartedAtMillis` INTEGER, `endedAtMillis` INTEGER, PRIMARY KEY(`recordId`))",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gameUri",
+            "columnName": "gameUri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMillis",
+            "columnName": "durationMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionOrderMillis",
+            "columnName": "startedAtMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "wallStartedAtMillis",
+            "columnName": "wallStartedAtMillis",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "endedAtMillis",
+            "columnName": "endedAtMillis",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_playtime_records_gameUri",
+            "unique": false,
+            "columnNames": [
+              "gameUri"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_playtime_records_gameUri` ON `${TABLE_NAME}` (`gameUri`)"
+          }
+        ]
+      },
+      {
+        "tableName": "playtime_days",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `gameUri` TEXT NOT NULL, `epochDay` INTEGER NOT NULL, `durationMillis` INTEGER NOT NULL, PRIMARY KEY(`recordId`, `epochDay`))",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gameUri",
+            "columnName": "gameUri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "epochDay",
+            "columnName": "epochDay",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMillis",
+            "columnName": "durationMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId",
+            "epochDay"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_playtime_days_gameUri",
+            "unique": false,
+            "columnNames": [
+              "gameUri"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_playtime_days_gameUri` ON `${TABLE_NAME}` (`gameUri`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd70af0a366af03123dee4e74cab191f9')"
+    ]
+  }
+}

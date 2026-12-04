@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "ae95dc11-9a87-48e4-b1c5-b0b959e79972",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/Users/weiss/opencode/rma/TyranorNext/.archify/流程图-游戏启动编排-20261006-022735/candidate.json",
+  "output": "/Users/weiss/opencode/rma/TyranorNext/.archify/流程图-游戏启动编排-20261006-022735/workflow-launch-orchestration.html",
+  "specification": {
+    "sha256": "9d83b84bf7fa658742d36216d0e8ae1fa81a4341183c6e20f458589e1f58aa82",
+    "bytes": 9063
+  },
+  "artifact": {
+    "sha256": "1619549b03b718887feab948932498a8331f968a4e4f26071dab14fd8f352d68",
+    "bytes": 765655
+  }
+}

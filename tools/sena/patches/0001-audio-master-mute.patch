@@ -1,0 +1,87 @@
+diff --git a/crates/pal-vm/src/audio.rs b/crates/pal-vm/src/audio.rs
+index c0b3eea..f993622 100644
+--- a/crates/pal-vm/src/audio.rs
++++ b/crates/pal-vm/src/audio.rs
+@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
+ use kira::sound::{EndPosition, PlaybackPosition, PlaybackState, Region};
+-use kira::{AudioManager, AudioManagerSettings, Frame, Tween};
++use kira::{AudioManager, AudioManagerSettings, Decibels, Frame, Tween};
+ #[cfg(not(feature = "host-audio"))]
+ use kira::DefaultBackend;
+ #[cfg(feature = "host-audio")]
+@@ -510,6 +510,20 @@ impl AudioSystem {
+         Ok(())
+     }
+ 
++    /// Mute or restore the whole mixer for host lifecycle transitions.
++    ///
++    /// This only moves Kira's main-track gain; PAL channel/group volumes and
++    /// persisted settings stay untouched, so unmuting restores the game's own
++    /// mix exactly. Returns false when the audio backend is unavailable.
++    pub fn set_master_muted(&mut self, muted: bool) -> bool {
++        let Some(manager) = self.manager.as_mut() else { return false; };
++        manager.main_track().set_volume(
++            if muted { Decibels::SILENCE } else { Decibels::IDENTITY },
++            Tween::default(),
++        );
++        true
++    }
++
+     pub fn set_primary_volume(&mut self, volume: PalVolume) -> anyhow::Result<()> {
+         self.primary_volume = volume;
+         log::debug!(
+diff --git a/crates/pal-vm/src/ffi.rs b/crates/pal-vm/src/ffi.rs
+index 77b9bbd..4a5e8f4 100644
+--- a/crates/pal-vm/src/ffi.rs
++++ b/crates/pal-vm/src/ffi.rs
+@@ -1185,3 +1185,20 @@ pub extern "C" fn sena_host_mouse_button(handle: *mut c_void, button: u32, press
+         }));
+     }
+ }
++
++/// Mute or restore the mixer for host lifecycle transitions (backgrounding).
++///
++/// The mixer is muted, not stopped: playback keeps advancing and PAL volume
++/// state is untouched, so unpausing resumes the game's own mix. Returns 1 on
++/// success, 0 for an invalid handle or an unavailable audio backend.
++///
++/// # Safety
++///
++/// `handle` must be null or a live value returned by `sena_host_create` /
++/// `sena_android_create` that has not been destroyed.
++#[no_mangle]
++pub unsafe extern "C" fn sena_host_set_audio_paused(handle: *mut c_void, paused: i32) -> i32 {
++    host_from_handle(handle)
++        .map(|host| i32::from(host.engine.audio_mut().set_master_muted(paused != 0)))
++        .unwrap_or(0)
++}
+diff --git a/platform/android/app/src/main/cpp/include/sena.h b/platform/android/app/src/main/cpp/include/sena.h
+index cc7c232..ec4f513 100644
+--- a/platform/android/app/src/main/cpp/include/sena.h
++++ b/platform/android/app/src/main/cpp/include/sena.h
+@@ -38,6 +38,9 @@ uint32_t sena_host_frame_width(void *handle);
+ uint32_t sena_host_frame_height(void *handle);
+ uint64_t sena_host_frame_generation(void *handle);
+ void sena_host_destroy(void *handle);
++/* Mute (not stop) the mixer for host lifecycle transitions; playback and PAL
++ * volume state are preserved. Returns 1 on success, 0 on failure. */
++int32_t sena_host_set_audio_paused(void *handle, int32_t paused);
+ 
+ #if defined(__APPLE__) && TARGET_OS_IPHONE
+ void *sena_ios_create(
+diff --git a/platform/common/sena.h b/platform/common/sena.h
+index 4f225af..3a94f76 100644
+--- a/platform/common/sena.h
++++ b/platform/common/sena.h
+@@ -44,6 +44,9 @@ uint32_t sena_host_frame_height(void *handle);
+ uint64_t sena_host_frame_generation(void *handle);
+ void sena_host_destroy(void *handle);
+ void sena_host_mouse_button(void *handle, uint32_t button, int32_t pressed);
++/* Mute (not stop) the mixer for host lifecycle transitions; playback and PAL
++ * volume state are preserved. Returns 1 on success, 0 on failure. */
++int32_t sena_host_set_audio_paused(void *handle, int32_t paused);
+ /* Scene mode skips full-frame CPU composition. Texture pointers remain valid
+  * until the next step, mode change or destroy. Upload before advancing the host.
+  * Texture id 0 in a draw denotes a solid white texture. Quads use logical

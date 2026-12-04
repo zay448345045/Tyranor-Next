@@ -1,18 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="engine_game_loading">ゲームを読み込み中</string>
-    <string name="engine_starting_game">ゲームを起動しています</string>
-    <string name="engine_preparing_game">ゲームデータを準備しています。しばらくお待ちください</string>
+    <string name="engine_ethornell_invalid_config">Ethornell の起動設定が無効です。ローカルのゲームフォルダを選択し直してください。</string>
+    <string name="engine_ethornell_failed">Ethornell の実行に失敗しました。ゲームデータ、フォント、現在の対応範囲を確認してください。</string>
+    <string name="engine_ethornell_game_menu">ゲームメニュー（右クリック）</string>
+    <string name="engine_ethornell_backlog">バックログ（上スクロール）</string>
+    <string name="engine_ethornell_virtual_mouse_on">仮想マウスを有効にする</string>
+    <string name="engine_ethornell_virtual_mouse_off">仮想マウスを無効にする</string>
+    <string name="engine_ethornell_host_request">ゲームの確認</string>
+    <string name="engine_ethornell_dialog_unavailable">入力ダイアログを読み込めません</string>
+    <string name="engine_ethornell_dialog_unavailable_detail">ゲームから送られた入力内容を利用できないため、この入力はキャンセルしてください。</string>
+    <string name="engine_ethornell_dialog_default_title">入力</string>
+    <string name="engine_ethornell_dialog_date_title">日付</string>
+    <string name="engine_ethornell_dialog_field">入力内容</string>
+    <string name="engine_ethornell_dialog_date_field">日付フィールド %1$d</string>
+    <string name="engine_ethornell_dialog_segment">%2$d 個中 %1$d 番目</string>
+    <string name="engine_ethornell_dialog_month">月</string>
+    <string name="engine_ethornell_dialog_day">日</string>
+    <string name="engine_ethornell_dialog_empty_option">（空）</string>
+    <string-array name="engine_startup_quotes">
+        <item>甘いひとときを始めよう…</item>
+        <item>妹は僕のすべてかもしれない！</item>
+        <item>原X、起動！</item>
+        <item>君は光を信じるか？</item>
+        <item>どうしてそんなに慣れてるんだよ！</item>
+        <item>宇宙が私に歌いかけてくる！</item>
+    </string-array>
     <string name="engine_krkr_initialization_failed">KRKR エンジンの初期化に失敗しました</string>
     <string name="engine_launch_failed">起動に失敗しました</string>
     <string name="engine_return_and_retry">戻ってからもう一度お試しください</string>
     <string name="engine_another_game_running">別のゲームが実行中です。セーブして終了してから、新しいゲームを起動してください。</string>
+    <string name="sena_host_library_missing">SoftPAL の起動に失敗しました：ランタイムライブラリが見つからないか準備できていません</string>
+    <string name="sena_host_create_failed">SoftPAL の起動に失敗しました：エンジンの初期化に失敗しました</string>
+    <string name="sena_host_invalid_launch">SoftPAL の起動に失敗しました：起動パラメータが無効です。ローカルのゲームフォルダーを選択し直してください</string>
 
     <string name="engine_tyrano_empty_game_directory">Tyrano の起動に失敗しました：ゲームフォルダーが空です</string>
     <string name="engine_tyrano_unwritable_save_directory">Tyrano の起動に失敗しました：セーブフォルダーに書き込めません</string>
     <string name="engine_tyrano_entry_not_found">Tyrano の起動に失敗しました：index.html または app.asar が見つかりません</string>
     <string name="engine_tyrano_asar_unreadable">Tyrano の起動に失敗しました：app.asar を読み込めません</string>
     <string name="engine_tyrano_server_failed">Tyrano の起動に失敗しました：ローカルサーバーを起動できません</string>
+    <string name="engine_web_shell_port_fallback">ポート %1$d は使用中のため今回 %2$d を使用します。Web のセーブが引き継がれない可能性があります</string>
     <string name="engine_rpgmaker_empty_game_directory">RPG Maker の起動に失敗しました：ゲームフォルダーが空です</string>
     <string name="engine_rpgmaker_unwritable_save_directory">RPG Maker の起動に失敗しました：セーブフォルダーに書き込めません</string>
     <string name="engine_rpgmaker_entry_not_found">RPG Maker の起動に失敗しました：index.html または app.asar が見つかりません</string>
@@ -25,6 +51,7 @@
     <string name="engine_yes">はい</string>
     <string name="engine_no">いいえ</string>
     <string name="engine_prompt">お知らせ</string>
+    <string name="engine_sdl_start_failed_detail">SDL を起動できませんでした。再試行するか、アプリを再インストールしてください。\n\n%1$s</string>
     <string name="engine_error">エラー</string>
     <string name="engine_exit_game">ゲームを終了</string>
     <string name="engine_exit_game_message">現在のゲームを終了しますか？</string>
@@ -35,6 +62,17 @@
     <string name="engine_fvp_missing_game_dir">FVP の起動に失敗しました：ゲームディレクトリがありません</string>
     <string name="engine_fvp_init_failed">FVP エンジンの初期化に失敗しました</string>
     <string name="engine_fvp_back_again_to_exit">もう一度戻るキーを押すとゲームを終了します</string>
+    <string name="engine_xsys35_missing_game_dir">System35 の起動に失敗しました：ゲームディレクトリがありません</string>
+    <string name="engine_xsys35_init_failed">System35 エンジンの初期化に失敗しました：シナリオファイル（S*.ALD）が見つかりません</string>
+    <string name="engine_xsys35_runtime_pack_missing">System35 エンジンのランタイムが未準備です。アプリを再起動するか再インストールしてください</string>
+    <string name="engine_xsys35_back_again_to_exit">もう一度戻るキーを押すとゲームを終了します</string>
+    <string name="engine_xsys4_missing_game_dir">System4 の起動に失敗しました：ゲームディレクトリがありません</string>
+    <string name="engine_xsys4_init_failed">System4 エンジンの初期化に失敗しました：System40.ini / AliceStart.ini が見つかりません</string>
+    <string name="engine_xsys4_runtime_pack_missing">System4 エンジンのランタイムが未準備です。アプリを再起動するか再インストールしてください</string>
+    <string name="engine_xsys4_gles3_required">OpenGL ES 3.0 対応デバイスが必要です</string>
+    <string name="engine_xsys4_back_again_to_exit">もう一度戻るキーを押すとゲームを終了します</string>
+    <string name="engine_krkrsdl3_init_failed">krkrsdl3 エンジンの初期化に失敗しました</string>
+    <string name="engine_krkrsdl3_runtime_pack_missing">krkrsdl3 エンジンのランタイムが未準備です。アプリを再起動するか再インストールしてください</string>
     <string name="engine_fb_missing_game_dir">起動失敗：ゲームディレクトリがありません</string>
     <string name="engine_fb_init_failed">エンジンの初期化に失敗しました</string>
     <string name="engine_fb_back_again_to_exit">もう一度戻るキーを押すとゲームを終了します</string>
@@ -44,4 +82,87 @@
     <string name="engine_fb_skip_off">スキップ解除</string>
     <string name="engine_fb_menu">メニュー</string>
     <string name="engine_ons_video_skip_hint">画面をタップしてスキップ</string>
+    <string name="art_graphics_active">フィルターチェーン有効</string>
+    <string name="art_graphics_missing_abi">フレーム API なし · 元の画面</string>
+    <string name="art_graphics_es3_unavailable">GLES 3 利用不可 · 元の画面</string>
+    <string name="art_graphics_native_failed">フレーム API 失敗 · 元の画面</string>
+    <string name="art_graphics_filter_failed">フィルター失敗 · 元の画面</string>
+    <string name="art_graphics_waiting">エンジンの画面を待機中</string>
+    <string name="art_graphics_size_unavailable">処理サイズ利用不可 · 元の画面</string>
+
+    <string name="graphics_siglus_fallback">画質補正を利用できないため、元の画面表示に戻しました。</string>
+    <string name="graphics_analyzer_resolution_flow">入力 %1$s；処理出力 %2$s；表示領域 %3$s</string>
+    <string name="graphics_analyzer_presentation">Resize</string>
+    <string name="graphics_analyzer_unavailable">—</string>
+    <string name="graphics_analyzer_metrics">%1$s FPS · GPU %2$sms%3$s · %4$s →</string>
+    <string name="graphics_analyzer_device_metrics">%1$s · %2$s</string>
+    <string name="graphics_analyzer_status_marker">" !"</string>
+    <string name="graphics_analyzer_output">" → %1$s"</string>
+    <string name="graphics_analyzer_dimensions">%1$d×%2$d</string>
+    <string name="graphics_analyzer_node_label">%1$s%2$s %3$s</string>
+    <string name="graphics_analyzer_scale_unavailable">" (—)"</string>
+    <string name="graphics_analyzer_scale">" (%1$sX)"</string>
+    <string name="graphics_analyzer_scale_range">%1$s–%2$s</string>
+    <string name="graphics_analyzer_filter_name">%1$s %2$s</string>
+    <string name="graphics_analyzer_node_timing">%1$s%2$s、GPU 時間 %3$s ms</string>
+    <string name="graphics_analyzer_accessibility">%1$s；%2$s；%3$s；%4$s；%5$s；%6$s</string>
+    <string name="graphics_analyzer_unknown_filter">不明なフィルター</string>
+    <string name="engine_input_select_hint">画面上のボタンをタップして編集</string>
+    <string name="engine_input_selected">選択中：%1$s</string>
+    <string name="engine_input_button_text">ボタン表示名</string>
+    <string name="engine_input_size">サイズ：%1$d%%</string>
+    <string name="engine_input_auto_keep">押しっぱなし（もう一度で解除）</string>
+    <string name="engine_input_visible">このボタンを表示</string>
+    <string name="engine_input_eight_dir">8方向</string>
+    <string name="engine_input_pick_keys">キーを選択</string>
+    <string name="engine_input_direction">方向キー</string>
+    <string name="engine_input_duplicate">複製</string>
+    <string name="engine_input_add">追加</string>
+    <string name="engine_input_new_button">通常ボタン（楕円）</string>
+    <string name="engine_input_new_round_button">丸ボタン</string>
+    <string name="engine_input_new_screenshot">スクリーンショットボタン</string>
+    <string name="engine_input_new_direction">方向キー（スティック表示）</string>
+    <string name="engine_input_direction_exists">方向キーは既にあります</string>
+    <string name="engine_input_button_limit">ボタン数が上限 %1$d に達しました</string>
+    <string name="engine_input_direction_keys_title">方向キー</string>
+    <string name="engine_input_direction_up">上</string>
+    <string name="engine_input_direction_down">下</string>
+    <string name="engine_input_direction_left">左</string>
+    <string name="engine_input_direction_right">右</string>
+    <string name="engine_input_pick_direction_key">この方向のキーを選択</string>
+    <string name="engine_input_unavailable_format">%1$s（%2$s）</string>
+    <string name="engine_input_binding_empty">未割り当て</string>
+    <string name="engine_input_delete">削除</string>
+    <string name="engine_input_reset">初期化</string>
+    <string name="engine_input_save">保存</string>
+    <string name="engine_input_cancel">キャンセル</string>
+    <string name="engine_input_confirm">OK</string>
+    <string name="engine_input_group_letters">英字</string>
+    <string name="engine_input_group_digits">数字</string>
+    <string name="engine_input_group_direction">方向</string>
+    <string name="engine_input_group_function">機能キー</string>
+    <string name="engine_input_group_mouse">マウス</string>
+    <string name="engine_input_mouse_left">マウス左</string>
+    <string name="engine_input_mouse_right">マウス右</string>
+    <string name="engine_input_mouse_middle">マウス中</string>
+    <string name="engine_input_scroll_up">ホイール上</string>
+    <string name="engine_input_scroll_down">ホイール下</string>
+    <string name="engine_input_screenshot_failed">スクリーンショットに失敗しました</string>
+    <string name="engine_input_save_failed">保存に失敗しました。空き容量を確認して再試行してください。</string>
+    <string name="engine_input_screenshot_busy">前のスクリーンショットを保存中です…</string>
+    <string name="engine_input_screenshot_saved">スクリーンショットをギャラリーに保存しました：%1$s</string>
+    <string name="engine_input_screenshot_saved_private">ギャラリーフォルダーに書き込めないため、アプリ内に保存しました：%1$s</string>
+    <string name="engine_input_action_screenshot">スクリーンショット</string>
+    <string name="engine_input_group_actions">アクション</string>
+    <string name="engine_cmvs_init_failed">CMVS エンジンの初期化に失敗しました</string>
+    <string name="engine_cmvs_runtime_pack_missing">CMVS ランタイムが準備できていません。アプリを再起動するか再インストールしてください。</string>
+    <string name="engine_cmvs_back_again_to_exit">もう一度戻るキーを押すとゲームを終了します</string>
+    <string name="engine_cmvs_unregistered">この作品は CMVS の登録リストにないため、まだ対応していません</string>
+    <string name="engine_cmvs_font_invalid">CMVS フォントを利用できません。フォントを選び直してください。</string>
+    <string name="engine_cmvs_vulkan_unavailable">この端末は Vulkan 非対応のため CMVS を起動できません</string>
+    <string name="engine_cmvs_audio_failed">CMVS オーディオの初期化に失敗しました</string>
+    <string name="engine_cmvs_font_index_title">フォントコレクションのインデックス</string>
+    <string name="engine_cmvs_font_index_message">通常のフォントは 0 を入力してください</string>
+    <string name="engine_cmvs_save_comment">セーブコメント</string>
+    <string name="engine_systemnnn_host_ext_unresolved">このゲームに必要な EXT セーブ開始番号を確定できないため、起動を停止しました。ゲーム別エンジン設定で設定の解析・生成を実行してください。解析失敗のままの場合、この EXE の書き込み形式はまだ認識できません。</string>
 </resources>

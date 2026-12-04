@@ -9,11 +9,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.tyranor.next.R
 import com.tyranor.next.core.i18n.AppLocaleController
+import com.tyranor.next.core.settings.AppSettingsStore
+import kotlinx.coroutines.CancellationException
 
 object UpdateNotificationManager {
     private const val CHANNEL_ID = "app_updates"
@@ -70,26 +73,36 @@ object UpdateNotificationManager {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            // 隐私设置「隐藏通知内容」：锁屏上完全不显示（VISIBILITY_SECRET），解锁后才可见
+            .apply {
+                if (AppSettingsStore.isPrivacyHideNotification(appContext)) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                }
+            }
             .build()
 
-        return runCatching {
-            // Re-check immediately before posting: notification permission can be
-            // revoked while the notification is being assembled. Keeping this
-            // guard next to notify() also lets Android lint verify the contract.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(
-                    appContext,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return@runCatching false
-            }
-            NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
-            prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, candidate.latestVersion).apply()
-            true
-        }.getOrDefault(false)
+        return postUpdateNotification(
+            ensureChannel = { createChannel(appContext) },
+            post = post@{
+                // 权限可能在构建通知或创建渠道时被撤销，发送前再检查一次。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    return@post false
+                }
+                NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
+                true
+            },
+            markNotified = {
+                prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, candidate.latestVersion).apply()
+            },
+        )
     }
 
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
     fun shouldRequestPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -118,3 +131,17 @@ object UpdateNotificationManager {
 
 internal fun shouldNotifyUpdate(latestVersion: String, lastNotifiedVersion: String?): Boolean =
     latestVersion.isNotBlank() && latestVersion != lastNotifiedVersion
+
+/** 只有渠道创建和发送都成功后才记录版本，失败时允许下次后台检查提醒。 */
+internal fun postUpdateNotification(
+    ensureChannel: () -> Unit,
+    post: () -> Boolean,
+    markNotified: () -> Unit,
+): Boolean = runCatching {
+    ensureChannel()
+    if (!post()) return@runCatching false
+    markNotified()
+    true
+}.onFailure { failure ->
+    if (failure is CancellationException) throw failure
+}.getOrDefault(false)

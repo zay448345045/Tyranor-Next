@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "fc2b5732-e822-49cc-948d-9963658d6e47",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/weiss/opencode/rma/TyranorNext/.archify/功能图-应用功能地图-20261006-022735/candidate.json",
+  "output": "/Users/weiss/opencode/rma/TyranorNext/.archify/功能图-应用功能地图-20261006-022735/architecture-feature-map.html",
+  "specification": {
+    "sha256": "bad2580d41d54a1e90373ef8b1288186b7e79781eb806d5cdb0ae87f48374090",
+    "bytes": 17862
+  },
+  "artifact": {
+    "sha256": "83c374ca81384c2e874b2455829c5c57c5770a6f5bc413b3cafa05a428ae11b1",
+    "bytes": 802242
+  }
+}

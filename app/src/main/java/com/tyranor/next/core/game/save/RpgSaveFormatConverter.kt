@@ -66,7 +66,8 @@ object RpgSaveFormatConverter {
         var skipped = 0
         var failed = 0
         detection.standardFiles.forEach { source ->
-            val targetName = RpgSaveFormat.standardToTyranor(source.name, engine)
+            // 写入引擎实际固定的落盘名：MV 为 key_<sha256(键)>.bin，MZ 保持原名
+            val targetName = RpgSaveFormat.tyranorFileNameForStandard(source.name, engine)
             if (targetName == null) {
                 failed++
                 return@forEach
@@ -74,15 +75,18 @@ object RpgSaveFormatConverter {
             val target = File(outputDir, targetName)
             var copied = false
             try {
-                if (target.exists()) {
-                    // 目标已有 Tyranor 存档：跳过不覆盖，仅把源文件留底
+                // 该槽位是否已有 Tyranor 存档：不限于规范名——MV 引擎会**优先**读 legacy 名
+                // （RPG *.bin），若只检查规范名就会再写一份哈希文件，形成同槽位两份且被 legacy
+                // 遮蔽。已有任一种即视为「目标已存在」，跳过不覆盖。
+                val existing = existingTyranorFileForSlot(outputDir, source.name, engine)
+                if (existing != null) {
                     if (!moveToOriginal(source)) {
                         failed++
                         return@forEach
                     }
                     skipped++
                 } else {
-                    copyAtomically(source, target)
+                    copyAtomically(source, target, engine)
                     copied = true
                     // 留底失败不算转化成功：源文件仍在活动目录，下次检测会再次提示转化
                     if (!moveToOriginal(source)) {
@@ -91,7 +95,7 @@ object RpgSaveFormatConverter {
                     converted++
                 }
             } catch (cancelled: CancellationException) {
-                // 取消必须原样传播（AGENT.md：取消不得被吞掉），且不计入 failed
+                // 取消必须原样传播（AGENTS.md：取消不得被吞掉），且不计入 failed
                 throw cancelled
             } catch (_: Throwable) {
                 // 单文件失败不影响其它文件。复制阶段失败时目标可能是半成品，而源文件仍在原位；
@@ -106,20 +110,44 @@ object RpgSaveFormatConverter {
         return RpgSaveFormat.ConvertResult(converted, skipped, failed, detection.hashedCount)
     }
 
-    /** 目标已存在时由调用方保证不进入；先写同目录临时文件再 rename，避免留下截断文件。 */
+    /** 目标目录内该槽位已有的 Tyranor 存档文件（legacy 名或规范哈希名，任一即可）。 */
+    private fun existingTyranorFileForSlot(
+        outputDir: File,
+        standardName: String,
+        engine: EngineType,
+    ): File? {
+        val slot = RpgSaveFormat.standardSlot(standardName, engine) ?: return null
+        return outputDir.listFiles().orEmpty().firstOrNull { file ->
+            file.isFile && RpgSaveFormat.tyranorSlot(file.name, engine) == slot
+        }
+    }
+
+    /**
+     * 目标已存在时由调用方保证不进入；先写同目录临时文件再 rename，避免留下截断文件。
+     *
+     * **载荷转码**：MZ 的标准存档是 deflate 二进制流，而 Tyranor 引擎侧存的是明文 JSON
+     * （hook 跳过了 `jsonToZip`）。这里对 MZ 做一次解压，写出引擎能直接读的 JSON；
+     * 解压失败说明源文件不是合法 `.rmmzsave`，按失败处理而不是写出坏文件。
+     * MV 不转码（两版都是 LZString 文本，逐字节复制即可）。
+     */
     @Throws(IOException::class)
-    private fun copyAtomically(source: File, target: File) {
+    private fun copyAtomically(source: File, target: File, engine: EngineType) {
         val parent = target.parentFile ?: throw IOException("no parent for ${target.absolutePath}")
         if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
             throw IOException("cannot create ${parent.absolutePath}")
         }
+        val payload: ByteArray = if (RpgSaveFormat.needsPayloadTranscode(engine)) {
+            val packed = source.readBytes()
+            RpgSaveFormat.decodeMzPayload(packed)
+                ?: throw IOException("not a valid MZ save payload: ${source.absolutePath}")
+        } else {
+            source.readBytes()
+        }
         val tmp = File(parent, target.name + ".fmt_tmp." + System.nanoTime())
         try {
-            source.inputStream().buffered().use { input ->
-                FileOutputStream(tmp).use { out ->
-                    input.copyTo(out)
-                    out.fd.sync()
-                }
+            FileOutputStream(tmp).use { out ->
+                out.write(payload)
+                out.fd.sync()
             }
             if (!tmp.renameTo(target)) {
                 // rename 失败（目标被占用等）只能放弃本文件：直接向最终路径复制不是原子操作，

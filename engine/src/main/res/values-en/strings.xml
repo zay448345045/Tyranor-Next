@@ -1,18 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="engine_game_loading">Game loading</string>
-    <string name="engine_starting_game">Starting game</string>
-    <string name="engine_preparing_game">Please wait while the game content is prepared</string>
+    <string name="engine_ethornell_invalid_config">Invalid Ethornell configuration. Please select a local game directory again.</string>
+    <string name="engine_ethornell_failed">Ethornell failed. Check game resources, fonts and the currently supported features.</string>
+    <string name="engine_ethornell_game_menu">Open game menu (right click)</string>
+    <string name="engine_ethornell_backlog">Backlog (scroll up)</string>
+    <string name="engine_ethornell_virtual_mouse_on">Enable virtual mouse</string>
+    <string name="engine_ethornell_virtual_mouse_off">Disable virtual mouse</string>
+    <string name="engine_ethornell_host_request">Game confirmation</string>
+    <string name="engine_ethornell_dialog_unavailable">Unable to load input dialog</string>
+    <string name="engine_ethornell_dialog_unavailable_detail">The input request from the game is unavailable, so this input can only be cancelled.</string>
+    <string name="engine_ethornell_dialog_default_title">Input</string>
+    <string name="engine_ethornell_dialog_date_title">Date</string>
+    <string name="engine_ethornell_dialog_field">Value</string>
+    <string name="engine_ethornell_dialog_date_field">Date field %1$d</string>
+    <string name="engine_ethornell_dialog_segment">Part %1$d of %2$d</string>
+    <string name="engine_ethornell_dialog_month">Month</string>
+    <string name="engine_ethornell_dialog_day">Day</string>
+    <string name="engine_ethornell_dialog_empty_option">(empty)</string>
+    <string-array name="engine_startup_quotes">
+        <item>Let your sweet time begin ... ...</item>
+        <item>Maybe my little sister is my whole world!</item>
+        <item>Gen X, launch!</item>
+        <item>Do you believe in the light?</item>
+        <item>Why are you so good at this!</item>
+        <item>The universe is singing to me!</item>
+    </string-array>
     <string name="engine_krkr_initialization_failed">Failed to initialize the KRKR engine</string>
     <string name="engine_launch_failed">Failed to start</string>
     <string name="engine_return_and_retry">Go back and try again</string>
     <string name="engine_another_game_running">Another game is running. Save and exit it before starting a new game.</string>
+    <string name="sena_host_library_missing">SoftPAL failed to start: the runtime library is missing or not ready</string>
+    <string name="sena_host_create_failed">SoftPAL failed to start: the engine failed to initialize</string>
+    <string name="sena_host_invalid_launch">SoftPAL failed to start: invalid launch parameters. Select the local game directory again</string>
 
     <string name="engine_tyrano_empty_game_directory">Tyrano failed to start: the game folder is empty</string>
     <string name="engine_tyrano_unwritable_save_directory">Tyrano failed to start: the save folder is not writable</string>
     <string name="engine_tyrano_entry_not_found">Tyrano failed to start: index.html or app.asar was not found</string>
     <string name="engine_tyrano_asar_unreadable">Tyrano failed to start: app.asar could not be read</string>
     <string name="engine_tyrano_server_failed">Tyrano failed to start: the local server could not be started</string>
+    <string name="engine_web_shell_port_fallback">Port %1$d is in use; using %2$d this time, web saves may not carry over</string>
     <string name="engine_rpgmaker_empty_game_directory">RPG Maker failed to start: the game folder is empty</string>
     <string name="engine_rpgmaker_unwritable_save_directory">RPG Maker failed to start: the save folder is not writable</string>
     <string name="engine_rpgmaker_entry_not_found">RPG Maker failed to start: index.html or app.asar was not found</string>
@@ -25,6 +51,7 @@
     <string name="engine_yes">Yes</string>
     <string name="engine_no">No</string>
     <string name="engine_prompt">Notice</string>
+    <string name="engine_sdl_start_failed_detail">SDL failed to start. Try again or reinstall the app.\n\n%1$s</string>
     <string name="engine_error">Error</string>
     <string name="engine_exit_game">Exit game</string>
     <string name="engine_exit_game_message">Exit the current game?</string>
@@ -35,6 +62,17 @@
     <string name="engine_fvp_missing_game_dir">FVP failed to start: the game directory is missing</string>
     <string name="engine_fvp_init_failed">Failed to initialize the FVP engine</string>
     <string name="engine_fvp_back_again_to_exit">Press back again to exit the game</string>
+    <string name="engine_xsys35_missing_game_dir">System35 failed to start: the game directory is missing</string>
+    <string name="engine_xsys35_init_failed">Failed to initialize the System35 engine: no scenario file (S*.ALD) found</string>
+    <string name="engine_xsys35_runtime_pack_missing">The System35 engine runtime is not ready. Restart the app or reinstall it.</string>
+    <string name="engine_xsys35_back_again_to_exit">Press back again to exit the game</string>
+    <string name="engine_xsys4_missing_game_dir">System4 failed to start: the game directory is missing</string>
+    <string name="engine_xsys4_init_failed">Failed to initialize System4: System40.ini / AliceStart.ini not found</string>
+    <string name="engine_xsys4_runtime_pack_missing">The System4 engine runtime is not ready. Restart the app or reinstall it.</string>
+    <string name="engine_xsys4_gles3_required">A device with OpenGL ES 3.0 support is required</string>
+    <string name="engine_xsys4_back_again_to_exit">Press back again to exit the game</string>
+    <string name="engine_krkrsdl3_init_failed">krkrsdl3 engine initialization failed</string>
+    <string name="engine_krkrsdl3_runtime_pack_missing">The krkrsdl3 engine runtime is not ready. Restart the app or reinstall it.</string>
     <string name="engine_fb_missing_game_dir">Launch failed: game directory is missing</string>
     <string name="engine_fb_init_failed">Engine initialization failed</string>
     <string name="engine_fb_back_again_to_exit">Press back again to exit the game</string>
@@ -44,4 +82,87 @@
     <string name="engine_fb_skip_off">Stop skip</string>
     <string name="engine_fb_menu">Menu</string>
     <string name="engine_ons_video_skip_hint">Tap to skip</string>
+    <string name="art_graphics_active">Filter chain enabled</string>
+    <string name="art_graphics_missing_abi">Frame API missing · original frame</string>
+    <string name="art_graphics_es3_unavailable">GLES 3 unavailable · original frame</string>
+    <string name="art_graphics_native_failed">Frame API failed · original frame</string>
+    <string name="art_graphics_filter_failed">Filter failed · original frame</string>
+    <string name="art_graphics_waiting">Waiting for engine frames</string>
+    <string name="art_graphics_size_unavailable">Processing size unavailable · original frame</string>
+
+    <string name="graphics_siglus_fallback">Enhancement unavailable. Original presentation restored.</string>
+    <string name="graphics_analyzer_resolution_flow">Input %1$s; processed output %2$s; display area %3$s</string>
+    <string name="graphics_analyzer_presentation">Resize</string>
+    <string name="graphics_analyzer_unavailable">—</string>
+    <string name="graphics_analyzer_metrics">%1$s FPS · GPU %2$sms%3$s · %4$s →</string>
+    <string name="graphics_analyzer_device_metrics">%1$s · %2$s</string>
+    <string name="graphics_analyzer_status_marker">" !"</string>
+    <string name="graphics_analyzer_output">" → %1$s"</string>
+    <string name="graphics_analyzer_dimensions">%1$d×%2$d</string>
+    <string name="graphics_analyzer_node_label">%1$s%2$s %3$s</string>
+    <string name="graphics_analyzer_scale_unavailable">" (—)"</string>
+    <string name="graphics_analyzer_scale">" (%1$sX)"</string>
+    <string name="graphics_analyzer_scale_range">%1$s–%2$s</string>
+    <string name="graphics_analyzer_filter_name">%1$s %2$s</string>
+    <string name="graphics_analyzer_node_timing">%1$s%2$s, GPU time %3$s ms</string>
+    <string name="graphics_analyzer_accessibility">%1$s; %2$s; %3$s; %4$s; %5$s; %6$s</string>
+    <string name="graphics_analyzer_unknown_filter">Unknown filter</string>
+    <string name="engine_input_select_hint">Tap a button on screen to edit it</string>
+    <string name="engine_input_selected">Selected: %1$s</string>
+    <string name="engine_input_button_text">Button label</string>
+    <string name="engine_input_size">Size: %1$d%%</string>
+    <string name="engine_input_auto_keep">Keep pressed (tap again to release)</string>
+    <string name="engine_input_visible">Show this button</string>
+    <string name="engine_input_eight_dir">8-direction</string>
+    <string name="engine_input_pick_keys">Choose keys</string>
+    <string name="engine_input_direction">D-pad</string>
+    <string name="engine_input_duplicate">Copy</string>
+    <string name="engine_input_add">Add</string>
+    <string name="engine_input_new_button">Key button (oval)</string>
+    <string name="engine_input_new_round_button">Round button</string>
+    <string name="engine_input_new_screenshot">Screenshot button</string>
+    <string name="engine_input_new_direction">D-pad (stick look)</string>
+    <string name="engine_input_direction_exists">A D-pad already exists</string>
+    <string name="engine_input_button_limit">Button limit reached: %1$d</string>
+    <string name="engine_input_direction_keys_title">Direction keys</string>
+    <string name="engine_input_direction_up">Up</string>
+    <string name="engine_input_direction_down">Down</string>
+    <string name="engine_input_direction_left">Left</string>
+    <string name="engine_input_direction_right">Right</string>
+    <string name="engine_input_pick_direction_key">Choose keys for this direction</string>
+    <string name="engine_input_unavailable_format">%1$s (%2$s)</string>
+    <string name="engine_input_binding_empty">Not bound</string>
+    <string name="engine_input_delete">Delete</string>
+    <string name="engine_input_reset">Reset</string>
+    <string name="engine_input_save">Save</string>
+    <string name="engine_input_cancel">Cancel</string>
+    <string name="engine_input_confirm">OK</string>
+    <string name="engine_input_group_letters">Letters</string>
+    <string name="engine_input_group_digits">Digits</string>
+    <string name="engine_input_group_direction">Direction</string>
+    <string name="engine_input_group_function">Function</string>
+    <string name="engine_input_group_mouse">Mouse</string>
+    <string name="engine_input_mouse_left">Mouse left</string>
+    <string name="engine_input_mouse_right">Mouse right</string>
+    <string name="engine_input_mouse_middle">Mouse middle</string>
+    <string name="engine_input_scroll_up">Scroll up</string>
+    <string name="engine_input_scroll_down">Scroll down</string>
+    <string name="engine_input_screenshot_failed">Screenshot failed</string>
+    <string name="engine_input_save_failed">Save failed. Check storage space and try again.</string>
+    <string name="engine_input_screenshot_busy">Still saving the previous screenshot…</string>
+    <string name="engine_input_screenshot_saved">Screenshot saved to gallery: %1$s</string>
+    <string name="engine_input_screenshot_saved_private">Could not write to the gallery folder; saved in the app folder: %1$s</string>
+    <string name="engine_input_action_screenshot">Screenshot</string>
+    <string name="engine_input_group_actions">Actions</string>
+    <string name="engine_cmvs_init_failed">CMVS engine initialization failed</string>
+    <string name="engine_cmvs_runtime_pack_missing">CMVS runtime library is not ready. Restart or reinstall the app.</string>
+    <string name="engine_cmvs_back_again_to_exit">Press back again to exit the game</string>
+    <string name="engine_cmvs_unregistered">This game is not in the registered CMVS list and is not supported yet</string>
+    <string name="engine_cmvs_font_invalid">CMVS font is unavailable. Select the font again.</string>
+    <string name="engine_cmvs_vulkan_unavailable">This device does not support Vulkan, so CMVS cannot start</string>
+    <string name="engine_cmvs_audio_failed">CMVS audio initialization failed</string>
+    <string name="engine_cmvs_font_index_title">Font collection index</string>
+    <string name="engine_cmvs_font_index_message">Use 0 for a normal font file</string>
+    <string name="engine_cmvs_save_comment">Save comment</string>
+    <string name="engine_systemnnn_host_ext_unresolved">The EXT starting code required by this game could not be determined. Launch has stopped. Open this game\'s engine settings and select Analyze and generate configuration. If it remains Analysis failed, this EXE\'s save writer is not recognized yet.</string>
 </resources>

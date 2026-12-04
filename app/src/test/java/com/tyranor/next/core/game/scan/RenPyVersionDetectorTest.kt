@@ -11,6 +11,17 @@ class RenPyVersionDetectorTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun detects853AndLaterSeparatelyFromLegacy8x() {
+        assertEquals(EngineSettingsStore.RENPY_85, RenPyVersionDetector.moduleVersionForCode(80502))
+        assertEquals(EngineSettingsStore.RENPY_853, RenPyVersionDetector.moduleVersionForCode(80503))
+        assertEquals(EngineSettingsStore.RENPY_853, RenPyVersionDetector.moduleVersionForCode(80599))
+        assertEquals(EngineSettingsStore.RENPY_86, RenPyVersionDetector.moduleVersionForCode(80600))
+        assertEquals(EngineSettingsStore.RENPY_86, RenPyVersionDetector.moduleVersionForCode(80602))
+        assertEquals(EngineSettingsStore.RENPY_86, RenPyVersionDetector.moduleVersionForCode(80701))
+        assertEquals(EngineSettingsStore.RENPY_853, RenPyVersionDetector.detect("8.5.3", null, false))
+    }
+
+    @Test
     fun parsesCommaSeparatedScriptVersionLikeJoiPlay() {
         assertEquals(70411, RenPyVersionDetector.parseVersionCode("script_version = (7, 4, 11)"))
         assertEquals(80500, RenPyVersionDetector.parseVersionCode("8,5,0"))
@@ -58,5 +69,32 @@ class RenPyVersionDetectorTest {
         assertEquals(EngineSettingsStore.RENPY_77, RenPyVersionDetector.detect(renpy7))
         assertEquals(EngineSettingsStore.RENPY_77, RenPyVersionDetector.detect(renpy7ByPython))
         assertEquals(EngineSettingsStore.RENPY_85, RenPyVersionDetector.detect(renpy8))
+    }
+
+    @Test
+    fun parsesRenPy86ScriptVersionFormat() {
+        // Ren'Py 8.6 构建写入的 game/script_version.txt 原文
+        assertEquals(80600, RenPyVersionDetector.parseVersionCode("(8, 6, 0)"))
+        assertEquals(
+            EngineSettingsStore.RENPY_86,
+            RenPyVersionDetector.detect(scriptVersionTxt = "(8, 6, 2)", scriptVersionRpy = null, hasPython27 = false),
+        )
+    }
+
+    @Test
+    fun scriptVersionOnlyDetectionIgnoresFallbacks() {
+        val renpy86 = temporaryFolder.newFolder("renpy86")
+        renpy86.resolve("game").mkdirs()
+        renpy86.resolve("game/script_version.txt").writeText("(8, 6, 0)")
+
+        val noVersionFile = temporaryFolder.newFolder("renpy-unknown")
+        noVersionFile.resolve("game").mkdirs()
+        noVersionFile.resolve("lib/pythonlib2.7").mkdirs()
+
+        assertEquals(EngineSettingsStore.RENPY_86, RenPyVersionDetector.detectFromScriptVersion(renpy86))
+        assertEquals(EngineSettingsStore.RENPY_86, RenPyVersionDetector.detect(renpy86))
+        // 没有版本文件时不推断（Python 2.7 / 默认值留给扫描记录）
+        assertEquals(null, RenPyVersionDetector.detectFromScriptVersion(noVersionFile))
+        assertEquals(null, RenPyVersionDetector.detectFromScriptVersion(temporaryFolder.root.resolve("missing")))
     }
 }

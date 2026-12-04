@@ -1,0 +1,53 @@
+{
+  "assetDirectory": "vnsr",
+  "sources": [
+    {
+      "description": "VN-SR 0.1.0 GLES3-MRT exports. The three retained source shaders and MIT license were byte-verified against the public repository at the pinned revision.",
+      "version": "0.1.0",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "6d725fbc95d8f6760ac2ab1087f99e4447056dbce7617fcb5c996947581cd20c",
+        "localPath": "engine/src/main/assets/vnsr/LICENSE-MIT"
+      },
+      "files": [
+        {
+          "path": "shaders/gles-mrt/vnsr-c08-x2.glsl",
+          "sha256": "9243ae6f1aa6a2f4bb29fddd5531a436de847be9c0825906e1acc583b5407767",
+          "localPath": "engine/patches/vnsr/sources/vnsr-c08-x2.glsl"
+        },
+        {
+          "path": "shaders/gles-mrt/vnsr-c12-x2.glsl",
+          "sha256": "1be932e182b58ab433e4c414690d8d093c503019394afa676d8a8116e7f296ca",
+          "localPath": "engine/patches/vnsr/sources/vnsr-c12-x2.glsl"
+        },
+        {
+          "path": "shaders/gles-mrt/vnsr-c16-x2.glsl",
+          "sha256": "9d40950c11582675bc727874fcaadc7e800d253f90c1384d39312ef7aecd496b",
+          "localPath": "engine/patches/vnsr/sources/vnsr-c16-x2.glsl"
+        }
+      ],
+      "repository": "https://github.com/AAAA1111-Lab/VN-SR",
+      "revision": "4a9896612874ebfdc2a7393864445af32818cf4e",
+      "verification": "retained"
+    }
+  ],
+  "generated": [
+    {
+      "file": "vnsr/LICENSE-MIT",
+      "sha256": "6d725fbc95d8f6760ac2ab1087f99e4447056dbce7617fcb5c996947581cd20c"
+    },
+    {
+      "file": "vnsr/vnsr-c08-x2.glsl",
+      "sha256": "9243ae6f1aa6a2f4bb29fddd5531a436de847be9c0825906e1acc583b5407767"
+    },
+    {
+      "file": "vnsr/vnsr-c12-x2.glsl",
+      "sha256": "1be932e182b58ab433e4c414690d8d093c503019394afa676d8a8116e7f296ca"
+    },
+    {
+      "file": "vnsr/vnsr-c16-x2.glsl",
+      "sha256": "9d40950c11582675bc727874fcaadc7e800d253f90c1384d39312ef7aecd496b"
+    }
+  ]
+}

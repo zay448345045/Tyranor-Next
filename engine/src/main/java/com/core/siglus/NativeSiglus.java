@@ -2,10 +2,13 @@ package com.core.siglus;
 
 import android.content.Context;
 import android.view.Surface;
+import androidx.annotation.Keep;
+
+import com.core.nativeplugin.NativeRuntimePack;
 
 /**
  * SiglusEngine（siglus_rs）宿主 JNI 桥：加载自研 shim {@code libsiglus_bridge.so}，
- * 由 shim 再 dlopen 官方引擎库 {@code libsiglus.so}（随 APK jniLibs 分发）。
+ * 由 shim 再 dlopen 官方引擎库 {@code libsiglus.so}（首启从 {@code assets/engine-runtime} 解压）。
  *
  * <p>函数签名与 {@code siglus_android_*} C ABI 对齐，禁止在此之外新增 JNI 入口。
  */
@@ -16,6 +19,22 @@ public final class NativeSiglus {
     }
 
     private NativeSiglus() {}
+
+    /** 引擎运行库绝对路径（首启从 assets 解压）；必须在其他 native 调用之前设置。 */
+    public static native void nativeSetEngineLibraryPath(String path);
+
+    /**
+     * 绑定已解压的 {@code libsiglus.so}。返回 false 表示运行库未就绪，
+     * 调用方应提示引擎初始化失败并结束宿主。
+     */
+    public static boolean prepareEngineLibrary(Context context) {
+        String path = NativeRuntimePack.libraryPath(context, NativeRuntimePack.PACK_SIGLUS, "libsiglus.so");
+        if (path == null) {
+            return false;
+        }
+        nativeSetEngineLibraryPath(path);
+        return true;
+    }
 
     /** 引擎线程回调的宿主实现（由 {@link SiglusActivity} 注册）。 */
     public interface MessageboxListener {
@@ -29,12 +48,12 @@ public final class NativeSiglus {
     }
 
     /** 由 libsiglus_bridge.so 调用（引擎线程）。 */
-    @SuppressWarnings("unused")
-    public static void dispatchMessagebox(long handle, long requestId, int kind, String title, String message) {
+    @Keep
+    public static boolean dispatchMessagebox(long handle, long requestId, int kind, String title, String message) {
         MessageboxListener listener = sMessageboxListener;
-        if (listener != null) {
-            listener.onMessagebox(handle, requestId, kind, title, message);
-        }
+        if (listener == null) return false;
+        listener.onMessagebox(handle, requestId, kind, title, message);
+        return true;
     }
 
     /** 必须在 create 之前调用（音频后端依赖 ndk-context）。 */
@@ -61,11 +80,15 @@ public final class NativeSiglus {
 
     public static native void touch(long handle, int phase, double xPx, double yPx);
 
-    /** 键事件（keyCode 为 Windows VK；0 且 text 非空表示未映射键的文本）。 */
-    public static native void keyEvent(long handle, int keyCode, String text, boolean isRepeat);
+    /** 按下键（keyCode 为 Windows VK；0 表示未映射键）。返回事件是否已转发给引擎。 */
+    public static native boolean keyEvent(long handle, int keyCode, String text, boolean isRepeat);
+
+    /** 松开此前按下的 Windows VK。 */
+    public static native void keyUp(long handle, int keyCode);
 
     public static native void textInput(long handle, String text);
 
+    /** 组合文本的光标范围使用 UTF-8 字节偏移。 */
     public static native void imePreedit(long handle, String text, int cursorStart, int cursorEnd);
 
     /** 查询是否需要软键盘；返回 true 时 outXywh 填入光标区域（surface 像素）。 */

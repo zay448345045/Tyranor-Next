@@ -1,25 +1,25 @@
 package com.tyranor.next.core.game.shortcut
 
 import kotlin.math.floor
-import kotlin.math.ceil
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 像素坐标下的正方形裁切预览参数；不依赖 Android/Compose，便于单元测试。 */
+/** 像素坐标下的裁切预览参数；不依赖 Android/Compose，便于单元测试。 */
 data class CropImageMetrics(
-    val viewportSize: Float,
+    val viewportWidth: Float,
     val imageWidth: Float,
     val imageHeight: Float,
+    val viewportHeight: Float = viewportWidth,
 ) {
     val isValid: Boolean
-        get() = viewportSize.isFinite() && viewportSize > 0f &&
+        get() = viewportWidth.isFinite() && viewportWidth > 0f &&
+            viewportHeight.isFinite() && viewportHeight > 0f &&
             imageWidth.isFinite() && imageWidth > 0f &&
             imageHeight.isFinite() && imageHeight > 0f
 
     /** 使图片至少覆盖整个裁切框的最小缩放值。 */
     val minimumScale: Float
-        get() = if (isValid) max(viewportSize / imageWidth, viewportSize / imageHeight) else 1f
+        get() = if (isValid) max(viewportWidth / imageWidth, viewportHeight / imageHeight) else 1f
 
     /** 限制放大倍率，避免手势把超大图片放到不可操作的范围。 */
     val maximumScale: Float
@@ -37,7 +37,8 @@ data class CropTransform(
 data class CropSourceRect(
     val left: Int,
     val top: Int,
-    val size: Int,
+    val width: Int,
+    val height: Int = width,
 )
 
 /** Destination rectangle used to render the bounded bitmap into the viewport. */
@@ -62,8 +63,8 @@ fun constrainCropTransform(
     val minScale = metrics.minimumScale
     val safeScale = transform.scale.takeIf { it.isFinite() && it > 0f } ?: minScale
     val scale = safeScale.coerceIn(minScale, metrics.maximumScale)
-    val maxOffsetX = ((metrics.imageWidth * scale) - metrics.viewportSize).coerceAtLeast(0f) / 2f
-    val maxOffsetY = ((metrics.imageHeight * scale) - metrics.viewportSize).coerceAtLeast(0f) / 2f
+    val maxOffsetX = ((metrics.imageWidth * scale) - metrics.viewportWidth).coerceAtLeast(0f) / 2f
+    val maxOffsetY = ((metrics.imageHeight * scale) - metrics.viewportHeight).coerceAtLeast(0f) / 2f
     val offsetX = transform.offsetX.takeIf { it.isFinite() }?.coerceIn(-maxOffsetX, maxOffsetX) ?: 0f
     val offsetY = transform.offsetY.takeIf { it.isFinite() }?.coerceIn(-maxOffsetY, maxOffsetY) ?: 0f
     return CropTransform(scale = scale, offsetX = offsetX, offsetY = offsetY)
@@ -87,17 +88,18 @@ fun applyCropGesture(
     val safeZoom = zoom.takeIf { it.isFinite() && it > 0f } ?: 1f
     val nextScale = (current.scale * safeZoom).coerceIn(metrics.minimumScale, metrics.maximumScale)
     val scaleRatio = nextScale / current.scale
-    val viewportCenter = metrics.viewportSize / 2f
-    val safeCentroidX = centroidX.takeIf { it.isFinite() } ?: viewportCenter
-    val safeCentroidY = centroidY.takeIf { it.isFinite() } ?: viewportCenter
+    val viewportCenterX = metrics.viewportWidth / 2f
+    val viewportCenterY = metrics.viewportHeight / 2f
+    val safeCentroidX = centroidX.takeIf { it.isFinite() } ?: viewportCenterX
+    val safeCentroidY = centroidY.takeIf { it.isFinite() } ?: viewportCenterY
     val safePanX = panX.takeIf { it.isFinite() } ?: 0f
     val safePanY = panY.takeIf { it.isFinite() } ?: 0f
 
     // 让缩放前后同一个图片点继续落在手指重心处。
     val anchoredOffsetX = current.offsetX +
-        (safeCentroidX - viewportCenter - current.offsetX) * (1f - scaleRatio)
+        (safeCentroidX - viewportCenterX - current.offsetX) * (1f - scaleRatio)
     val anchoredOffsetY = current.offsetY +
-        (safeCentroidY - viewportCenter - current.offsetY) * (1f - scaleRatio)
+        (safeCentroidY - viewportCenterY - current.offsetY) * (1f - scaleRatio)
     return constrainCropTransform(
         CropTransform(
             scale = nextScale,
@@ -115,17 +117,17 @@ fun cropRenderRect(
 ): CropRenderRect? {
     if (!metrics.isValid) return null
     val bounded = constrainCropTransform(transform, metrics)
-    val width = (metrics.imageWidth * bounded.scale).coerceAtLeast(metrics.viewportSize)
-    val height = (metrics.imageHeight * bounded.scale).coerceAtLeast(metrics.viewportSize)
+    val width = (metrics.imageWidth * bounded.scale).coerceAtLeast(metrics.viewportWidth)
+    val height = (metrics.imageHeight * bounded.scale).coerceAtLeast(metrics.viewportHeight)
     return CropRenderRect(
-        left = (metrics.viewportSize - width) / 2f + bounded.offsetX,
-        top = (metrics.viewportSize - height) / 2f + bounded.offsetY,
+        left = (metrics.viewportWidth - width) / 2f + bounded.offsetX,
+        top = (metrics.viewportHeight - height) / 2f + bounded.offsetY,
         width = width,
         height = height,
     )
 }
 
-/** 将预览状态反算为原图中的正方形区域，供后台生成快捷方式图标。 */
+/** 将预览状态反算为原图中的裁切区域，供后台导出。 */
 fun cropSourceRect(
     transform: CropTransform,
     metrics: CropImageMetrics,
@@ -134,13 +136,11 @@ fun cropSourceRect(
     val bounded = constrainCropTransform(transform, metrics)
     val sourceWidth = metrics.imageWidth.roundToInt().coerceAtLeast(1)
     val sourceHeight = metrics.imageHeight.roundToInt().coerceAtLeast(1)
-    val minSide = min(sourceWidth, sourceHeight)
-    val side = floor(metrics.viewportSize / bounded.scale)
-        .roundToInt()
-        .coerceIn(1, minSide)
+    val width = floor(metrics.viewportWidth / bounded.scale).roundToInt().coerceIn(1, sourceWidth)
+    val height = floor(metrics.viewportHeight / bounded.scale).roundToInt().coerceIn(1, sourceHeight)
     val centerX = sourceWidth / 2f - bounded.offsetX / bounded.scale
     val centerY = sourceHeight / 2f - bounded.offsetY / bounded.scale
-    val left = (centerX - side / 2f).roundToInt().coerceIn(0, sourceWidth - side)
-    val top = (centerY - side / 2f).roundToInt().coerceIn(0, sourceHeight - side)
-    return CropSourceRect(left = left, top = top, size = side)
+    val left = (centerX - width / 2f).roundToInt().coerceIn(0, sourceWidth - width)
+    val top = (centerY - height / 2f).roundToInt().coerceIn(0, sourceHeight - height)
+    return CropSourceRect(left = left, top = top, width = width, height = height)
 }

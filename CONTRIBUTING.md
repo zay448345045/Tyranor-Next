@@ -107,13 +107,13 @@ git remote -v
 
 ---
 
-## 6. 代码规范
+## 4. 代码规范
 
 提交代码时，请尽量保持与项目现有代码风格一致。
 
 基本要求：
-* vibe coding 必须严格遵守 `AGENT.md` 中的代码规范。
-* 使用 Kotlin 13.0.0 或更高版本
+* vibe coding 必须严格遵守 `AGENTS.md` 中的代码规范。
+* 使用仓库 Gradle Wrapper 与固定工具链；Kotlin 版本以 `gradle/libs.versions.toml` 为准，环境和验证命令见 [AGENTS.md](AGENTS.md#构建)
 * 使用清晰、有意义的变量名
 * 避免无意义缩写
 * 避免重复代码
@@ -125,7 +125,7 @@ git remote -v
 
 ---
 
-## 7. Commit 规范
+## 5. Commit 规范
 
 建议每个 Commit 只完成一类修改。
 
@@ -149,7 +149,7 @@ chore: 更新项目依赖
 
 ---
 
-## 8. 提交代码
+## 6. 提交代码
 
 完成修改后：
 
@@ -173,7 +173,7 @@ git push origin feature/game-favorite
 
 ---
 
-## 9. Pull Request 规范
+## 7. Pull Request 规范
 
 创建 Pull Request 时，请尽量提供清晰的说明。
 
@@ -215,7 +215,7 @@ Closes #123
 
 ---
 
-## 10. 功能 修改与添加
+## 8. 功能 修改与添加
 
 如果 Pull Request 涉及功能修改或添加，建议提供：
 
@@ -228,7 +228,7 @@ Closes #123
 
 ---
 
-## 10. UI 修改
+## 9. UI 修改
 
 如果 Pull Request 涉及界面修改，建议提供：
 
@@ -243,7 +243,7 @@ Closes #123
 
 ---
 
-## 11. 引擎与底层 修改
+## 10. 引擎与底层 修改
 
 如果 Pull Request 涉及引擎修改或底层修改，建议提供：
 

@@ -40,6 +40,14 @@ android {
         viewBinding false
     }
 
+    testOptions {
+        unitTests {
+            // 纯 JVM 单测不该被 android.util.Log 的「not mocked」阻断：
+            // 失败/边界分支里的日志会抛 RuntimeException，掩盖真正的断言。
+            returnDefaultValues = true
+        }
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging true
@@ -51,5 +59,99 @@ dependencies {
     implementation libs.appcompat
     implementation libs.androidx.documentfile
     implementation libs.kotlin.stdlib
+    // NativeRuntimePack: 首启解压 assets/engine-runtime/<pack>.zip.xz（LZMA2）。
+    implementation libs.xz
     testImplementation libs.junit
+    // 覆盖 android.jar 的 org.json stub（纯 JVM 单测需要真实现）：
+    // - input 配置模型的解析测试；
+    // - RpgMakerFsBridge 的 readdir/stat 以 JSON 字符串交付结果，stub 下构造函数
+    //   不初始化内部字段会抛 NPE，纯 JVM 单测无法覆盖这两条路径
+    // （与 app 模块 GameOverridePartitionsTest 同一约定）
+    testImplementation libs.json
+    testImplementation libs.kxml2
 }
+
+/**
+ * Web 兼容层的 JS 检查，全部用 Node 仿真 WebView，接入 check 生命周期，避免随代码
+ * 演进而静默失效。通过 -PskipJsHarness 可跳过（例如本机无 Node 的纯 Android 构建环境）。
+ *
+ * - `v2-fs-bridge.harness.js`：跑真实注入链路（基础层 + v2 层 + 桥仿真），覆盖
+ *   fs/crypto/zlib/Buffer/localStorage 等行为并与 Node 真值逐项对照。基础层由 v1/v2 共用，
+ *   fs 桥只在 v2 会话（MV v2 与 MZ）注册；动作名沿用历史的 `jsHarness`。
+ * - `rpg-save-identity.harness.js`：加载仓库真实打包的 MV core 与 `__rpg_v12.js`，
+ *   回归「插件改写 info.title 后存档被判成他作」的读档失效。
+ * - `rpg-mz-runtime.harness.js`：MZ v2（`TynMZ-0.2`）会话的注入链与运行时补丁，
+ *   覆盖 Effekseer 闸门、`_stretchHeight`、存档桥、超宽纹理降采样与就绪探针。
+ */
+def skipJsHarness = providers.gradleProperty('skipJsHarness').isPresent()
+
+def registerNodeHarness = { String taskName, String script, String descriptionText ->
+    tasks.register(taskName, Exec) {
+        description = descriptionText
+        group = 'verification'
+        workingDir = layout.projectDirectory.dir('src/test/js')
+        commandLine 'node', script
+        // 只有在显式传 -PskipJsHarness 时才跳过；其余情况一律执行
+        onlyIf { !skipJsHarness }
+        // 无 Node 时 Exec 默认只报「系统找不到指定的文件」，看不出是缺依赖还是脚本挂了。
+        // 这里改用「忽略退出码 + 事后检查」，避免在 doFirst 里 exec（配置缓存下不可用）。
+        ignoreExitValue = true
+        doLast {
+            if (executionResult.get().exitValue != 0) {
+                def detail = executionResult.get().failure?.message ?: '未知错误'
+                throw new GradleException(
+                    taskName + ' 执行失败（需要 Node.js）。' +
+                    ' 若因缺少 node：安装 Node 后重试，或用 ./gradlew check -PskipJsHarness 跳过；' +
+                    ' 若为用例失败请查看上方输出。原始错误：' + detail
+                )
+            }
+        }
+    }
+}
+
+registerNodeHarness(
+    'jsHarness',
+    'v2-fs-bridge.harness.js',
+    'Runs the v2 compatibility-layer JS harness (requires Node.js).'
+)
+registerNodeHarness(
+    'jsSaveIdentityHarness',
+    'rpg-save-identity.harness.js',
+    'Runs the MV save-identity JS harness (requires Node.js).'
+)
+registerNodeHarness(
+    'jsMzRuntimeHarness',
+    'rpg-mz-runtime.harness.js',
+    'Runs the RPG Maker MZ runtime JS harness (requires Node.js).'
+)
+
+tasks.named('check') {
+    dependsOn 'jsHarness', 'jsSaveIdentityHarness', 'jsMzRuntimeHarness'
+}
+
+// Each filter family owns its registration and assets; no optional filter IDs in shared code.
+def graphicsCatalog = tasks.register('generateGraphicsFilters', GenerateGraphicsFilters) {
+    descriptors.set(layout.projectDirectory.dir('src/main/graphicsfilters'))
+    assetsDirectory.set(layout.projectDirectory.dir('src/main/assets'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/graphicsFilters'))
+}
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.sources.java.addGeneratedSourceDirectory(graphicsCatalog) { it.outputDirectory }
+    }
+}
+
+// Provenance follows the descriptors: absent optional contributions have no required hashes.
+def verifyGraphicsResources = tasks.register('verifyGraphicsResources', VerifyGraphicsResources) {
+    group = 'verification'
+    description = 'Verifies pinned local graphics assets, licenses and the unmodified bundled runtime.'
+    manifestsDirectory.set(layout.projectDirectory.dir('patches'))
+    descriptorsDirectory.set(layout.projectDirectory.dir('src/main/graphicsfilters'))
+    engineDirectory.set(layout.projectDirectory)
+    artifacts.from(fileTree('src/main/assets') { include '**/*.glsl', '**/LICENSE*' })
+    // Retained GLSL sources and pinned licenses must be inputs for verifyFile() membership and cache invalidation.
+    artifacts.from(fileTree('patches') { include '**/*.patch', '**/previous-exports.txt', '**/*.glsl', '**/LICENSE*' })
+    artifacts.from(file('src/main/jniLibs/arm64-v8a/libsiglus.so'))
+}
+tasks.named('preBuild') { dependsOn verifyGraphicsResources }
+tasks.named('check') { dependsOn verifyGraphicsResources }

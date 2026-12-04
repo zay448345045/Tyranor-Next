@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "54aa72a9-87cb-4d10-b9a7-f8109eb233a1",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/weiss/opencode/rma/TyranorNext/.archify/架构图-系统总览-20261006-022735/candidate.json",
+  "output": "/Users/weiss/opencode/rma/TyranorNext/.archify/架构图-系统总览-20261006-022735/architecture-overview.html",
+  "specification": {
+    "sha256": "d6d2fd509cd03a63aed98cdea718bfa637b6f576b5d6c7ff85847bc4e9f38584",
+    "bytes": 13942
+  },
+  "artifact": {
+    "sha256": "1599e09e2eb1267a8b65a0527883cd58a731d5e0f44a1b525d252fb7991a0cf9",
+    "bytes": 790127
+  }
+}

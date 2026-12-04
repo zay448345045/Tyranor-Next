@@ -1,19 +1,25 @@
 package com.core.krkrsdl3
 
 import android.content.Context
-import android.content.pm.ActivityInfo
+import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.Toast
+import com.core.engine.EnginePlayerOrientation
 import com.core.engine.EngineThemeColors
+import com.core.engine.EngineSurfaceStartupController
 import com.core.engine.LaunchContract
+import com.core.engine.R
+import com.core.gl.ArtemisPerformanceOverlay
+import com.core.nativeplugin.NativeRuntimePack
 import org.libsdl3.app.SDLActivity
 import org.tvp.krkrsdl3.KRKRActivity
+import java.io.File
 import java.util.Locale
 
 /**
@@ -28,34 +34,94 @@ import java.util.Locale
  */
 class Krkrsdl3Activity : KRKRActivity() {
 
-    /**
-     * 启动加载期方向锁（与 KirikiroidLauncherBaseActivity 同款防护）：
-     * sensorLandscape 允许 180° 翻转，用户在引擎加载 XP3/TJS 期间快速反转屏幕会触发
-     * surface 销毁/重建与 native 初始化竞态导致闪退。进入游戏前冻结为固定横屏方向，
-     * 原生游戏窗口创建（[setOrientationBis]）+ 缓冲后解除，恢复用户请求的传感器方向。
-     */
-    private var launchOrientationGuardEnabled = true
-    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var graphics: Krkrsdl3Graphics? = null
+    private var graphicsOverlay: ArtemisPerformanceOverlay? = null
+    private var startupController: EngineSurfaceStartupController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 先落方向锁再走 super：super 链中 KRKRActivity.onCreate → fullscreen() 会设置方向
-        applyEngineRequestedOrientation()
+        // 先锁定启动契约传入的横屏方向再走 super；SDL/KRKR 的后续方向请求也统一收敛到该值。
+        EnginePlayerOrientation.lockOnCreate(this, savedInstanceState)
         applyLauncherWindowTone()
+        // 引擎主体由启动编排解压到私有目录；缺失说明安装包不完整、解压失败，
+        // 或应用升级后宿主从最近任务恢复而没有再经过 EngineLauncher.ensure。
+        val engineLibrary = NativeRuntimePack.libraryPath(
+            this,
+            NativeRuntimePack.PACK_KRKRSDL3,
+            "libkrkrsdl3.so",
+        )
+        if (engineLibrary == null) {
+            // 不能在此 finish：本类是 SDL 宿主，super.onCreate 才加载运行库，
+            // 未调用 super 就结束会抛 SuperNotCalledException。保留 null，交给
+            // KRKRActivity.loadLibraries 抛 UnsatisfiedLinkError，由 SDL 的
+            // mBrokenLibraries 错误路径收场。
+            Toast.makeText(this, getString(R.string.engine_krkrsdl3_runtime_pack_missing), Toast.LENGTH_LONG).show()
+            Log.w(TAG, "krkrsdl3 runtime pack not ready")
+        }
+        // 无条件注入（含 null）：静态字段可能保留上一实例的旧路径，必须清空才能让 loadLibraries 抛错。
+        setEngineLibraryPath(engineLibrary)
+        graphics = Krkrsdl3Graphics(this, intent).apply {
+            // 引擎库在私有目录、SDL3 仍在 lib/，都按绝对路径做 NOLOAD 查找。
+            setLibraryPaths(engineLibrary, sdlLibraryPath())
+        }
         super.onCreate(savedInstanceState)
-        // 绝对超时兜底：即使原生窗口创建回调异常缺失，超时后也解除方向锁
-        scheduleGuardRelease(GUARD_FALLBACK_RELEASE_MS)
+        if (!SDLActivity.mBrokenLibraries) {
+            graphics?.let { graphicsOverlay = ArtemisPerformanceOverlay(this, it) }
+            attachStartupOverlay()
+        }
+    }
+
+    /** `libSDL3.so` 仍随 APK 的 `lib/`，图形桥按该绝对路径做 NOLOAD 查找。 */
+    private fun sdlLibraryPath(): String =
+        File(applicationInfo.nativeLibraryDir, "libSDL3.so").absolutePath
+
+    private fun attachStartupOverlay() {
+        val surfaceView = SDLActivity.mSurface ?: return
+        val layout = SDLActivity.mLayout ?: return
+        val content = findViewById<ViewGroup>(android.R.id.content)
+        startupController = EngineSurfaceStartupController(this) { graphicsOverlay?.show() }.also {
+            it.attachTo(content ?: layout, surfaceView.holder)
+        }
+    }
+
+    /**
+     * SDL3 运行库加载失败时只弹错误框并返回，但 KRKRActivity.onCreate 之后仍会调用本 native
+     * 方法（实现在未加载的 libkrkrsdl3.so）。此处跳过，避免 UnsatisfiedLinkError 盖掉 SDL
+     * 错误路径；正常加载时转交原生实现。
+     */
+    override fun setNativeAssetManager(assetManager: AssetManager) {
+        if (SDLActivity.mBrokenLibraries) return
+        super.setNativeAssetManager(assetManager)
     }
 
     override fun onResume() {
         super.onResume()
-        // 覆盖 KRKRActivity 固定的竖屏强制：按启动器传入的方向（默认 sensorLandscape=6），
-        // 与 KirikiroidLauncherBaseActivity.onResume 行为一致。
+        // 保持启动时锁定的单向横屏，覆盖运行库或启动参数可能带来的方向请求。
         applyEngineRequestedOrientation()
+        if (startupController?.isLoading() != true) graphicsOverlay?.show()
+        startupController?.onResume()
+    }
+
+    override fun onPause() {
+        startupController?.onPause()
+        graphicsOverlay?.hide()
+        super.onPause()
+    }
+
+    /** SDL owns this thread and all GLES work; registration precedes native main. */
+    override fun main() {
+        val session = graphics
+        try {
+            session?.install()
+            super.main()
+        } finally {
+            session?.close()
+            runOnUiThread { graphicsOverlay?.hide() }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // 旋转/重配置后系统可能清除沉浸全屏（状态栏/挖孔露出白底），重新断言横屏 + 沉浸。
+        // 重配置后重新断言已锁定的单向横屏与沉浸全屏。
         applyEngineRequestedOrientation()
         applySystemUiVisibility()
     }
@@ -63,32 +129,29 @@ class Krkrsdl3Activity : KRKRActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         val forceFocus = intent?.getStringExtra(LaunchContract.FOCUS)?.toBoolean() ?: false
         super.onWindowFocusChanged(hasFocus || forceFocus)
+        startupController?.onWindowFocusChanged(hasFocus)
         if (hasFocus || forceFocus) applySystemUiVisibility()
+        if (hasFocus || forceFocus) {
+            if (startupController?.isLoading() != true) graphicsOverlay?.show()
+        } else {
+            graphicsOverlay?.hide()
+        }
     }
 
     /**
-     * 拦截 SDL 原生方向回调（[SDLActivity.setOrientation] JNI → setOrientationBis）。
-     *
-     * SDL 原生层在 **SDL 线程**回调本方法（Android_CreateWindow → Android_JNI_SetOrientation）：
-     * 默认无 `SDL_HINT_ORIENTATIONS` hint 时原生按窗口 w/h 推断方向，而初始 surface 为设备竖屏
-     * 尺寸（h > w）→ 会把窗口改回竖屏。仅靠 onResume/onConfigurationChanged 重新断言横屏无法对抗
-     * 这种晚到的回调，且方向被改回竖屏时系统会清除沉浸，状态栏/挖孔露出白底。
-     *
-     * 因此直接在此覆盖：无论原生 hint 如何，一律强制为启动器传入方向（默认 sensorLandscape=6），
-     * 并重新应用沉浸全屏标志。注意 `setRequestedOrientation` 为 binder 调用任意线程安全，但
-     * `applySystemUiVisibility` 操作 View（requestLayout）必须回到 UI 线程，否则
-     * ViewRootImpl 抛 CalledFromWrongThreadException 导致闪退。
-     *
-     * 该回调同时标志 native 游戏窗口已创建（事件循环开始泵事件）：加载最脆弱的 bootstrap
-     * 阶段已过，留一小段缓冲等待 TVP 首帧后解除方向锁。
+     * 拦截 SDL 原生方向回调（[SDLActivity.setOrientation] JNI → setOrientationBis），
+     * 保持启动时锁定的单向横屏并在 UI 线程恢复沉浸标志。
      */
     override fun setOrientationBis(w: Int, h: Int, resizable: Boolean, hint: String?) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            applyEngineRequestedOrientation()
+            EnginePlayerOrientation.applyLocked(this)
             applySystemUiVisibility()
-            scheduleGuardRelease(GUARD_RELEASE_GRACE_MS)
         }
+    }
+
+    override fun setRequestedOrientation(requestedOrientation: Int) {
+        EnginePlayerOrientation.applyWithSuper(this) { super.setRequestedOrientation(it) }
     }
 
     /**
@@ -106,51 +169,20 @@ class Krkrsdl3Activity : KRKRActivity() {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacksAndMessages(null)
+        startupController?.dispose()
+        startupController = null
+        graphicsOverlay?.hide()
+        graphicsOverlay = null
         super.onDestroy()
     }
 
-    /** 统一方向入口：加载期走固定横屏，进入游戏后恢复启动器请求方向（默认 sensorLandscape）。 */
+    /** 统一方向入口：播放器锁定启动时判定的具体横屏方向。 */
     private fun applyEngineRequestedOrientation() {
-        try {
-            setRequestedOrientation(currentEngineRequestedOrientation())
-        } catch (t: Throwable) {
-            // 个别 ROM 对非全屏窗口调用会抛 IllegalStateException；保持当前方向即可
-            Log.w(TAG, "apply orientation failed", t)
-        }
-    }
-
-    private fun currentEngineRequestedOrientation(): Int {
-        val requested = intent?.getIntExtra(LaunchContract.ORIENTATION, 6) ?: 6
-        if (!launchOrientationGuardEnabled) return requested
-        // 加载期冻结 180° 传感器翻转：固定到请求方向对应的单一横屏
-        return if (requested == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
-            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        }
-    }
-
-    /** 延迟解除方向锁（先到先得；已解除或宿主销毁时不动作）。 */
-    private fun scheduleGuardRelease(delayMs: Long) {
-        if (!launchOrientationGuardEnabled || isFinishing || isDestroyed) return
-        mainHandler.postDelayed({
-            if (launchOrientationGuardEnabled && !isFinishing && !isDestroyed) {
-                launchOrientationGuardEnabled = false
-                applyEngineRequestedOrientation()
-                Log.i(TAG, "release launch orientation guard after ${delayMs}ms")
-            }
-        }, delayMs)
+        EnginePlayerOrientation.applyLocked(this)
     }
 
     companion object {
         private const val TAG = "Krkrsdl3Activity"
-
-        /** 原生窗口创建后的缓冲：等待 TVP 完成首帧渲染再恢复传感器方向。 */
-        private const val GUARD_RELEASE_GRACE_MS = 2_000L
-
-        /** 绝对超时兜底（与 KirikiroidLauncherBaseActivity.SAFE_FALLBACK_REVEAL_MS 对齐）。 */
-        private const val GUARD_FALLBACK_RELEASE_MS = 20_000L
     }
 
     /**

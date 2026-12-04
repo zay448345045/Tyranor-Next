@@ -1,0 +1,174 @@
+diff --git a/crates/ethornell-app/src/file_policy.rs b/crates/ethornell-app/src/file_policy.rs
+index f4b351f..8afa4d0 100644
+--- a/crates/ethornell-app/src/file_policy.rs
++++ b/crates/ethornell-app/src/file_policy.rs
+@@ -983,11 +983,15 @@ impl FilePolicy {
+     }
+     #[cfg(fd_policy)]
+     pub fn read_user(&self, name: &str) -> io::Result<Vec<u8>> {
++        let (dir, name) = self.parent(name, false)?;
++        Self::read_user_at(&dir, &name, 64 * 1024 * 1024)
++    }
++    #[cfg(fd_policy)]
++    fn read_user_at(dir: &std::fs::File, name: &std::ffi::CStr, limit: u64) -> io::Result<Vec<u8>> {
+         use std::{
+             io::Read,
+             os::fd::{AsRawFd, FromRawFd},
+         };
+-        let (dir, name) = self.parent(name, false)?;
+         let fd = unsafe {
+             libc::openat(
+                 dir.as_raw_fd(),
+@@ -999,15 +1003,15 @@ impl FilePolicy {
+             return Err(io::Error::last_os_error());
+         }
+         let file = unsafe { std::fs::File::from_raw_fd(fd) };
+-        if !file.metadata()?.is_file() || file.metadata()?.len() > 64 * 1024 * 1024 {
++        if !file.metadata()?.is_file() || file.metadata()?.len() > limit {
+             return Err(io::Error::new(
+                 io::ErrorKind::InvalidData,
+                 "user file budget exceeded",
+             ));
+         }
+         let mut bytes = Vec::new();
+-        file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+-        if bytes.len() > 64 * 1024 * 1024 {
++        file.take(limit + 1).read_to_end(&mut bytes)?;
++        if bytes.len() as u64 > limit {
+             return Err(io::Error::new(
+                 io::ErrorKind::InvalidData,
+                 "user file budget exceeded",
+@@ -1019,14 +1023,43 @@ impl FilePolicy {
+     /// atomic rename within that directory; no symlink parent can redirect IO.
+     #[cfg(fd_policy)]
+     pub fn atomic_write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+-        use std::{
+-            ffi::CString,
+-            os::fd::{AsRawFd, FromRawFd, OwnedFd},
+-        };
+         if bytes.len() > 64 * 1024 * 1024 {
+             return Err(policy_error(310, io::Error::new(io::ErrorKind::InvalidData, "save too large")));
+         }
+         let (dir, dest) = self.parent(name, true).map_err(|error| policy_error(311, error))?;
++        Self::atomic_write_at(&dir, &dest, bytes)
++    }
++
++    #[cfg(fd_policy)]
++    fn profile_cache_leaf(name: &str) -> io::Result<std::ffi::CString> {
++        let fingerprint = name.strip_prefix("api-profile-").and_then(|rest| rest.strip_suffix(".toml"));
++        if !fingerprint.is_some_and(|key| key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit())) {
++            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++        }
++        Ok(std::ffi::CString::new(format!(".ethornell-{name}"))?)
++    }
++
++    #[cfg(fd_policy)]
++    pub(crate) fn read_profile_cache(&self, name: &str) -> io::Result<Vec<u8>> {
++        let leaf = Self::profile_cache_leaf(name)?;
++        Self::read_user_at(&self.user_dir, &leaf, 1024)
++    }
++
++    #[cfg(fd_policy)]
++    pub(crate) fn write_profile_cache(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
++        if bytes.len() > 1024 {
++            return Err(io::Error::from(io::ErrorKind::InvalidInput));
++        }
++        let leaf = Self::profile_cache_leaf(name)?;
++        Self::atomic_write_at(&self.user_dir, &leaf, bytes)
++    }
++
++    #[cfg(fd_policy)]
++    fn atomic_write_at(dir: &std::fs::File, dest: &std::ffi::CStr, bytes: &[u8]) -> io::Result<()> {
++        use std::{
++            ffi::CString,
++            os::fd::{AsRawFd, FromRawFd, OwnedFd},
++        };
+         static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+         let temp = CString::new(format!(
+             ".ethornell-save-{}-{}",
+diff --git a/crates/ethornell-app/src/host_runtime.rs b/crates/ethornell-app/src/host_runtime.rs
+index a6cc437..6ab3db9 100644
+--- a/crates/ethornell-app/src/host_runtime.rs
++++ b/crates/ethornell-app/src/host_runtime.rs
+@@ -1177,7 +1177,8 @@ impl RuntimeEngine {
+                 max_steps: ethornell_vm::DEFAULT_COOPERATIVE_WATCHDOG_STEPS,
+                 trace,
+                 fail_on_stub: strict,
+-                collect_diagnostics: trace,
++                // Android publishes bounded VM failure diagnostics and must observe startup stubs.
++                collect_diagnostics: cfg!(target_os = "android") || trace || pending_api_profile.is_some(),
+             },
+             last_report: None,
+             encoding,
+diff --git a/crates/ethornell-app/src/lib.rs b/crates/ethornell-app/src/lib.rs
+index 0c4bd98..8bbc0ce 100644
+--- a/crates/ethornell-app/src/lib.rs
++++ b/crates/ethornell-app/src/lib.rs
+@@ -10558,7 +10558,7 @@ impl RuntimeEngine {
+                     .unwrap_or(ethornell_vm::DEFAULT_COOPERATIVE_WATCHDOG_STEPS),
+                 trace,
+                 fail_on_stub,
+-                collect_diagnostics: trace,
++                collect_diagnostics: cfg!(target_os = "android") || trace || pending_api_profile.is_some(),
+             },
+             last_report: None,
+             encoding,
+@@ -10660,6 +10660,7 @@ impl RuntimeEngine {
+             && (self.api.host.has_fatal_error() || pending.finish_startup(&report))
+         {
+             self.pending_api_profile = None;
++            self.options.collect_diagnostics = cfg!(target_os = "android") || self.options.trace;
+         }
+         self.last_report = Some(report.clone());
+         report
+diff --git a/crates/ethornell-app/src/script_api_profile.rs b/crates/ethornell-app/src/script_api_profile.rs
+index edbe0e9..db1faf0 100644
+--- a/crates/ethornell-app/src/script_api_profile.rs
++++ b/crates/ethornell-app/src/script_api_profile.rs
+@@ -103,6 +103,9 @@ impl ProfileCache {
+
+     fn read(&self, name: &str) -> Option<NativeAbiProfile> {
+         let bytes = match self {
++            #[cfg(fd_policy)]
++            Self::Hosted(policy) => policy.read_profile_cache(name),
++            #[cfg(not(fd_policy))]
+             Self::Hosted(policy) => policy.read_user(name),
+             Self::Desktop(root) => std::fs::read(root.join(name)),
+         }
+@@ -122,9 +125,9 @@ impl ProfileCache {
+         let contents = format!("api-set = \"{api_set}\"\n");
+         let root = match self {
+             Self::Hosted(policy) => {
+-                #[cfg(hosted_files)]
++                #[cfg(any(fd_policy, hosted_files))]
+                 return policy.write_profile_cache(name, contents.as_bytes());
+-                #[cfg(not(hosted_files))]
++                #[cfg(not(any(fd_policy, hosted_files)))]
+                 return policy.atomic_write(name, contents.as_bytes());
+             }
+             Self::Desktop(root) => root,
+@@ -404,14 +407,22 @@ mod tests {
+                 runtime.vm.native_abi_profile(),
+                 NativeAbiProfile::ModernFused
+             );
+-            assert!(!user.join(&filename).exists());
++            let cache_file = user.join(format!(".ethornell-{filename}"));
++            assert!(!cache_file.exists());
++            assert!(runtime.options.collect_diagnostics);
+             assert_eq!(runtime.tick_vm().stop_reason, VmStopReason::Completed);
+             assert!(runtime.pending_api_profile.is_none());
++            assert_eq!(runtime.options.collect_diagnostics, cfg!(target_os = "android"));
+             assert_eq!(
+-                std::fs::read_to_string(user.join(&filename)).unwrap(),
++                std::fs::read_to_string(&cache_file).unwrap(),
+                 "api-set = \"modern-fused\"\n"
+             );
+
++            let cache_leaf = cache_file.file_name().unwrap().to_str().unwrap();
++            assert!(policy.read_user(cache_leaf).is_err());
++            assert!(policy.atomic_write(cache_leaf, b"guest override").is_err());
++            assert_eq!(std::fs::read_dir(&user).unwrap().count(), 1);
++
+             let (cached, pending) = detect(&manager, label, &bootstrap).unwrap().unwrap();
+             assert_eq!(cached.abi, NativeAbiProfile::ModernFused);
+             assert!(pending.is_none());

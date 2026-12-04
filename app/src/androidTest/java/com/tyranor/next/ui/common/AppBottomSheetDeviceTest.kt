@@ -1,0 +1,518 @@
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+
+package com.tyranor.next.ui.common
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.espresso.Espresso.pressBack
+import android.graphics.Bitmap
+import android.util.Log
+import java.io.File
+import androidx.test.platform.app.InstrumentationRegistry
+import com.tyranor.next.R
+import com.tyranor.next.core.engine.EngineType
+import com.tyranor.next.core.settings.AppSettingsStore
+import com.tyranor.next.core.settings.GameCardColumnSettings
+import com.tyranor.next.theme.TyranorNextTheme
+import com.tyranor.next.ui.common.motion.MotionMode
+import com.tyranor.next.ui.common.motion.MotionSheetController
+import com.tyranor.next.ui.common.motion.rememberMotionSheetController
+import com.tyranor.next.ui.game.GameFilterSheet
+import com.tyranor.next.ui.game.GameSheetContent
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+
+/** Exercises the real window hosts under the isolated, explicitly opted-in motion target. */
+@OptIn(ExperimentalMaterial3Api::class)
+class AppBottomSheetDeviceTest {
+    @get:Rule val compose = createComposeRule()
+    private var originalMotion: Boolean? = null
+
+    @Before fun requireIsolatedTarget() {
+        MotionDeviceAcceptance.require(enhanced = null)
+        compose.runOnUiThread { originalMotion = MotionMode.enhanced }
+    }
+
+    @After fun restoreMotion() {
+    }
+
+    @Test fun enhancedFilterDropdownConsumesBackBeforeSheet() = filterDropdownConsumesBack(true)
+    @Test fun enhancedGuardBlocksBackAndScrimUntilReleased() = guardBlocksDismissal(true)
+    @Test fun enhancedGrowthDuringClosingThenReopenKeepsBottomActionVisibleAndClickable() =
+        growthDuringEnhancedCloseThenReopen()
+    @Test fun enhancedUnchangedHeightControlKeepsBottomActionAligned() =
+        unchangedHeightControl(enhanced = true)
+
+    @Test fun launchRemainsClickableWhenMaterialAnchorDriftsAfterDrawerGrows() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val launchLabel = resources.getString(R.string.game_launch_action)
+        var extraRow by mutableStateOf(false)
+        var clicks = 0
+        lateinit var controller: MotionSheetController
+        compose.setContent {
+            TyranorNextTheme {
+                val sheet = rememberMotionSheetController()
+                SideEffect { controller = sheet }
+                AppBottomSheet(onDismissRequest = {}, controller = sheet) {
+                    GameSheetContent(
+                        onLaunch = { clicks++ },
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    ) {
+                        item { Text("External game", Modifier.height(84.dp)) }
+                        if (extraRow) {
+                            item { Text("Confirm external game exit", Modifier.height(64.dp)) }
+                        }
+                        item { Text("Engine settings", Modifier.height(64.dp)) }
+                    }
+                }
+            }
+        }
+        val launch = compose.onNodeWithText(launchLabel).assertIsDisplayed()
+        val initialBottom = launch.fetchSemanticsNode().boundsInRoot.bottom
+        compose.runOnIdle { extraRow = true }
+        compose.onNodeWithText("Confirm external game exit").assertIsDisplayed()
+        assertEquals(initialBottom, launch.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        compose.runOnIdle {
+            // Model a stale Material3 offset after the extra action has already been measured.
+            // The app controller is at rest and owns all actual movement.
+            val state = checkNotNull(controller.sheetState)
+            val before = state.requireOffset()
+            state.anchoredDraggableState.dispatchRawDelta(120f)
+            assertTrue(state.requireOffset() > before)
+        }
+        assertEquals(initialBottom, launch.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        assertBottomActionFullyVisibleAndClickable({ clicks }, launchLabel)
+    }
+
+    @Test fun launchIsFullyReachableInCompactDrawer() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val launchLabel = resources.getString(R.string.game_launch_action)
+        var clicks = 0
+        compose.setContent {
+            TyranorNextTheme {
+                AppBottomSheet(onDismissRequest = {}) {
+                    GameSheetContent(
+                        onLaunch = { clicks++ },
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp),
+                    ) {
+                        items(6) { Text("Game action ${it + 1}", Modifier.height(64.dp)) }
+                    }
+                }
+            }
+        }
+        compose.onNode(hasScrollAction()).performScrollToIndex(6)
+        compose.onNodeWithText(launchLabel).assertIsDisplayed()
+        // Lazy composition starts the launch button entrance only after scrolling it into view.
+        compose.mainClock.advanceTimeBy(1_000)
+        assertBottomActionFullyVisibleAndClickable({ clicks }, launchLabel)
+    }
+
+    @Test fun columnSliderAppearsOnlyForGridStylesAndReportsChanges() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val slider = compose.onNodeWithContentDescription(context.getString(R.string.game_filter_card_columns))
+        var cardStyle by mutableStateOf(AppSettingsStore.GAME_CARD_STYLE_COVER_FLOW)
+        var columns by mutableStateOf(3)
+        var wideScreen by mutableStateOf(false)
+        compose.setContent {
+            TyranorNextTheme {
+                GameFilterSheet(
+                    sortMode = AppSettingsStore.GAME_SORT_ALPHA,
+                    engineFilter = AppSettingsStore.GAME_FILTER_ENGINE_ALL,
+                    playedFilter = AppSettingsStore.GAME_FILTER_PLAYED_ALL,
+                    availableEngines = listOf(EngineType.UNKNOWN),
+                    searchQuery = "",
+                    cardStyle = cardStyle,
+                    cardColumns = columns,
+                    columnRange = GameCardColumnSettings.range(wideScreen),
+                    onSortChange = {}, onEngineChange = {}, onPlayedChange = {},
+                    onCardStyleChange = { cardStyle = it },
+                    onColumnsChange = { columns = it },
+                    onReset = {}, onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.game_filter_title)).assertIsDisplayed()
+        slider.assertDoesNotExist()
+        compose.runOnIdle { cardStyle = AppSettingsStore.GAME_CARD_STYLE_WATERFALL }
+        slider.performScrollTo().assertIsDisplayed().performSemanticsAction(SemanticsActions.SetProgress) { it(8f) }
+        compose.runOnIdle {
+            assertEquals(6, columns)
+            cardStyle = AppSettingsStore.GAME_CARD_STYLE_GRID
+            wideScreen = true
+        }
+        slider.assertIsDisplayed().performSemanticsAction(SemanticsActions.SetProgress) { it(8f) }
+        slider.assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.StateDescription,
+            context.getString(R.string.game_filter_card_columns_value, 8),
+        ))
+        compose.runOnIdle {
+            assertEquals(8, columns)
+            cardStyle = AppSettingsStore.GAME_CARD_STYLE_COVER_FLOW
+        }
+        slider.assertDoesNotExist()
+    }
+
+    private fun filterDropdownConsumesBack(enhanced: Boolean) {
+        // The enhanced popup intentionally samples its follow spring every frame while open.
+        // Drive a finite interval instead of asking autoAdvance to drain that live frame loop.
+        // Semantics queries still wait for recomposition/layout with the clock paused, so a
+        // frame-independent recomposition loop remains a real failure.
+        compose.mainClock.autoAdvance = false
+        var visible by mutableStateOf(true)
+        var dismissals = 0
+        try {
+            compose.setContent {
+                TyranorNextTheme {
+                    if (visible) {
+                        GameFilterSheet(
+                            sortMode = AppSettingsStore.GAME_SORT_ALPHA,
+                            engineFilter = AppSettingsStore.GAME_FILTER_ENGINE_ALL,
+                            playedFilter = AppSettingsStore.GAME_FILTER_PLAYED_ALL,
+                            availableEngines = listOf(EngineType.UNKNOWN),
+                            searchQuery = "",
+                            cardStyle = AppSettingsStore.GAME_CARD_STYLE_WATERFALL,
+                            cardColumns = 3,
+                            columnRange = 2..6,
+                            onSortChange = {}, onEngineChange = {}, onPlayedChange = {}, onReset = {},
+                            onCardStyleChange = {},
+                            onColumnsChange = {},
+                            onDismiss = { dismissals++; visible = false },
+                        )
+                    }
+                }
+            }
+            fun windowCount() = compose.onAllNodes(isDialog()).fetchSemanticsNodes().size
+            fun awaitWindows(expected: Int) {
+                compose.waitUntil(5_000) {
+                    compose.mainClock.advanceTimeBy(100)
+                    windowCount() == expected
+                }
+                compose.waitForIdle()
+            }
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val title = context.getString(R.string.game_filter_title)
+            val sortLabel = context.getString(R.string.game_filter_sort_section)
+            // A platform Dialog can complete its first measure after a single virtual-clock
+            // advance. MotionSheetEffects starts only once that measured height is positive.
+            // Wait for the real title to enter the visible window while advancing finite frames.
+            var previousTitleBounds: Rect? = null
+            var stableSamples = 0
+            try {
+                compose.waitUntil(5_000) {
+                    compose.mainClock.advanceTimeBy(100)
+                    try {
+                        val titleNode = compose.onNodeWithText(title).assertIsDisplayed()
+                        compose.onNodeWithText(sortLabel).assertIsDisplayed()
+                        val measuredBounds = titleNode.fetchSemanticsNode().boundsInRoot
+                        stableSamples = if (measuredBounds == previousTitleBounds) stableSamples + 1 else 0
+                        previousTitleBounds = measuredBounds
+                        stableSamples >= 2
+                    } catch (_: AssertionError) {
+                        previousTitleBounds = null
+                        stableSamples = 0
+                        false
+                    }
+                }
+            } catch (failure: Throwable) {
+                // Retain evidence if this is a real short-window layout defect rather than
+                // first-measure timing; do not replace the visibility assertion or its timeout.
+                runCatching {
+                    val windows = compose.onAllNodes(isDialog()).fetchSemanticsNodes()
+                    val titleNodes = compose.onAllNodesWithText(title).fetchSemanticsNodes()
+                    Log.e("AppBottomSheetTest", "clock=${compose.mainClock.currentTime}, " +
+                        "windows=${windows.map { it.boundsInRoot }}, " +
+                        "title=${titleNodes.map { it.boundsInRoot }}, " +
+                        "screen=${context.resources.displayMetrics.widthPixels}x${context.resources.displayMetrics.heightPixels}")
+                    val screenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+                    if (screenshot != null) {
+                        val evidence = File(context.externalCacheDir ?: context.cacheDir,
+                            "filter-sheet-${if (enhanced) "enhanced" else "ordinary"}-not-displayed.png")
+                        evidence.outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        screenshot.recycle()
+                        Log.e("AppBottomSheetTest", "Visibility failure screenshot: ${evidence.absolutePath}")
+                    }
+                }.onFailure { failure.addSuppressed(it) }
+                throw failure
+            }
+            compose.onNodeWithText(title).assertIsDisplayed()
+            val sheetWindows = windowCount()
+            compose.onNodeWithText(sortLabel).performClick()
+            awaitWindows(sheetWindows + 1)
+            // Verify a settled real popup window remains responsive after its entry spring.
+            compose.mainClock.advanceTimeBy(1_200)
+            compose.waitForIdle()
+            assertEquals(sheetWindows + 1, windowCount())
+            pressBack()
+            awaitWindows(sheetWindows)
+            compose.onNodeWithText(title).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(0, dismissals) }
+            pressBack()
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(100)
+                !visible
+            }
+            compose.runOnIdle { assertEquals(1, dismissals) }
+            awaitWindows(0)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun guardBlocksDismissal(enhanced: Boolean) {
+        var visible by mutableStateOf(true)
+        var allowed by mutableStateOf(false)
+        var latestCallback by mutableStateOf(false)
+        var oldDismissals = 0
+        var dismissals = 0
+        var controller: MotionSheetController? = null
+        compose.setContent {
+            TyranorNextTheme {
+                if (visible) {
+                    val sheet = rememberMotionSheetController()
+                    SideEffect { controller = sheet }
+                    val useLatest = latestCallback
+                    AppBottomSheet(
+                        onDismissRequest = {
+                            if (useLatest) dismissals++ else oldDismissals++
+                            visible = false
+                        },
+                        confirmValueChange = { it != SheetValue.Hidden || allowed },
+                        controller = sheet,
+                    ) { Text("Guarded sheet", Modifier.padding(48.dp)) }
+                }
+            }
+        }
+        compose.waitForIdle()
+        pressBack()
+        compose.onNode(isDialog()).performTouchInput { click(Offset(2f, 2f)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Guarded sheet").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(visible)
+            assertFalse(controller!!.closing)
+            assertEquals(0, oldDismissals + dismissals)
+            allowed = true
+            latestCallback = true
+        }
+        compose.waitForIdle()
+        if (enhanced) {
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle {
+                controller!!.close()
+                controller!!.close()
+                assertEquals("Exit must finish before removing the modal window", 0, dismissals)
+            }
+            compose.mainClock.advanceTimeBy(4_000)
+            compose.mainClock.autoAdvance = true
+        } else {
+            pressBack()
+        }
+        compose.waitUntil(5_000) { !visible }
+        compose.runOnIdle {
+            assertEquals("A replaced callback must not be retained", 0, oldDismissals)
+            assertEquals("The modal window must be removed exactly once", 1, dismissals)
+        }
+        assertTrue(compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty())
+    }
+
+    private fun growthDuringOrdinaryOpening() {
+        compose.mainClock.autoAdvance = false
+        var extraRow by mutableStateOf(false)
+        var clicks = 0
+        var controller: MotionSheetController? = null
+        try {
+            compose.setContent {
+                TyranorNextTheme {
+                    val sheet = rememberMotionSheetController()
+                    SideEffect { controller = sheet }
+                    AppBottomSheet(onDismissRequest = {}, controller = sheet) {
+                        ResizableSheetFixture(extraRow = extraRow, onBottomClick = { clicks++ })
+                    }
+                }
+            }
+            // Wait until the sheet dialog has measured once and ordinary show() is actively opening
+            // (currentValue != Expanded while targetValue == Expanded), then grow the content mid-open.
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeByFrame()
+                val state = controller?.sheetState
+                val hasBottom = compose.onAllNodesWithText(BOTTOM_ACTION_LABEL).fetchSemanticsNodes().isNotEmpty()
+                hasBottom && state != null &&
+                    state.targetValue == SheetValue.Expanded &&
+                    state.currentValue != SheetValue.Expanded
+            }
+            compose.runOnUiThread { extraRow = true }
+            compose.mainClock.advanceTimeBy(1_500)
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            compose.waitUntil(5_000) {
+                controller?.sheetState?.currentValue == SheetValue.Expanded
+            }
+            compose.onNodeWithText(EXTRA_ROW_LABEL).assertIsDisplayed()
+            assertBottomActionFullyVisibleAndClickable(expectedClicks = { clicks })
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun growthDuringEnhancedCloseThenReopen() {
+        compose.mainClock.autoAdvance = false
+        var extraRow by mutableStateOf(false)
+        var clicks = 0
+        var controller: MotionSheetController? = null
+        try {
+            compose.setContent {
+                TyranorNextTheme {
+                    val sheet = rememberMotionSheetController()
+                    SideEffect { controller = sheet }
+                    AppBottomSheet(onDismissRequest = {}, controller = sheet) {
+                        ResizableSheetFixture(extraRow = extraRow, onBottomClick = { clicks++ })
+                    }
+                }
+            }
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(100)
+                val sheet = controller
+                sheet != null && sheet.height > 0f && kotlin.math.abs(sheet.offset.value) < 1f
+            }
+            compose.onNodeWithText(BOTTOM_ACTION_LABEL).assertIsDisplayed()
+
+            // Start closing, let the exit animation progress partway without committing offscreen,
+            // grow the sheet while closing is true, then reopen and verify bottom alignment.
+            compose.runOnUiThread { controller!!.close() }
+            compose.mainClock.advanceTimeBy(48)
+            compose.runOnIdle {
+                assertTrue("Sheet should be actively closing before growth", controller!!.closing)
+                assertFalse("Sheet must not be committed closed before reopen", controller!!.closeCommitted)
+            }
+            compose.runOnUiThread { extraRow = true }
+            compose.mainClock.advanceTimeBy(32)
+            compose.runOnUiThread {
+                assertTrue("Sheet should reopen mid-close", controller!!.reopen())
+            }
+            compose.mainClock.advanceTimeBy(2_000)
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertFalse("Sheet must no longer be closing after reopen", controller!!.closing)
+                assertEquals(SheetValue.Expanded, controller!!.sheetState?.currentValue)
+            }
+            compose.onNodeWithText(EXTRA_ROW_LABEL).assertIsDisplayed()
+            assertBottomActionFullyVisibleAndClickable(expectedClicks = { clicks })
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun unchangedHeightControl(enhanced: Boolean) {
+        var clicks = 0
+        var controller: MotionSheetController? = null
+        compose.setContent {
+            TyranorNextTheme {
+                val sheet = rememberMotionSheetController()
+                SideEffect { controller = sheet }
+                AppBottomSheet(onDismissRequest = {}, controller = sheet) {
+                    ResizableSheetFixture(extraRow = false, onBottomClick = { clicks++ })
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.waitUntil(5_000) {
+            val sheet = controller
+            sheet != null &&
+                sheet.sheetState?.currentValue == SheetValue.Expanded &&
+                (!enhanced || (sheet.height > 0f && kotlin.math.abs(sheet.offset.value) < 1f))
+        }
+        val initialBounds = compose.onNodeWithText(BOTTOM_ACTION_LABEL).fetchSemanticsNode().boundsInRoot
+        compose.waitForIdle()
+        assertEquals(initialBounds, compose.onNodeWithText(BOTTOM_ACTION_LABEL).fetchSemanticsNode().boundsInRoot)
+        assertBottomActionFullyVisibleAndClickable(expectedClicks = { clicks })
+    }
+
+    private fun assertBottomActionFullyVisibleAndClickable(
+        expectedClicks: () -> Int,
+        actionLabel: String = BOTTOM_ACTION_LABEL,
+    ) {
+        val dialogBounds = compose.onNode(isDialog()).fetchSemanticsNode().boundsInRoot
+        val actionNode = compose.onNodeWithText(actionLabel).assertIsDisplayed()
+        val semantics = actionNode.fetchSemanticsNode()
+        val bounds = semantics.boundsInRoot
+        assertTrue(
+            "Bottom action must stay within the visible dialog window (action=$bounds, dialog=$dialogBounds)",
+            bounds.top >= dialogBounds.top - 1f && bounds.bottom <= dialogBounds.bottom + 1f,
+        )
+        assertTrue(
+            "Bottom action must retain its full unclipped height (bounds=$bounds, size=${semantics.size})",
+            bounds.height >= semantics.size.height - 1f,
+        )
+        actionNode.performTouchInput { click() }
+        compose.runOnIdle { assertEquals(1, expectedClicks()) }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun ResizableSheetFixture(extraRow: Boolean, onBottomClick: () -> Unit) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text("Resizable sheet fixture", Modifier.padding(bottom = 12.dp))
+            if (extraRow) {
+                Box(
+                    Modifier.fillMaxWidth().height(120.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(EXTRA_ROW_LABEL)
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clickable(onClick = onBottomClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(BOTTOM_ACTION_LABEL)
+            }
+        }
+    }
+
+    private companion object {
+        const val EXTRA_ROW_LABEL = "Async extra row"
+        const val BOTTOM_ACTION_LABEL = "Bottom action"
+    }
+}
