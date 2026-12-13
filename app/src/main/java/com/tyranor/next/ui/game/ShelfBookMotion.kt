@@ -32,6 +32,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -211,6 +212,10 @@ internal class ShelfHandoffMoves {
 internal class ShelfBookStage {
     private val fronts = HashMap<String, LayoutCoordinates>()
     private val spines = HashMap<String, LayoutCoordinates>()
+    // 落回后的淡出期间再次点开同一本，URI 不变，但必须创建新的窗口和动画。
+    var openSequence by mutableIntStateOf(0)
+        private set
+
     private var pendingUri: String? = null
 
     /** 被抽出去的那一本：书架上把它藏起来（只在图层里读）。 */
@@ -276,6 +281,7 @@ internal class ShelfBookStage {
 
     /** 轻点正中那一盒：记下这一本，接下来打开的书从它的位置起飞。 */
     fun capture(uri: String, index: Int, count: Int, tint: Color, faceShade: Float, spineShade: Float) {
+        openSequence++
         pendingUri = uri
         this.index = index
         this.count = count

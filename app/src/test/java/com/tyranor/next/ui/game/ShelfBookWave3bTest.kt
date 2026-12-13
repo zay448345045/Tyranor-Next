@@ -2,6 +2,7 @@ package com.tyranor.next.ui.game
 
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -331,6 +332,18 @@ class ShelfBookWave3bTest {
         // 尺寸与可见宽度都一样，倒角变化也必须重建
         assertTrue(key.changed(width = 320f, height = 481f, visible = 320f, cutPx = 9f))
         assertFalse(key.changed(width = 320f, height = 481f, visible = 320f, cutPx = 9f))
+    }
+
+    @Test
+    fun eachCaptureGetsANewSequenceEvenWhenReopeningTheSameBook() {
+        val stage = ShelfBookStage()
+        assertEquals(0, stage.openSequence)
+        listOf("alpha", "alpha", "beta").forEachIndexed { index, uri ->
+            stage.capture(uri, 0, 1, Color.Unspecified, 0f, 0f)
+            assertEquals(index + 1, stage.openSequence)
+            assertTrue(stage.takePending(uri))
+            assertFalse(stage.takePending(uri))
+        }
     }
 
     private fun frameScope(

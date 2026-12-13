@@ -364,7 +364,8 @@ fun GameScreen(
 
         // ===== 点击游戏卡片：底部抽屉栏（启动相关动作与设置/存档/补丁入口）；「游戏盒」风格换成翻开的书 =====
         selectedGame?.let { game ->
-            key(game.uri) {
+            val sequence = shelfBook.openSequence
+            key(game.uri, sequence) {
                 val onLaunchFileUpdated: (String, String?) -> Unit = { uri, name ->
                     val updater = onGameLaunchFileUpdated
                     if (updater != null) updater(uri, name) else replaceGame(game.copy(launchFile = name))
@@ -374,7 +375,10 @@ fun GameScreen(
                         game = game,
                         stage = shelfBook,
                         quickLaunched = libraryState.quickLaunch.any { it.uri == game.uri },
-                        onDismiss = { selectedGameUri = null },
+                        onDismiss = {
+                            // 旧窗口的关闭协程可能在新一轮点开后才收尾。
+                            if (shelfBook.openSequence == sequence) selectedGameUri = null
+                        },
                         onGameUpdated = { replaceGame(it) },
                         onGameCoverUpdated = onGameCoverUpdated,
                         onGameLaunchFileUpdated = onLaunchFileUpdated,
