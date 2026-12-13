@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.tyranor.next.core.game.shortcut.CropDestination
+import com.tyranor.next.core.game.shortcut.backgroundCropBudget
+import com.tyranor.next.core.game.shortcut.backgroundRegionSample
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.ui.common.collectSettingAsState
 import kotlinx.coroutines.CoroutineScope
@@ -272,14 +275,20 @@ internal object BackgroundImageCache {
         val orientation = readExifOrientation(context, uri)
         val needsTransform = orientation != ExifInterface.ORIENTATION_NORMAL &&
             orientation != ExifInterface.ORIENTATION_UNDEFINED
-        val maxBytes = maxDecodedBytes()
+        val maxBytes = backgroundCropBudget()
         // 变换副本与源图同尺寸：源图预算减半，避免两者叠加超过总预算
         val sourceBudget = if (needsTransform) {
             (maxBytes / 2).coerceAtLeast(MinDecodedBytes / 2)
         } else {
             maxBytes
         }
-        val sample = backgroundSampleSize(bounds.outWidth, bounds.outHeight, maxEdge, sourceBudget)
+        val sample = if (uri.scheme == "file" &&
+            uri.lastPathSegment?.startsWith(CropDestination.Background.prefix) == true
+        ) {
+            backgroundRegionSample(bounds.outWidth, bounds.outHeight, maxEdge, sourceBudget / DecodedBytesPerPixel)
+        } else {
+            backgroundSampleSize(bounds.outWidth, bounds.outHeight, maxEdge, sourceBudget)
+        }
         val decoded = decodeWithinBudget(context, uri, sample, sourceBudget) ?: return null
         // 按 EXIF 方向摆正：旋转与镜像都要处理——只映射三个纯旋转方向时，
         // TRANSPOSE / TRANSVERSE 这类「旋转 + 翻转」的照片会侧转且镜像错误
@@ -303,10 +312,6 @@ internal object BackgroundImageCache {
             )
         } ?: ExifInterface.ORIENTATION_NORMAL
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-    /** 按进程堆比例取解码预算（1/8，夹在 16–64MiB）：低 RAM 设备不会与封面缓存叠加 OOM。 */
-    private fun maxDecodedBytes(): Long =
-        (Runtime.getRuntime().maxMemory() / 8).coerceIn(MinDecodedBytes, MaxDecodedBytes)
 
     /**
      * 按 [initialSample] 解码，并确保实际字节数不超过 [maxBytes]。

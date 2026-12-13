@@ -227,7 +227,7 @@ private fun ImageCropDialog(
             var handedOff = false
             try {
                 val croppedUri = withContext(Dispatchers.IO) {
-                    writeCropBitmap(context.applicationContext, currentBitmap, current, metrics, destination)
+                    writeCropBitmap(context.applicationContext, currentBitmap, current, metrics, destination, imageUri)
                         ?.also { createdUri.set(it) }
                 }
                 if (croppedUri == null) {
