@@ -97,6 +97,7 @@ import com.tyranor.next.ui.common.AppBottomSheet
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.AppTopBar
+import com.tyranor.next.ui.common.CoachAnchor
 import com.tyranor.next.ui.common.SettingsEntryCard
 import com.tyranor.next.ui.common.coachAnchor
 import com.tyranor.next.ui.common.BottomInsetSpacer
@@ -174,7 +175,7 @@ private fun formatUpdateBytes(bytes: Long): String = ByteFormats.formatBinarySiz
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
-    onCoachAnchorChanged: (Rect) -> Unit = {},
+    onCoachAnchorChanged: (Int, Rect) -> Unit = { _, _ -> },
     isActive: Boolean = true,
 ) {
     val ctx = LocalContext.current
@@ -205,7 +206,10 @@ fun SettingsScreen(
     val settingsUpdateFailedFormat = stringResource(R.string.settings_update_failed)
     // 锚点生命周期跟随页面，而不是 LazyColumn 首项；拖动时保留上一帧目标，避免立即退化为全屏拦截。
     DisposableEffect(isActive) {
-        onDispose { onCoachAnchorChanged(Rect.Zero) }
+        onDispose {
+            onCoachAnchorChanged(CoachAnchor.SETTINGS, Rect.Zero)
+            onCoachAnchorChanged(CoachAnchor.APP_SETTINGS, Rect.Zero)
+        }
     }
     LaunchedEffect(Unit) {
         scanDirs = withContext(Dispatchers.IO) { GameLibraryFacade.loadRoots(ctx) }
@@ -340,7 +344,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .staggeredEntrance(0)
                             .fillMaxWidth()
-                            .coachAnchor(isActive, onCoachAnchorChanged)
+                            .coachAnchor(isActive) { onCoachAnchorChanged(CoachAnchor.SETTINGS, it) }
                             .glassBorder(),
                         cornerRadius = AppComponentCornerRadius,
                     ) {
@@ -407,7 +411,9 @@ fun SettingsScreen(
                 }
                 item {
                     SettingsEntryCard(
-                        modifier = Modifier.staggeredEntrance(1),
+                        modifier = Modifier
+                            .staggeredEntrance(1)
+                            .coachAnchor(isActive) { onCoachAnchorChanged(CoachAnchor.APP_SETTINGS, it) },
                         title = stringResource(R.string.settings_app_title),
                         iconRes = R.drawable.ic_settings_app,
                         onClick = { openPage(AppPage.AppSettings) },

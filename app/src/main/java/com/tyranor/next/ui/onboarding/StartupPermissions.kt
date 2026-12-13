@@ -28,8 +28,9 @@ import com.tyranor.next.core.updater.UpdateNotificationManager
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.notice.AppNotice
 
+/** [deferPrompts] 为真时（首次使用引导显示期间）不显示说明也不请求权限，转为假后按原顺序继续。 */
 @Composable
-internal fun StartupPermissions(locked: Boolean, canRequestNotifications: Boolean) {
+internal fun StartupPermissions(locked: Boolean, deferPrompts: Boolean) {
     val context = LocalContext.current
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
@@ -51,20 +52,20 @@ internal fun StartupPermissions(locked: Boolean, canRequestNotifications: Boolea
 
     val needsAllFilesAccess = !allFilesPromptHandled && AllFilesAccess.isMissing()
     LaunchedEffect(
-        resumed, locked, allFilesPromptHandled, needsAllFilesAccess, awaitingSettings, canRequestNotifications,
+        resumed, locked, allFilesPromptHandled, needsAllFilesAccess, awaitingSettings, deferPrompts,
     ) {
-        if (!resumed || locked || awaitingSettings) return@LaunchedEffect
+        if (!resumed || locked || awaitingSettings || deferPrompts) return@LaunchedEffect
         if (!allFilesPromptHandled) {
             if (!needsAllFilesAccess) finishAllFilesPrompt()
             return@LaunchedEffect
         }
-        if (canRequestNotifications && UpdateNotificationManager.shouldRequestPermission(context)) {
+        if (UpdateNotificationManager.shouldRequestPermission(context)) {
             UpdateNotificationManager.markPermissionRequested(context)
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    if (!locked && needsAllFilesAccess) {
+    if (!locked && !deferPrompts && needsAllFilesAccess) {
         AppAlertDialog(
             onDismissRequest = ::finishAllFilesPrompt,
             title = {

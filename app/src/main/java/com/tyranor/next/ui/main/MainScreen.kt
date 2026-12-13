@@ -679,7 +679,6 @@ private fun ColumnScope.MainTabPages(
                     onGameDeleted = libraryViewModel::deleteGame,
                     onRecentRemoved = libraryViewModel::removeRecentGame,
                     onQuickLaunchToggle = libraryViewModel::toggleQuickLaunch,
-                    onCoachAnchorChanged = { onCoachAnchorChanged(CoachAnchor.HOME, it) },
                     isActive = pageActive && !baseCovered,
                   )
                 }
@@ -707,10 +706,14 @@ private fun ColumnScope.MainTabPages(
                   isSelected = selected,
                   gameCount = gameCount,
                 )
-                3 -> ToolsScreen(Modifier.fillMaxSize())
+                3 -> ToolsScreen(
+                  Modifier.fillMaxSize(),
+                  onCoachAnchorChanged = { onCoachAnchorChanged(CoachAnchor.TOOLS, it) },
+                  reportCoachAnchor = pageActive,
+                )
                 4 -> SettingsScreen(
                   Modifier.fillMaxSize(),
-                  onCoachAnchorChanged = { onCoachAnchorChanged(CoachAnchor.SETTINGS, it) },
+                  onCoachAnchorChanged = onCoachAnchorChanged,
                   isActive = pageActive,
                 )
               }

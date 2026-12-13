@@ -51,7 +51,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import com.tyranor.next.R
-import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.theme.AppThemeColors
 import com.tyranor.next.theme.NavWhite
@@ -74,25 +73,17 @@ private data class CoachStep(
 )
 
 private val coachSteps = listOf(
-    CoachStep(R.string.onboarding_coach_home_title, R.string.onboarding_coach_home_body),
     CoachStep(R.string.onboarding_coach_games_folder_title, R.string.onboarding_coach_games_folder_body),
     CoachStep(R.string.onboarding_coach_games_title, R.string.onboarding_coach_games_body),
     CoachStep(R.string.onboarding_coach_games_search_title, R.string.onboarding_coach_games_search_body),
+    CoachStep(R.string.onboarding_coach_games_filter_title, R.string.onboarding_coach_games_filter_body),
     CoachStep(R.string.onboarding_coach_games_cover_title, R.string.onboarding_coach_games_cover_body),
     CoachStep(R.string.onboarding_coach_games_scan_title, R.string.onboarding_coach_games_scan_body),
     CoachStep(R.string.onboarding_coach_engine_title, R.string.onboarding_coach_engine_body),
+    CoachStep(R.string.onboarding_coach_tools_title, R.string.onboarding_coach_tools_body),
     CoachStep(R.string.onboarding_coach_settings_title, R.string.onboarding_coach_settings_body),
+    CoachStep(R.string.onboarding_coach_app_settings_title, R.string.onboarding_coach_app_settings_body),
 )
-
-private fun coachFallbackRect(width: Float, height: Float): Rect {
-    val fractions = floatArrayOf(0.04f, 0.13f, 0.96f, 0.37f)
-    return Rect(
-        left = width * fractions[0],
-        top = height * fractions[1],
-        right = width * fractions[2],
-        bottom = height * fractions[3],
-    )
-}
 
 private fun Modifier.consumeCoachTouches(step: Int): Modifier = pointerInput(step) {
     awaitPointerEventScope {
@@ -109,24 +100,16 @@ private fun Modifier.consumeCoachTouches(step: Int): Modifier = pointerInput(ste
 @Composable
 fun OnboardingCoachOverlay(
     step: Int,
-    homeStyle: String = AppSettingsStore.DEFAULT_HOME_STYLE,
     saving: Boolean,
     saveFailed: Boolean,
     targetBounds: Rect?,
     onNext: () -> Unit,
+    onBack: () -> Unit,
     onSkip: () -> Unit,
 ) {
     val safeStep = step.coerceIn(coachSteps.indices)
-    val titleRes = when {
-        safeStep != CoachAnchor.HOME -> coachSteps[safeStep].title
-        homeStyle == AppSettingsStore.HOME_STYLE_WEB -> R.string.onboarding_coach_home_web_title
-        else -> coachSteps[safeStep].title
-    }
-    val bodyRes = when {
-        safeStep != CoachAnchor.HOME -> coachSteps[safeStep].body
-        homeStyle == AppSettingsStore.HOME_STYLE_WEB -> R.string.onboarding_coach_home_web_body
-        else -> coachSteps[safeStep].body
-    }
+    val titleRes = coachSteps[safeStep].title
+    val bodyRes = coachSteps[safeStep].body
     val contentDescription = stringResource(
         R.string.onboarding_progress,
         safeStep + 1,
@@ -163,15 +146,12 @@ fun OnboardingCoachOverlay(
         // 目标控件和提示气泡上报的是 root 坐标；横屏平板的引导层可能带有
         // 系统栏/侧栏偏移，因此绘制前统一转换到引导层自己的局部坐标。
         val overlayOrigin = overlayBoundsInRoot?.let { Offset(it.left, it.top) } ?: Offset.Zero
-        // 游戏页四个顶部按钮在横屏平板重排时不能使用比例回退矩形；
-        // 等待真实控件上报后再绘制，避免高亮落在工具栏中间的错误位置。
-        val needsMeasuredTarget = safeStep != CoachAnchor.HOME
+        // 等待真实控件上报后再绘制，避免高亮落在错误位置。
         val hasMeasuredTarget = targetBounds?.isEmpty == false
-        val showTarget = !needsMeasuredTarget || hasMeasuredTarget
-        val targetRect = when {
-            !showTarget -> Rect.Zero
-            targetBounds == null -> coachFallbackRect(overlayWidthPx, overlayHeightPx)
-            else -> Rect(
+        val targetRect = if (targetBounds == null) {
+            Rect.Zero
+        } else {
+            Rect(
                 left = targetBounds.left - overlayOrigin.x,
                 top = targetBounds.top - overlayOrigin.y,
                 right = targetBounds.right - overlayOrigin.x,
@@ -195,7 +175,7 @@ fun OnboardingCoachOverlay(
         val targetHeightDp = with(density) { (targetBottom - targetTop).toDp() }
         val safeTop = WindowInsets.safeDrawing.getTop(density)
         val safeBottom = WindowInsets.safeDrawing.getBottom(density)
-        val tooltipPlacement = if (safeStep == CoachAnchor.GAME_FOLDER && showTarget) {
+        val tooltipPlacement = if (safeStep == CoachAnchor.GAME_FOLDER && hasMeasuredTarget) {
             Modifier.layout { measurable, constraints ->
                 val gap = 20.dp.roundToPx()
                 val edge = 16.dp.roundToPx()
@@ -221,13 +201,13 @@ fun OnboardingCoachOverlay(
         }
 
         spotlight.Draw(
-            safeStep, Rect(targetLeft, targetTop, targetRight, targetBottom), showTarget,
+            safeStep, Rect(targetLeft, targetTop, targetRight, targetBottom), hasMeasuredTarget,
             primary, overlayOrigin, tooltipBounds = { tooltipBounds },
         )
 
         // Canvas 仍负责绘制整屏遮罩，但不参与命中测试。外围四块拦截区阻止误触，
         // 高亮矩形中间保持为空，事件才能继续传递到真实控件。
-        if (!showTarget) {
+        if (!hasMeasuredTarget) {
             Box(Modifier.fillMaxSize().consumeCoachTouches(safeStep))
         } else {
             Box(
@@ -344,17 +324,31 @@ fun OnboardingCoachOverlay(
                     onClick = onSkip,
                 )
             }
-            NoRippleButton(
-                text = stringResource(
-                    if (safeStep == coachSteps.lastIndex) R.string.onboarding_start else R.string.onboarding_next,
-                ),
-                modifier = Modifier
-                    .coachNextAction(isLastStep, saving, saveFailed)
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp),
-                enabled = !saving,
-                onClick = onNext,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (safeStep > 0) {
+                    NoRippleButton(
+                        text = stringResource(R.string.onboarding_back),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                        enabled = !saving,
+                        tonal = true,
+                        onClick = onBack,
+                    )
+                }
+                NoRippleButton(
+                    text = stringResource(
+                        if (isLastStep) R.string.onboarding_start else R.string.onboarding_next,
+                    ),
+                    modifier = Modifier
+                        .coachNextAction(isLastStep, saving, saveFailed)
+                        .weight(1f)
+                        .heightIn(min = 44.dp),
+                    enabled = !saving,
+                    onClick = onNext,
+                )
+            }
         }
     }
     }

@@ -567,9 +567,15 @@ private fun GameLibraryContent(
                                 iconContentDescription = stringResource(R.string.game_search_content_description),
                             )
                         }
-                        GameFilterActionIcon(conditions.isActive) {
-                            focusManager.clearFocus()
-                            showFilterSheet = true
+                        Box(
+                            Modifier.coachAnchor(isActive) {
+                                onCoachAnchorChanged(CoachAnchor.GAME_FILTER, it)
+                            },
+                        ) {
+                            GameFilterActionIcon(conditions.isActive) {
+                                focusManager.clearFocus()
+                                showFilterSheet = true
+                            }
                         }
                     }
                 }

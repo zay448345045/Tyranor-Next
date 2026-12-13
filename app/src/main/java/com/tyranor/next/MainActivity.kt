@@ -70,9 +70,9 @@ import com.tyranor.next.ui.common.privacy.PrivacyLockGate
 import com.tyranor.next.ui.common.privacy.blockAppInteractionKeys
 
 private fun coachPageOf(index: Int): Int = when (index) {
-  CoachAnchor.HOME -> 0
   in CoachAnchor.GAME_FOLDER..CoachAnchor.GAME_SCAN -> 1
   CoachAnchor.ENGINE -> 2
+  CoachAnchor.TOOLS -> 3
   else -> 4
 }
 
@@ -273,16 +273,11 @@ class MainActivity : FragmentActivity() {
     }
     var completed by remember { mutableStateOf(AppSettingsStore.isOnboardingCompleted(this)) }
     var coachStep by rememberSaveable { mutableIntStateOf(0) }
-    val homeStyle by AppSettingsStore.homeStyleState.collectSettingAsState()
-    val homePageEnabled by AppSettingsStore.homePageEnabledState.collectSettingAsState()
     var saving by remember { mutableStateOf(false) }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     var saveRequest by rememberSaveable { mutableIntStateOf(0) }
     var coachAnchors by remember { mutableStateOf<Map<Int, Rect>>(emptyMap()) }
-    val safeCoachStep = coachStep.coerceIn(
-      if (homePageEnabled) CoachAnchor.HOME else CoachAnchor.GAME_FOLDER,
-      CoachAnchor.SETTINGS,
-    )
+    val safeCoachStep = coachStep.coerceIn(CoachAnchor.GAME_FOLDER, CoachAnchor.APP_SETTINGS)
     val coachPage = coachPageOf(safeCoachStep)
     LaunchedEffect(saveRequest) {
       if (saveRequest == 0) return@LaunchedEffect
@@ -325,16 +320,18 @@ class MainActivity : FragmentActivity() {
       CoachOverlayVisibility(visible = onboardingVisible) {
         OnboardingCoachOverlay(
           step = safeCoachStep,
-          homeStyle = homeStyle,
           saving = saving,
           saveFailed = saveFailed,
           targetBounds = coachAnchors[safeCoachStep],
           onNext = {
-            if (safeCoachStep == CoachAnchor.SETTINGS) {
+            if (safeCoachStep == CoachAnchor.APP_SETTINGS) {
               if (!saving) saveRequest += 1
             } else {
-              coachStep = (safeCoachStep + 1).coerceAtMost(CoachAnchor.SETTINGS)
+              coachStep = (safeCoachStep + 1).coerceAtMost(CoachAnchor.APP_SETTINGS)
             }
+          },
+          onBack = {
+            if (!saving) coachStep = (safeCoachStep - 1).coerceAtLeast(CoachAnchor.GAME_FOLDER)
           },
           onSkip = {
             if (!saving) saveRequest += 1
@@ -342,6 +339,6 @@ class MainActivity : FragmentActivity() {
         )
       }
     }
-    StartupPermissions(locked = locked, canRequestNotifications = !onboardingVisible)
+    StartupPermissions(locked = locked, deferPrompts = onboardingVisible)
   }
 }

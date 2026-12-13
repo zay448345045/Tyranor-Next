@@ -38,8 +38,8 @@ internal data class GameCardColumnSettings(
  */
 object AppSettingsStore {
 
-    /** 临时关闭首次使用引导展示，待页面入口稳定后再恢复。 */
-    const val ONBOARDING_FEATURE_ENABLED = false
+    /** 首次使用引导总开关；关闭后新安装直接进入主界面。 */
+    const val ONBOARDING_FEATURE_ENABLED = true
 
     const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
