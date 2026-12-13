@@ -3,16 +3,20 @@ package com.tyranor.next.ui.game
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
@@ -180,26 +184,13 @@ class MotionGameInteractionsDeviceTest {
     }
 
 
-    @Test
-    fun shelfReopensSameCoverDuringCloseHandoff() {
+    private fun withShelf(block: (List<ScanGame>) -> Unit) {
         MotionDeviceAcceptance.require()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val style = AppSettingsStore.gameCardStyleState
         val saved = style.value
         val prefix = "content://shelf-reopen/${System.nanoTime()}"
         val games = List(8) { fixtureGame.copy(title = "Sample $it", uri = "$prefix/$it") }
-        val context = instrumentation.targetContext
-        fun picture(name: String) {
-            if (InstrumentationRegistry.getArguments().getString("shelf_screenshots") != "true") return
-            instrumentation.waitForIdleSync()
-            // 仅导出验收截图时等待系统合成独立的详情窗口。
-            android.os.SystemClock.sleep(300)
-            val bitmap = instrumentation.uiAutomation.takeScreenshot()
-            context.openFileOutput("$name.png", 0).use {
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-            }
-            bitmap.recycle()
-        }
         try {
             instrumentation.runOnMainSync { style.value = AppSettingsStore.GAME_CARD_STYLE_SHELF }
             compose.setContent {
@@ -213,43 +204,121 @@ class MotionGameInteractionsDeviceTest {
                 }
             }
             compose.waitForIdle()
-            val first = AppSettingsStore.gameShelfFocusUri(context)
-            val initial = games.single { it.uri == first }
-            compose.onNodeWithContentDescription(initial.title).performTouchInput { swipeLeft() }
-            compose.waitForIdle()
-            val target = games.single { it.uri == AppSettingsStore.gameShelfFocusUri(context) }
-            check(target != initial)
-            val cover = compose.onNodeWithContentDescription(target.title)
-            fun tap() = cover.performTouchInput { click(center) }
-            picture("before")
-            tap()
-            compose.onNode(isDialog()).assertExists()
-            compose.mainClock.advanceTimeBy(1200)
-            compose.waitForIdle()
-            picture("open")
-            pressBack()
-            compose.onNode(isDialog()).assertDoesNotExist()
-            compose.mainClock.advanceTimeBy(1200)
-            assertEquals(target.uri, AppSettingsStore.gameShelfFocusUri(context))
-            picture("after")
-            tap()
-            // 逐帧覆盖飞回、交还书架、窗口淡出和完全关闭后的再次点击。
-            for (frame in 25..60) {
-                compose.onNode(isDialog()).assertExists()
-                compose.mainClock.autoAdvance = false
-                pressBack()
-                compose.mainClock.advanceTimeBy(frame * 16L)
-                tap()
-                compose.mainClock.autoAdvance = true
-                compose.waitForIdle()
-                check(compose.onAllNodes(isDialog()).fetchSemanticsNodes().size == 1) { "Lost tap at frame $frame" }
-            }
-            pressBack()
-            compose.onNode(isDialog()).assertDoesNotExist()
+            block(games)
         } finally {
             compose.mainClock.autoAdvance = true
             instrumentation.runOnMainSync { style.value = saved }
         }
+    }
+
+    @Test
+    fun shelfOpensOnFirstTapAfterChangingBooks() = withShelf { games ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun selected() = games.single { it.uri == AppSettingsStore.gameShelfFocusUri(context) }
+        repeat(40) { attempt ->
+            val from = selected()
+            val bounds = compose.onNodeWithContentDescription(from.title).fetchSemanticsNode().boundsInRoot
+            val direction = if (games.indexOf(from) < games.size / 2) -1 else 1
+            val slow = attempt % 4 >= 2
+            compose.mainClock.autoAdvance = false
+            compose.onRoot().performTouchInput {
+                val delta = Offset(bounds.width * 0.30f * direction, 0f)
+                swipe(bounds.center - delta, bounds.center + delta, durationMillis = if (slow) 680L else 175L)
+            }
+            // 手动推进到吸附尾段或完全停稳，防止测试框架在点击前自动等完动画。
+            compose.mainClock.advanceTimeBy(if (attempt % 2 == 0) 320L else 1504L)
+            compose.onNode(isDialog()).assertDoesNotExist()
+            compose.onRoot().performTouchInput {
+                val point = Offset(centerX, bounds.center.y)
+                if (attempt % 8 < 4) {
+                    click(point)
+                } else {
+                    down(point)
+                    moveTo(point + Offset(2f, 1f), delayMillis = 64)
+                    up()
+                }
+            }
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            val target = selected()
+            check(target != from) { "No page change on attempt $attempt from ${from.title}" }
+            check(compose.onAllNodes(isDialog()).fetchSemanticsNodes().size == 1) { "Missed first tap on attempt $attempt" }
+            compose.onNode(hasText(target.title) and hasAnyAncestor(isDialog())).assertExists()
+            pressBack()
+            compose.onNode(isDialog()).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun draggingAgainDuringShelfSettleDoesNotOpenTheBook() = withShelf { games ->
+        val uri = AppSettingsStore.gameShelfFocusUri(InstrumentationRegistry.getInstrumentation().targetContext)
+        val first = games.single { it.uri == uri }
+        val bounds = compose.onNodeWithContentDescription(first.title).fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput {
+            val delta = Offset(bounds.width * 0.30f, 0f)
+            swipe(bounds.center + delta, bounds.center - delta, durationMillis = 175)
+        }
+        compose.mainClock.advanceTimeBy(320L)
+        compose.onRoot().performTouchInput {
+            val point = Offset(centerX, bounds.center.y)
+            down(point)
+            moveTo(point - Offset(bounds.width * 0.25f, 0f))
+            moveTo(point)
+            up()
+        }
+        compose.mainClock.autoAdvance = true
+        compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    @Test
+    fun shelfReopensSameCoverDuringCloseHandoff() = withShelf { games ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        fun picture(name: String) {
+            if (InstrumentationRegistry.getArguments().getString("shelf_screenshots") != "true") return
+            instrumentation.waitForIdleSync()
+            // 仅导出验收截图时等待系统合成独立的详情窗口。
+            android.os.SystemClock.sleep(300)
+            val bitmap = instrumentation.uiAutomation.takeScreenshot()
+            context.openFileOutput("$name.png", 0).use {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            bitmap.recycle()
+        }
+        val first = AppSettingsStore.gameShelfFocusUri(context)
+        val initial = games.single { it.uri == first }
+        compose.onNodeWithContentDescription(initial.title).performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        val target = games.single { it.uri == AppSettingsStore.gameShelfFocusUri(context) }
+        check(target != initial)
+        val cover = compose.onNodeWithContentDescription(target.title)
+        fun tap() = cover.performTouchInput { click(center) }
+        picture("before")
+        tap()
+        compose.onNode(isDialog()).assertExists()
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
+        picture("open")
+        pressBack()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(1200)
+        assertEquals(target.uri, AppSettingsStore.gameShelfFocusUri(context))
+        picture("after")
+        tap()
+        // 逐帧覆盖飞回、交还书架、窗口淡出和完全关闭后的再次点击。
+        for (frame in 25..60) {
+            compose.onNode(isDialog()).assertExists()
+            compose.mainClock.autoAdvance = false
+            pressBack()
+            compose.mainClock.advanceTimeBy(frame * 16L)
+            tap()
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            check(compose.onAllNodes(isDialog()).fetchSemanticsNodes().size == 1) { "Lost tap at frame $frame" }
+        }
+        pressBack()
+        compose.onNode(isDialog()).assertDoesNotExist()
     }
 
     private val fixtureGame = ScanGame(
