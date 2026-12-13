@@ -1048,6 +1048,7 @@ private fun ShelfBox(
     if (catalog != null) {
         DisposableEffect(catalog, game.uri) { onDispose { catalog.forget(game.uri) } }
     }
+    val latestClick by rememberUpdatedState(onClick)
     // 抽出来的那一盒按它在屏幕上的实际像素换高清档（书脊和远处的盒子用网格档就够了）：同一时间只有当前那一盒多解一张
     val isHero by remember(pagerState, page) { derivedStateOf(structuralEqualityPolicy()) { pagerState.currentPage == page } }
     val heroCover by key(game.coverUri) { rememberCoverBitmap(game.coverUri.takeIf { isHero }, dims.heroTier) }
@@ -1199,6 +1200,17 @@ private fun ShelfBox(
                 Spacer(
                     Modifier
                         .fillMaxSize()
+                        // 放在启动按钮下方的封面层，只接收落在封面上的手势。
+                        .pointerInput(pagerState, page, game.uri) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (pagerState.isScrollInProgress && pagerState.isNearShelfCenter(page) &&
+                                    awaitUnclaimedCoverTap(down) && pagerState.isNearShelfCenter(page)
+                                ) {
+                                    latestClick()
+                                }
+                            }
+                        }
                         .shelfFrontChrome(
                             offsetProvider = { localOffset.value },
                             geometry = geometry,
@@ -3412,6 +3424,25 @@ private fun ShelfSummaryNumber(value: Int, label: String) {
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
         )
         Text(label, style = MaterialTheme.typography.bodyMedium, color = SecondaryTextColor)
+    }
+}
+
+// 吸附尾段封面已基本正对用户，Pager 仍会把按下当作停止惯性，导致 combinedClickable 收不到点击。
+private fun PagerState.isNearShelfCenter(page: Int): Boolean =
+    currentPage == page && shelfHeroness(currentPageOffsetFraction) >= 0.9f
+
+private suspend fun AwaitPointerEventScope.awaitUnclaimedCoverTap(down: PointerInputChange): Boolean {
+    var travel = Offset.Zero
+    while (true) {
+        // 等原有点击和滚动处理完，正常点击已消费抬手，不能再打开一次。
+        val change = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: return false
+        if (change.id != down.id || change.isOutOfBounds(size, extendedTouchPadding)) return false
+        // 前后坐标在同一帧的局部坐标系中，避免把封面自己归中的位移算进手指行程。
+        travel += change.position - change.previousPosition
+        if (travel.getDistance() >= viewConfiguration.touchSlop ||
+            change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+        ) return false
+        if (!change.pressed) return change.changedToUp()
     }
 }
 
