@@ -280,7 +280,8 @@ fun GameScreen(
     val scrapeTaskState by CoverScrapeTaskManager.state.collectAsStateWithLifecycle()
     // 「游戏盒」风格：点正中那一盒不弹抽屉，把它抽出来翻开（书架与书之间的交接）
     val cardStyle by AppSettingsStore.gameCardStyleState.collectSettingAsState()
-    val shelfBook = remember { ShelfBookStage() }
+    val shelfBookOpenSequence = rememberSaveable { mutableIntStateOf(0) }
+    val shelfBook = remember(shelfBookOpenSequence) { ShelfBookStage(shelfBookOpenSequence) }
 
     LaunchedEffect(libraryState.loaded, games, selectedGameUri, quickActions.targetUri) {
         if (!libraryState.loaded) return@LaunchedEffect

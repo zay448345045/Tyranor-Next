@@ -7,13 +7,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -184,30 +188,90 @@ class MotionGameInteractionsDeviceTest {
     }
 
 
-    private fun withShelf(block: (List<ScanGame>) -> Unit) {
+    private fun withShelf(
+        restoration: StateRestorationTester = StateRestorationTester(compose),
+        engine: EngineType = EngineType.UNKNOWN,
+        block: (List<ScanGame>) -> Unit,
+    ) {
         MotionDeviceAcceptance.require()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
         val style = AppSettingsStore.gameCardStyleState
-        val saved = style.value
+        val savedStyle = style.value
+        val savedConditions = AppSettingsStore.gameConditions.value.conditions
+        val savedFocus = AppSettingsStore.gameShelfFocusUri(context)
         val prefix = "content://shelf-reopen/${System.nanoTime()}"
-        val games = List(8) { fixtureGame.copy(title = "Sample $it", uri = "$prefix/$it") }
+        val games = List(8) { fixtureGame.copy(title = "Sample $it", uri = "$prefix/$it", engine = engine) }
+        var showShelf by mutableStateOf(true)
         try {
-            instrumentation.runOnMainSync { style.value = AppSettingsStore.GAME_CARD_STYLE_SHELF }
-            compose.setContent {
-                TyranorNextTheme {
-                    GameScreen(
-                        libraryState = MainLibraryUiState(games = games, loaded = true),
-                        onGameUpdated = {}, onGameDeleted = {}, onQuickLaunchToggle = { true },
-                        onScanLibrary = {}, onScrapeEventShown = {}, onSearchQueryChanged = {},
-                        onAddManualGame = { true },
-                    )
+            instrumentation.runOnMainSync {
+                AppSettingsStore.resetGameConditions(context)
+                style.value = AppSettingsStore.GAME_CARD_STYLE_SHELF
+            }
+            restoration.setContent {
+                if (showShelf) {
+                    TyranorNextTheme {
+                        GameScreen(
+                            libraryState = MainLibraryUiState(games = games, loaded = true),
+                            onGameUpdated = {}, onGameDeleted = {}, onQuickLaunchToggle = { true },
+                            onScanLibrary = {}, onScrapeEventShown = {}, onSearchQueryChanged = {},
+                            onAddManualGame = { true },
+                        )
+                    }
                 }
             }
             compose.waitForIdle()
             block(games)
         } finally {
             compose.mainClock.autoAdvance = true
-            instrumentation.runOnMainSync { style.value = saved }
+            try {
+                instrumentation.runOnMainSync { showShelf = false }
+                compose.waitForIdle()
+            } finally {
+                instrumentation.runOnMainSync {
+                    AppSettingsStore.setGameSort(context, savedConditions.sortMode)
+                    AppSettingsStore.setGameFilterEngine(context, savedConditions.engineFilter)
+                    AppSettingsStore.setGameFilterPlayed(context, savedConditions.playedFilter)
+                    AppSettingsStore.setGameShelfFocusUri(
+                        context, savedFocus.orEmpty(), AppSettingsStore.gameConditions.value,
+                    )
+                    style.value = savedStyle
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shelfRestoresEngineSettingsWithAnExistingPlayedFilter() {
+        MotionDeviceAcceptance.require()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val originalConditions = AppSettingsStore.gameConditions.value.conditions
+        val originalFocus = AppSettingsStore.gameShelfFocusUri(context)
+        val playedOnly = AppSettingsStore.GAME_FILTER_PLAYED_ONLY
+        val settingsLabel = context.getString(R.string.settings_engine_settings)
+        val saveLabel = context.getString(R.string.common_save)
+        val restoration = StateRestorationTester(compose)
+        try {
+            instrumentation.runOnMainSync { AppSettingsStore.setGameFilterPlayed(context, playedOnly) }
+            withShelf(restoration, EngineType.KIRIKIRI) { games ->
+                val focusUri = AppSettingsStore.gameShelfFocusUri(context)
+                val cover = games.single { it.uri == focusUri }
+                compose.onNodeWithContentDescription(cover.title).performTouchInput { click(center) }
+                compose.onNode(hasText(settingsLabel) and hasClickAction() and hasAnyAncestor(isDialog()))
+                    .performScrollTo().performClick()
+                compose.onNode(hasText(saveLabel) and hasAnyAncestor(isDialog())).assertExists()
+                restoration.emulateSavedInstanceStateRestore()
+                compose.onNode(hasText(saveLabel) and hasAnyAncestor(isDialog())).assertExists()
+            }
+            assertEquals(originalConditions.copy(playedFilter = playedOnly), AppSettingsStore.gameConditions.value.conditions)
+        } finally {
+            instrumentation.runOnMainSync {
+                AppSettingsStore.setGameFilterPlayed(context, originalConditions.playedFilter)
+                AppSettingsStore.setGameShelfFocusUri(
+                    context, originalFocus.orEmpty(), AppSettingsStore.gameConditions.value,
+                )
+            }
         }
     }
 
