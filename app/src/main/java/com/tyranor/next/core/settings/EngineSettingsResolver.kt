@@ -217,13 +217,13 @@ object EngineSettingsResolver {
                 str(PerGameSettingsStore.F_RPG_MV_VERSION),
                 EngineSettingsStore.getRpgMvEngineVersion(app),
                 RPG_MV_VERSIONS,
-                EngineSettingsStore.RPG_MV_V0,
+                EngineSettingsStore.RPG_MV_VERSION_DEFAULT,
             ),
             rpgMzVersion = EffectiveEngineSettings.resolveRpgVersion(
                 str(PerGameSettingsStore.F_RPG_MZ_VERSION),
                 EngineSettingsStore.getRpgMzEngineVersion(app),
                 RPG_MZ_VERSIONS,
-                EngineSettingsStore.RPG_MZ_V0,
+                EngineSettingsStore.RPG_MZ_VERSION_DEFAULT,
             ),
             renpyVersion = EffectiveEngineSettings.resolve(
                 str(PerGameSettingsStore.F_RENPY_VERSION),

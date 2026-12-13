@@ -27,4 +27,10 @@ class RpgVersionSettingsTest {
         assertEquals("v2", EngineSettingsStore.RPG_MV_V2)
         assertEquals("v2", EngineSettingsStore.RPG_MZ_V2)
     }
+
+    @Test
+    fun rpgVersionDefaultsAreV2() {
+        assertEquals(EngineSettingsStore.RPG_MV_V2, EngineSettingsStore.RPG_MV_VERSION_DEFAULT)
+        assertEquals(EngineSettingsStore.RPG_MZ_V2, EngineSettingsStore.RPG_MZ_VERSION_DEFAULT)
+    }
 }

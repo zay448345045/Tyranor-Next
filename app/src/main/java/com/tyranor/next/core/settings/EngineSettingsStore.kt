@@ -361,6 +361,10 @@ object EngineSettingsStore {
     const val RPG_MV_V2 = "v2"
     const val RPG_MZ_V2 = "v2"
 
+    /** MV / MZ 引擎版本未设置或存值非法时的默认值（显示名 TynMV-0.2 / TynMZ-0.2）。 */
+    const val RPG_MV_VERSION_DEFAULT = RPG_MV_V2
+    const val RPG_MZ_VERSION_DEFAULT = RPG_MZ_V2
+
     /**
      * MZ 的 Effekseer 闸门取值域。`auto` 按 WebView 的 Chromium 主版本判定（< 124 关闭），
      * `on` / `off` 是手动逃生口——阈值来自单方记录，是本计划最大的不确定项，
@@ -1280,11 +1284,11 @@ object EngineSettingsStore {
 
     // ---------- RPG Maker MV / MZ ----------
     fun getRpgMvEngineVersion(c: Context): String =
-        normalizeRpgMv(prefs(c).getString(KEY_RPG_MV_ENGINE_VERSION, RPG_MV_V0))
+        normalizeRpgMv(prefs(c).getString(KEY_RPG_MV_ENGINE_VERSION, RPG_MV_VERSION_DEFAULT))
     fun setRpgMvEngineVersion(c: Context, v: String) =
         prefs(c).edit().putString(KEY_RPG_MV_ENGINE_VERSION, normalizeRpgMv(v)).apply()
     fun getRpgMzEngineVersion(c: Context): String =
-        normalizeRpgMz(prefs(c).getString(KEY_RPG_MZ_ENGINE_VERSION, RPG_MZ_V0))
+        normalizeRpgMz(prefs(c).getString(KEY_RPG_MZ_ENGINE_VERSION, RPG_MZ_VERSION_DEFAULT))
     fun setRpgMzEngineVersion(c: Context, v: String) =
         prefs(c).edit().putString(KEY_RPG_MZ_ENGINE_VERSION, normalizeRpgMz(v)).apply()
 
@@ -1307,14 +1311,14 @@ object EngineSettingsStore {
         RPG_MV_V1 -> RPG_MV_V1
         RPG_MV_V2 -> RPG_MV_V2
         RPG_MV_V0 -> RPG_MV_V0
-        else -> RPG_MV_V0
+        else -> RPG_MV_VERSION_DEFAULT
     }
 
     private fun normalizeRpgMz(v: String?): String = when (v?.trim()?.lowercase()) {
         RPG_MZ_V1 -> RPG_MZ_V1
         RPG_MZ_V2 -> RPG_MZ_V2
         RPG_MZ_V0 -> RPG_MZ_V0
-        else -> RPG_MZ_V0
+        else -> RPG_MZ_VERSION_DEFAULT
     }
 
     /** Effekseer 模式：未知值一律归 `auto`，不让下拉之外的脏值一路带到宿主。 */
