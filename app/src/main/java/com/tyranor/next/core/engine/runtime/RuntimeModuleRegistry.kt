@@ -14,11 +14,13 @@ import kotlinx.coroutines.withContext
  * 发现结果的进程内快照。
  *
  * [modules] 带上本次快照的启用状态；[lastError] 只在最近一次刷新失败时非空，
- * 失败时 [modules] 保留上一次成功结果。
+ * 失败时 [modules] 保留上一次成功结果；[loaded] 表示是否至少完成过一次成功发现
+ * （供界面区分「尚未加载」与「已发现 0 个」）。
  */
 data class RuntimeModuleSnapshot(
     val modules: List<RuntimeModuleDescriptor>,
     val lastError: String? = null,
+    val loaded: Boolean = false,
 )
 
 /**
@@ -107,6 +109,7 @@ object RuntimeModuleRegistry {
                     _state.value = RuntimeModuleSnapshot(
                         modules = modules,
                         lastError = null,
+                        loaded = true,
                     )
                     RuntimeModuleDiscoveryResult.Success(modules)
                 }

@@ -19,12 +19,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tyranor.next.R
+import com.tyranor.next.core.engine.runtime.RuntimeModuleRegistry
 import com.tyranor.next.core.game.launch.EngineLauncher
 import com.tyranor.next.ui.archive.ArchiveUnpackActivity
 import com.tyranor.next.theme.MiuixSettingsTheme
-import com.tyranor.next.ui.common.SettingsEntryCard
+import com.tyranor.next.ui.common.BannerEntryCard
+import com.tyranor.next.ui.common.FeatureEntryCard
 import com.tyranor.next.ui.common.AppTopBar
 import com.tyranor.next.ui.common.LaunchErrorDialog
 import com.tyranor.next.ui.common.LaunchErrorState
@@ -45,7 +48,6 @@ private data class ToolEntry(
     @StringRes val title: Int,
     @DrawableRes val icon: Int,
     val enabled: Boolean = true,
-    val showArrow: Boolean = true,
     val onClick: () -> Unit,
 )
 
@@ -56,6 +58,9 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
     var launchError by remember { mutableStateOf<LaunchErrorState?>(null) }
     var launchingNative by remember { mutableStateOf(false) }
     val gameMediaHiding: GameMediaHidingViewModel = viewModel()
+    // 置顶横幅的模块计数：进程内快照直接读取；模块发现由 MainScreen 在回到前台时统一刷新
+    // （延迟 1.5s 避开安装器 / 包替换窗口），本页不再重复发现
+    val moduleSnapshot by RuntimeModuleRegistry.state.collectAsStateWithLifecycle()
     val entries = listOf(
         ToolEntry(R.string.side_panel_kr2_native_title, R.drawable.ic_settings_engine, enabled = !launchingNative) {
             if (!launchingNative) {
@@ -81,9 +86,6 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
         ToolEntry(R.string.side_panel_input_tool_title, R.drawable.ic_input_gamepad) {
             startActivityWithPageTransition(context, InputSettingsActivity.createIntent(context))
         },
-        ToolEntry(R.string.side_panel_engine_module_title, R.drawable.ic_engine_manage) {
-            startActivityWithPageTransition(context, EngineModuleManagementActivity.createIntent(context))
-        },
         ToolEntry(R.string.privacy_settings_title, R.drawable.ic_settings_privacy) {
             startActivityWithPageTransition(context, PrivacySettingsActivity.createIntent(context))
         },
@@ -94,7 +96,6 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
             R.string.tools_hide_game_images,
             R.drawable.ic_tools_hide_game_images,
             enabled = !gameMediaHiding.running,
-            showArrow = false,
             onClick = gameMediaHiding::hideImages,
         ),
     )
@@ -106,13 +107,35 @@ fun ToolsScreen(modifier: Modifier = Modifier) {
                 contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp + glassNavBottomInset()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // 引擎模块管理单独置顶为横幅卡，其余工具条目保持统一入口卡列表
+                item(key = "engine_modules") {
+                    BannerEntryCard(
+                        title = stringResource(R.string.tools_engine_module_title),
+                        summary = stringResource(R.string.tools_engine_module_summary),
+                        statusText = if (moduleSnapshot.loaded) {
+                            stringResource(
+                                R.string.tools_engine_module_count,
+                                moduleSnapshot.modules.size,
+                            )
+                        } else {
+                            ""
+                        },
+                        iconRes = R.drawable.ic_engine_manage,
+                        modifier = Modifier.staggeredEntrance(0),
+                        onClick = {
+                            startActivityWithPageTransition(
+                                context,
+                                EngineModuleManagementActivity.createIntent(context),
+                            )
+                        },
+                    )
+                }
                 itemsIndexed(entries, key = { _, entry -> entry.title }) { index, entry ->
-                    SettingsEntryCard(
+                    FeatureEntryCard(
                         title = stringResource(entry.title),
                         iconRes = entry.icon,
-                        modifier = Modifier.staggeredEntrance(index),
+                        modifier = Modifier.staggeredEntrance(index + 1),
                         enabled = entry.enabled,
-                        showArrow = entry.showArrow,
                         onClick = entry.onClick,
                     )
                 }

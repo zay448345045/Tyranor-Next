@@ -30,8 +30,8 @@ ui/onboarding/CoachStepMotion.kt
 ui/settings/GraphicsChainMotion.kt
 """.split())
 OWNERS.update("ui/common/" + f + ".kt" for f in """
-AppAlertDialog AppNavItem AppScreen AppSidePanel ArrowPreference ControlMotion
-DialogMiuixSlider MotionLinearProgressIndicator MotionSlider MotionSwitch
+AppAlertDialog AppNavItem AppScreen AppSidePanel ArrowPreference BannerEntryCard ControlMotion
+DialogMiuixSlider FeatureEntryCard MotionLinearProgressIndicator MotionSlider MotionSwitch
 NoPressFeedbackButtons OverlayDropdownPreference SlidingTabRow TabPagerState
 TopBarIcon notice/NoticeHost
 """.split())

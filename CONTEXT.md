@@ -350,7 +350,7 @@ _Avoid_: 玻璃（单独出现时指本档）
 _Avoid_: 乳白玻璃（旧显示名）、Milk glass（旧英文名）
 
 **工具页（Tools Page）**:
-主导航中的一级页面，集中提供 Kirikiroid2 原生界面、解包/封包、WebDAV 存档同步、输入与手柄、引擎模块管理、隐私管理设置及日志诊断工具入口。
+主导航中的一级页面，集中提供 Kirikiroid2 原生界面、解包/封包、WebDAV 存档同步、输入与手柄、模块管理（引擎模块管理横幅，显示发现模块数量）、隐私管理设置及日志诊断工具入口。
 _Avoid_: 妙妙工具侧边栏、工具抽屉
 
 **平板侧栏（Side Rail）**:
@@ -530,11 +530,19 @@ _Avoid_: KSD 解包功能（不存在独立功能）
 _Avoid_: 调试数据（指尺寸与接入状态诊断时）、CPU 耗时冒充 GPU 耗时
 
 **功能跳转条目（AppNavItem）**:
-统一的「功能跳转列」组件（左侧图标 + 标题/摘要 + 右箭头），禁止手写 Row/Column 拼装；页面条目容器用 NavWhite（灰底白卡），弹窗内条目传 DialogItemSurface（与弹窗背景反色，玻璃风格下为亮玻璃面）。
+统一的「功能跳转列」组件（左侧图标 + 标题/摘要 + 右箭头），禁止手写 Row/Column 拼装；页面条目容器用 NavWhite（灰底白卡），弹窗内条目传 DialogItemSurface（与弹窗背景反色，玻璃风格下为亮玻璃面）。工具页的独立入口卡不使用本组件，见功能入口卡。
 _Avoid_: ListItem、手写条目
 
+**功能入口卡（FeatureEntryCard）**:
+工具页单条功能入口的卡片组件：主题色色块图标 + 标题，右侧同一图标的低透明度放大装饰向右出血、由卡片圆角裁切；整卡按压反馈，不带右箭头。设置与关于应用页的独立入口卡仍用 SettingsEntryCard。
+_Avoid_: 手写入口卡
+
+**横幅入口卡（BannerEntryCard）**:
+工具页置顶的单条横幅入口卡：左上主题色色块图标与大标题、其下状态文案（发现模块数量）与摘要，右下为同一图标的低透明度放大装饰出血；整卡按压反馈。
+_Avoid_: 英雄卡、大卡片
+
 **二级字号规范**:
-条目正文用 bodyMedium（小字号），标题用 titleMedium Bold（标题字号）；QuickLaunchCard 游戏名因带背景封面与暗色蒙层豁免，用 titleLarge Bold。
+条目正文用 bodyMedium（小字号），标题用 titleMedium Bold（标题字号）；QuickLaunchCard 游戏名因带背景封面与暗色蒙层豁免，用 titleLarge Bold；工具页置顶横幅卡以标题为视觉重心，标题同样豁免为 titleLarge Bold。
 _Avoid_: 随意字号、item 用 title
 
 **标签栏（SlidingTabRow）**:

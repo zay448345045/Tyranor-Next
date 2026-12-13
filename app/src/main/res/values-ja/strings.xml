@@ -140,6 +140,9 @@
     <string name="tools_hide_game_images_incomplete">一括処理が完了しました。%1$d 個のゲームフォルダに非表示用ファイルを書き込めませんでした</string>
     <string name="tools_hide_game_images_empty">処理対象のゲームフォルダはありません</string>
     <string name="tools_hide_game_images_failed">ゲームライブラリを読み込めませんでした。もう一度お試しください</string>
+    <string name="tools_engine_module_title">モジュール管理</string>
+    <string name="tools_engine_module_summary">端末上のサードパーティ製ランタイムモジュール</string>
+    <string name="tools_engine_module_count">検出モジュール数：%1$d</string>
     <string name="side_panel_input_tool_title">入力とゲームパッド</string>
     <string name="settings_invalid_theme_color">透明色、白黒、グレーは使用できません</string>
 
@@ -1880,7 +1883,6 @@
     <string name="webdav_sync_busy_skipped">同期が完了しました。実行中のゲームはスキップしました</string>
     <string name="launch_empty_krkr_sd_mirror">SD カードのゲームデータを読み取れませんでした。フォルダーへのアクセス権とストレージを確認して再試行してください</string>
 
-    <string name="side_panel_engine_module_title">エンジンモジュール管理</string>
     <string name="engine_module_management_title">エンジンモジュール管理</string>
     <string name="engine_module_management_refresh">モジュール一覧を更新</string>
     <string name="engine_module_management_empty">モジュールが見つかりません</string>

@@ -140,6 +140,9 @@
     <string name="tools_hide_game_images_incomplete">Image hiding finished with write failures (%1$d)</string>
     <string name="tools_hide_game_images_empty">No game folders to process</string>
     <string name="tools_hide_game_images_failed">Couldn’t read the game library. Try again.</string>
+    <string name="tools_engine_module_title">Module management</string>
+    <string name="tools_engine_module_summary">Third-party runtime modules on this device</string>
+    <string name="tools_engine_module_count">Modules found: %1$d</string>
     <string name="side_panel_input_tool_title">Input &amp; gamepad</string>
     <string name="settings_invalid_theme_color">Transparent, black, white, or gray colors are not supported</string>
 
@@ -1880,7 +1883,6 @@
     <string name="webdav_sync_busy_skipped">Sync completed; running games were skipped</string>
     <string name="launch_empty_krkr_sd_mirror">No SD-card game resources could be read. Check directory access and storage, then retry</string>
 
-    <string name="side_panel_engine_module_title">Engine modules</string>
     <string name="engine_module_management_title">Engine modules</string>
     <string name="engine_module_management_refresh">Refresh module list</string>
     <string name="engine_module_management_empty">No modules found</string>

@@ -140,6 +140,9 @@
     <string name="tools_hide_game_images_incomplete">批量处理完成，%1$d 个游戏目录未能写入隐藏文件</string>
     <string name="tools_hide_game_images_empty">游戏库中没有可处理的游戏目录</string>
     <string name="tools_hide_game_images_failed">无法读取游戏库，请重试</string>
+    <string name="tools_engine_module_title">模块管理</string>
+    <string name="tools_engine_module_summary">本机上发现的第三方运行时模块</string>
+    <string name="tools_engine_module_count">发现模块数量：%1$d</string>
     <string name="side_panel_input_tool_title">输入与手柄</string>
     <string name="settings_invalid_theme_color">不支持透明色或黑白灰色</string>
 
@@ -1880,7 +1883,6 @@
     <string name="webdav_sync_busy_skipped">同步完成，已跳过正在运行的游戏</string>
     <string name="launch_empty_krkr_sd_mirror">未能读取到 SD 卡游戏资源，请检查目录授权与存储状态后重试</string>
 
-    <string name="side_panel_engine_module_title">引擎模块管理</string>
     <string name="engine_module_management_title">引擎模块管理</string>
     <string name="engine_module_management_refresh">刷新模块列表</string>
     <string name="engine_module_management_empty">未发现模块</string>
