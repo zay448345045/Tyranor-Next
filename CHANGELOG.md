@@ -6,6 +6,8 @@
 
 - 工具页功能入口统一改为新的入口卡样式：主题色色块图标 + 标题，右侧同一图标的低透明度放大装饰出血并被卡片圆角裁切，整卡按压反馈；以装饰图标取代右箭头，工具条目的「执行动作」与「进入下一级」在外观上不再区分。该样式抽象为公共组件 `FeatureEntryCard`，设置与关于应用页的入口卡保持不变。
 
+- 修复高分辨率背景图裁切后旋转屏幕容易变糊的问题。已保存的低分辨率背景需重新选图裁切。
+
 - 应用弹窗与书页二级弹窗统一改用纵向通栏按钮，取消或关闭位于最后，删除等危险操作使用红色实底。Android CI 拦截旧的弹窗文字按钮写法。
 
 - 修复 Bangumi 封面刮削与游玩状态条目绑定搜索无法召回受限（NSFW）条目的问题：`BangumiCoverService.searchCandidates` 透传 `Context`，已授权且未失效时附带 `Authorization: Bearer` 走 v0 `POST /v0/search/subjects`（`filter.nsfw = true`），并在 `401` 时静默回退匿名检索而不置位 `needsReauth`；无有效令牌时优先走匿名可用的旧版 `GET /search/subject/{kw}`（归一化 `http://` 封面地址、清洗路径斜杠，仅在 `404`/`410` 或非法路径段时兜底匿名 v0，避免 `5xx` 重复请求）；`fetchBestCover` 在已有 `bangumiId` 时优先直查 `GET /v0/subjects/{id}`。已通过 JVM 回归、Android CI 及实机验证。
