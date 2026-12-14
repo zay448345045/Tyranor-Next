@@ -1,9 +1,9 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,7 +18,6 @@ import com.tyranor.next.R
 import com.tyranor.next.core.game.launch.EngineLauncher
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.ui.common.AppAlertDialog
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.theme.TyranorNextTheme
 import com.tyranor.next.ui.common.ProvideAppLocale
 import com.tyranor.next.ui.common.motion.ProvideMotionEnvironment
@@ -53,7 +52,6 @@ internal fun ArtemisPatchChoiceDialog(
     onChoice: (EngineLauncher.ArtemisPatchChoice?) -> Unit,
 ) {
     // 「总是」位于确认槽，原本拿不到退场控制器、选择后弹窗瞬间消失：借取消槽捕获的控制器先退场再交付
-    val exitHandle = rememberGameDialogExitHandle()
     AppAlertDialog(
         onDismissRequest = { onChoice(null) },
         title = {
@@ -65,29 +63,26 @@ internal fun ArtemisPatchChoiceDialog(
                 style = MaterialTheme.typography.bodyMedium,
             )
         },
-        confirmButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(PatchChoiceOption.ALWAYS.labelRes),
-                // 三个选项按从左到右依次弹入（在按钮行整体升起之后再错开一拍）
+                role = DialogActionRole.Primary,
+                closeBeforeClick = true,
+                modifier = Modifier.gameDialogAction(3),
+            ) { onChoice(PatchChoiceOption.ALWAYS.toArtemisChoice()) },
+            DialogActionButton(
+                text = stringResource(PatchChoiceOption.ONCE.labelRes),
+                role = DialogActionRole.Secondary,
+                closeBeforeClick = true,
+                modifier = Modifier.gameDialogAction(4),
+            ) { onChoice(PatchChoiceOption.ONCE.toArtemisChoice()) },
+            DialogActionButton(
+                text = stringResource(PatchChoiceOption.NEVER.labelRes),
+                role = DialogActionRole.Secondary,
+                closeBeforeClick = true,
                 modifier = Modifier.gameDialogAction(5),
-                onClick = { exitHandle.closeThen { onChoice(PatchChoiceOption.ALWAYS.toArtemisChoice()) } },
-            )
-        },
-        dismissButton = {
-            exitHandle.capture()
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                DialogTextButton(
-                    text = stringResource(PatchChoiceOption.NEVER.labelRes),
-                    modifier = Modifier.gameDialogAction(3),
-                    onClick = { onChoice(PatchChoiceOption.NEVER.toArtemisChoice()) },
-                )
-                DialogTextButton(
-                    text = stringResource(PatchChoiceOption.ONCE.labelRes),
-                    modifier = Modifier.gameDialogAction(4),
-                    onClick = { onChoice(PatchChoiceOption.ONCE.toArtemisChoice()) },
-                )
-            }
-        },
+            ) { onChoice(PatchChoiceOption.NEVER.toArtemisChoice()) },
+        ),
     )
 }
 

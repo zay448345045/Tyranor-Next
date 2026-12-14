@@ -161,6 +161,7 @@ internal fun xsys35RendererOptions(): List<Pair<String, String>> = listOf(
 /** System4 文本编码（sjis 日文版 / gbk 中文版；须与游戏版本一致）。 */
 @Composable
 internal fun xsys4EncodingOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.XSYS4_ENCODING_AUTO to stringResource(R.string.engine_settings_xsys4_game_config),
     EngineSettingsStore.XSYS4_ENCODING_SJIS to stringResource(R.string.engine_settings_xsys4_encoding_sjis),
     EngineSettingsStore.XSYS4_ENCODING_GBK to stringResource(R.string.engine_settings_xsys4_encoding_gbk),
 )
@@ -631,6 +632,16 @@ internal fun yurisPatchOptions(): List<Pair<String, String>> = listOf(
 
 @Composable
 internal fun yurisPatchOptionsMap(): Map<String, String> = yurisPatchOptions().toMap()
+
+@Composable
+internal fun yurisCompatOptions(): List<Pair<String, String>> = listOf(
+    EngineSettingsStore.YURIS_COMPAT_AUTO to stringResource(R.string.engine_settings_yuris_compat_auto),
+    EngineSettingsStore.YURIS_COMPAT_STRICT to stringResource(R.string.engine_settings_yuris_compat_strict),
+    EngineSettingsStore.YURIS_COMPAT_LOOSE to stringResource(R.string.engine_settings_yuris_compat_loose),
+)
+
+@Composable
+internal fun yurisCompatOptionsMap(): Map<String, String> = yurisCompatOptions().toMap()
 
 // ───────────────────────── RPG Maker RGSS 外置模块 ─────────────────────────
 

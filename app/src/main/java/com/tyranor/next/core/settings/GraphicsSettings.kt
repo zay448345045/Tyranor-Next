@@ -62,6 +62,8 @@ fun EngineType.graphicsFamily(): GraphicsFamily? = when (this) {
     EngineType.IMPACTO,
     EngineType.EASYRPG,
     EngineType.SHIINARIO,
+    EngineType.AGE,
+    EngineType.MINORI,
     EngineType.PC,
     EngineType.ANDROID_APP,
     EngineType.PSP,

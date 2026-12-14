@@ -13,110 +13,118 @@ import java.nio.file.Files;
 import static org.junit.Assert.*;
 
 public class Xs4ManualUrlTest {
+    private static final String ORIGIN = "https://appassets.androidplatform.net";
+
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
-    private File base;
+    private File game;
     private File manual;
-    private File secret;
-    private File manualX;
+    private File outside;
+    private File index;
 
     @Before public void setUp() throws IOException {
-        base = temp.newFolder("game").getCanonicalFile();
-        manual = new File(base, "Manual");
+        game = temp.newFolder("game").getCanonicalFile();
+        manual = new File(game, "Manual");
         assertTrue(new File(manual, "sub").mkdirs());
-        write(new File(manual, "index.html"));
+        index = write(new File(manual, "index.html"));
         write(new File(manual, "sub/page.html"));
-        secret = write(new File(base, "secret.html"));
-        manualX = new File(base, "ManualX");
-        assertTrue(manualX.mkdirs());
-        write(new File(manualX, "index.html"));
+        assertTrue(new File(game, "images").mkdirs());
+        write(new File(game, "images/a b.png"));
+        outside = write(new File(game.getParentFile(), "outside.html"));
     }
 
-    @Test public void allowsIndexAndNestedPagesInsideManual() {
-        assertTrue(allowed(fileUrl(new File(manual, "index.html"))));
-        assertTrue(allowed(fileUrl(new File(manual, "sub/page.html"))));
-        assertTrue(allowed("file://" + new File(manual, "index.html").getPath() + "?anchor#top"));
+    @Test public void readsManualPagesAndSiblingGameResources() {
+        assertEquals(index, resolve("/Manual/index.html?anchor#top"));
+        assertEquals(new File(manual, "sub/page.html"), resolve("/Manual/sub/page.html"));
+        assertEquals(new File(game, "images/a b.png"), resolve("/Manual/../images/a%20b.png"));
     }
 
-    @Test public void rejectsNonFileSchemesAndRelativeOrEmptyUrls() {
-        String inside = new File(manual, "index.html").getPath();
-        assertFalse(allowed("http://127.0.0.1/Manual/index.html"));
-        assertFalse(allowed("https://example.com/" + inside));
-        assertFalse(allowed("content://com.example/" + inside));
-        assertFalse(allowed("about:blank"));
-        assertFalse(allowed("javascript:void(0)"));
-        assertFalse(allowed("data:text/html,hi"));
-        assertFalse(allowed("index.html"));
-        assertFalse(allowed(""));
-        assertFalse(Xs4ManualActivity.isAllowedManualUrl(manual, null));
-        assertFalse(Xs4ManualActivity.isAllowedManualUrl(null, fileUrl(new File(manual, "index.html"))));
+    @Test public void rejectsNonLocalOriginsAndMalformedUrls() {
+        String[] blocked = {
+                "http://appassets.androidplatform.net/Manual/index.html",
+                "https://appassets.androidplatform.net.evil.example/Manual/index.html",
+                "https://appassets.androidplatform.net:444/Manual/index.html",
+                "https://user@appassets.androidplatform.net/Manual/index.html",
+                outside.toURI().toString(),
+                "content://com.example/Manual/index.html",
+                "data:text/html,hi",
+                "index.html",
+                "",
+                null,
+        };
+        for (String url : blocked) {
+            assertNull(url, Xs4ManualActivity.resolveManualResource(game, url));
+        }
+        assertNull(Xs4ManualActivity.resolveManualResource(null, ORIGIN + "/Manual/index.html"));
     }
 
-    @Test public void rejectsFileUrlsWithAuthority() {
-        assertFalse(allowed("file://localhost" + new File(manual, "index.html").getPath()));
-        assertFalse(allowed("file://evil.example" + new File(manual, "index.html").getPath()));
+    @Test public void externalLinksRequireHttpOrHttpsAndAHost() {
+        assertTrue(Xs4ManualActivity.isExternalWebLink("https://example.org/path?a=b#top"));
+        assertTrue(Xs4ManualActivity.isExternalWebLink("http://localhost:8080/help"));
+        assertFalse(Xs4ManualActivity.isExternalWebLink(ORIGIN + "/Manual/index.html"));
+        assertFalse(Xs4ManualActivity.isExternalWebLink("https://user@example.org"));
+        assertFalse(Xs4ManualActivity.isExternalWebLink("https:///index.html"));
+        assertFalse(Xs4ManualActivity.isExternalWebLink("javascript:void(0)"));
+        assertFalse(Xs4ManualActivity.isExternalWebLink("intent://example.org/#Intent;end"));
     }
 
-    @Test public void rejectsDotDotTraversalIncludingPercentEncoded() {
-        assertFalse(allowed(fileUrl(manual) + "/../secret.html"));
-        assertFalse(allowed(fileUrl(manual) + "/%2e%2e/secret.html"));
-        assertFalse(allowed(fileUrl(manual) + "/..%2fsecret.html"));
+    @Test public void rejectsTraversalOutsideGameIncludingPercentEncoded() throws IOException {
+        File similarPrefix = temp.newFolder("gameX");
+        write(new File(similarPrefix, "index.html"));
+        assertNull(resolve("/Manual/../../outside.html"));
+        assertNull(resolve("/Manual/%2e%2e/%2e%2e/outside.html"));
+        assertNull(resolve("/..%2foutside.html"));
+        assertNull(resolve("/../gameX/index.html"));
     }
 
-    @Test public void rejectsManualDirectoryItselfAndOutsideFiles() {
-        assertFalse(allowed(fileUrl(manual)));
-        assertFalse(allowed(fileUrl(secret)));
+    @Test public void rejectsFoldersAndMissingFiles() {
+        assertNull(resolve("/"));
+        assertNull(resolve("/Manual"));
+        assertNull(resolve("/Manual/missing.html"));
     }
 
-    @Test public void rejectsSimilarPrefixDirectory() {
-        assertFalse(allowed(fileUrl(new File(manualX, "index.html"))));
+    @Test public void rejectsSymlinkedFileEscapingGameDirectory() throws IOException {
+        Files.createSymbolicLink(new File(manual, "escape.html").toPath(), outside.toPath());
+        assertNull(resolve("/Manual/escape.html"));
     }
 
-    @Test public void rejectsSymlinkedFileEscapingManual() throws IOException {
-        Files.createSymbolicLink(new File(manual, "escape.html").toPath(), secret.toPath());
-        assertFalse(allowed(fileUrl(new File(manual, "escape.html"))));
+    @Test public void rejectsSymlinkedDirectoryEscapingGameDirectory() throws IOException {
+        Files.createSymbolicLink(new File(manual, "out").toPath(), game.getParentFile().toPath());
+        assertNull(resolve("/Manual/out/outside.html"));
     }
 
-    @Test public void rejectsSymlinkedDirectoryEscapingManual() throws IOException {
-        Files.createSymbolicLink(new File(manual, "out").toPath(), base.toPath());
-        assertFalse(allowed(fileUrl(new File(manual, "out/secret.html"))));
-    }
-
-    @Test public void allowsSymlinkThatStaysInsideManual() throws IOException {
-        Files.createSymbolicLink(new File(manual, "alias.html").toPath(),
-                new File(manual, "index.html").toPath());
-        assertTrue(allowed(fileUrl(new File(manual, "alias.html"))));
+    @Test public void allowsSymlinkToSiblingResourceInsideGameDirectory() throws IOException {
+        File resource = new File(game, "images/a b.png");
+        Files.createSymbolicLink(new File(manual, "alias.png").toPath(), resource.toPath());
+        assertEquals(resource, resolve("/Manual/alias.png"));
     }
 
     @Test public void caseVariantIsAllowedOnCaseInsensitiveFilesystem() {
         Assume.assumeTrue("需要大小写不敏感文件系统", caseInsensitiveFilesystem());
-        File variant = new File(base, "manual/index.html");
-        assertTrue(allowed(fileUrl(variant)));
+        assertNotNull(resolve("/manual/index.html"));
     }
 
     @Test public void caseVariantIsRejectedOnCaseSensitiveFilesystem() {
         Assume.assumeFalse("需要大小写敏感文件系统", caseInsensitiveFilesystem());
-        File variant = new File(base, "manual/index.html");
-        assertFalse(variant.exists());
-        assertFalse(allowed(fileUrl(variant)));
+        assertNull(resolve("/manual/index.html"));
     }
 
-    @Test public void isInsideManualDirRejectsRootAndAcceptsDescendant() throws IOException {
+    @Test public void initialEntryStaysWithinManualAndGame() throws IOException {
         assertFalse(Xs4ManualActivity.isInsideManualDir(manual, manual));
-        assertTrue(Xs4ManualActivity.isInsideManualDir(manual, new File(manual, "index.html")));
+        assertTrue(Xs4ManualActivity.isValidEntry(game, manual, index));
+        assertFalse(Xs4ManualActivity.isValidEntry(game, manual, outside));
+        assertFalse(Xs4ManualActivity.isValidEntry(game, game.getParentFile(), outside));
+        File indexOutsideManual = write(new File(game, "index.html"));
+        assertFalse(Xs4ManualActivity.isValidEntry(game, manual, indexOutsideManual));
     }
 
-    private boolean allowed(String url) {
-        return Xs4ManualActivity.isAllowedManualUrl(manual, url);
+    private File resolve(String path) {
+        return Xs4ManualActivity.resolveManualResource(game, ORIGIN + path);
     }
 
     /** 以已存在的 Manual 目录的大小写变体探测：能找到即为大小写不敏感。 */
     private boolean caseInsensitiveFilesystem() {
-        return new File(base, "manual/index.html").exists();
-    }
-
-    private static String fileUrl(File file) {
-        return "file://" + file.getAbsolutePath();
+        return new File(game, "manual/index.html").exists();
     }
 
     private static File write(File file) throws IOException {

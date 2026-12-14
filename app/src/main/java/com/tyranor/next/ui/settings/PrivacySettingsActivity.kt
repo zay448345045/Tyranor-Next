@@ -30,6 +30,7 @@ import com.tyranor.next.R
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.tyranor.next.core.privacy.AppLockController
 import com.tyranor.next.core.privacy.PrivacyLockTimeout
+import com.tyranor.next.core.privacy.isDeviceCredentialUsable
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.AppComponentCornerRadius
 import com.tyranor.next.theme.MiuixSettingsTheme
@@ -47,7 +48,6 @@ import com.tyranor.next.ui.common.motion.skipEntranceOnDrag
 import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.notice.AppNotice
 import com.tyranor.next.ui.common.privacy.PrivacyLockSetupGate
-import com.tyranor.next.ui.common.privacy.isDeviceCredentialUsable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,7 +88,8 @@ internal fun PrivacySettingsScreen() {
     }
 
     // 设备凭据可用性（弱生物识别或锁屏凭据）：设备未设锁屏密码时隐藏快捷解锁开关。
-    // 无 key：按本页进入时的快照判定——在本页打开系统设置录入/删除锁屏凭据后需重新进入本页才会刷新
+    // 无 key：按本页进入时的快照判定——在本页打开系统设置录入/删除锁屏凭据后需重新进入本页才会刷新。
+    // 启动的后台初始化已预热过一次同一只读判定，这里仍是首帧同步取值（显示时机不变）。
     val credentialUsable = remember { isDeviceCredentialUsable(ctx) }
     // 下拉选项顺序与文案由 PrivacyLockTimeout.ordered 生成，枚举与界面不再各写一份顺序
     val timeoutLabels = PrivacyLockTimeout.ordered.map { stringResource(it.labelRes()) }

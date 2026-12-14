@@ -146,6 +146,107 @@ class MotionBoundariesTest(unittest.TestCase):
         """
         self.assertEqual([line for line, _ in gate.check_source("MainActivity.kt", source)], [2])
 
+    def test_endless_animations_only_live_in_the_pausable_shared_entry(self):
+        # A never-ending cycle keeps the frame clock awake even while its page is hidden, so it may
+        # only live in FeedbackMotion, which suspends itself. Registered effect owners and non-UI
+        # sources (where the generic PRIMITIVES rule does not run) are checked too.
+        endless = """import androidx.compose.animation.core.rememberInfiniteTransition
+        import androidx.compose.animation.core.animateFloat
+        import androidx.compose.animation.core.infiniteRepeatable
+        import androidx.compose.animation.core.tween
+        fun Spin() {
+            val transition = rememberInfiniteTransition()
+            val value = transition.animateFloat(0f, 1f, infiniteRepeatable(tween<Float>(900)))
+        }
+        """
+        for path in ("ui/engine/EngineStorageMotion.kt", "theme/DefaultPageBackground.kt", "core/misc/New.kt"):
+            with self.subTest(path=path):
+                messages = [message for _, message in gate.check_source(path, endless)]
+                self.assertTrue(any("shimmerSweep" in message for message in messages), messages)
+        # Page files keep the generic primitive diagnostic (no duplicated report for the same line).
+        self.assertEqual([line for line, _ in gate.check_source(PAGE, endless)], [6, 7, 7, 7])
+
+    def test_endless_animation_guard_resolves_aliases_and_qualified_calls(self):
+        source = """package com.tyranor.next.core
+        import androidx.compose.animation.core.rememberInfiniteTransition as cycle
+        fun bad() = cycle()
+        fun qualified() = androidx.compose.animation
+            .core.infiniteRepeatable(spec)
+        fun infiniteRepeatable(spec: Int) = spec
+        fun ordinary() = infiniteRepeatable(0)
+        """
+        for path in ("core/Example.kt", "ui/common/glass/GlassShaderSupport.kt"):
+            with self.subTest(path=path):
+                self.assertEqual([line for line, _ in gate.check_source(path, source)], [3, 5])
+
+    def test_default_navigation_exception_does_not_allow_endless_animations(self):
+        source = """import androidx.compose.animation.core.rememberInfiniteTransition as cycle
+        fun DefaultBottomNavigationBar() {
+            cycle()
+        }
+        """
+        self.assertEqual([line for line, _ in gate.check_source(gate.MAIN, source)], [3])
+
+    def test_endless_entries_must_use_the_visibility_aware_clock(self):
+        owner = (
+            "val LocalSceneVisible = 0\n"
+            "fun rememberPausableCycle(): Int { return 0 }\n"
+            "@Composable fun Modifier.breathing(active: Boolean = true): Modifier {\n"
+            "    return rememberPausableCycle()\n"
+            "}\n"
+            "@Composable fun Modifier.shimmerSweep(active: Boolean = true): Modifier {\n"
+            "    return rememberPausableCycle()\n"
+            "}\n"
+        )
+        self.assertEqual(gate.check_source(gate.INFINITE_OWNER, owner), [])
+        bypass = owner.replace(
+            "    return rememberPausableCycle()\n}\n",
+            "    return rememberInfiniteTransition()\n}\n",
+        )
+        self.assertNotEqual(bypass, owner)
+        messages = [message for _, message in gate.check_source(gate.INFINITE_OWNER, bypass)]
+        self.assertTrue(any("rememberPausableCycle" in message for message in messages), messages)
+        no_signal = owner.replace("val LocalSceneVisible = 0\n", "")
+        messages = [message for _, message in gate.check_source(gate.INFINITE_OWNER, no_signal)]
+        self.assertTrue(any("LocalSceneVisible" in message for message in messages), messages)
+        # Renaming one of the entries away fails closed (the gate must be updated with it).
+        renamed = owner.replace("Modifier.shimmerSweep", "Modifier.highlight")
+        messages = [message for _, message in gate.check_source(gate.INFINITE_OWNER, renamed)]
+        self.assertTrue(any("missing shimmerSweep" in message for message in messages), messages)
+
+    def test_hidden_draw_requires_the_matching_scene_visibility(self):
+        # A host that stops drawing itself while hidden must hand the same predicate to its subtree,
+        # otherwise the endless entries inside it keep requesting frames for pixels that are not drawn.
+        # Registered effect owners are checked too (AppScreen hides the whole page while locked).
+        skip_only = """import com.tyranor.next.ui.common.motion.skipDrawWhenHidden
+        fun page() = Box(Modifier.skipDrawWhenHidden { shown }) { body() }
+        """
+        for path in (PAGE, "ui/common/AppScreen.kt", "MainActivity.kt"):
+            with self.subTest(path=path):
+                self.assertEqual([line for line, _ in gate.check_source(path, skip_only)], [2])
+        paired = skip_only.replace(
+            "{ body() }", "{ Scene({ shown }) { body() } }"
+        )
+        provider = "import com.tyranor.next.ui.common.motion.ProvideSceneVisibility as Scene\n"
+        for path in (PAGE, "ui/common/AppScreen.kt", "MainActivity.kt"):
+            with self.subTest(path=path):
+                self.assertEqual(gate.check_source(path, provider + paired), [])
+                self.assertEqual([line for line, _ in gate.check_source(path, provider + skip_only)], [3])
+
+    def test_hidden_draw_guard_resolves_aliases_and_ignores_declarations(self):
+        source = """package com.tyranor.next.ui.common.motion
+        import com.tyranor.next.ui.common.motion.skipDrawWhenHidden as skip
+        fun page() = Box(Modifier.skip { shown }) { body() }
+        fun <T> ProvideSceneVisibility(value: T) = value
+        val name = "ProvideSceneVisibility"
+        """
+        path = "ui/common/motion/PageVisibility.kt"
+        self.assertEqual([line for line, _ in gate.check_source(path, source)], [3])
+        paired = source.replace(
+            "{ body() }", "{ com.tyranor.next.ui.common.motion.ProvideSceneVisibility({ shown }) { body() } }"
+        )
+        self.assertEqual(gate.check_source(path, paired), [])
+
     def test_cli_exit_status_and_repository_relative_diagnostic(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

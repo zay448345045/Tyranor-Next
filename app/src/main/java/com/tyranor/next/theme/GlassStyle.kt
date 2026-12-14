@@ -35,6 +35,7 @@ import com.tyranor.next.R
 @Composable
 fun GlassBackground(
     modifier: Modifier = Modifier,
+    retroGlassBackgroundModifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     Surface(
@@ -43,18 +44,19 @@ fun GlassBackground(
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
         Box(Modifier.fillMaxSize()) {
-            // 外观风格自带背景（纯色+粒子 / 玻璃渐变 / 白雾底图）
-            when {
-                // 白雾玻璃：模糊图片底图 + 白纱提亮 + 主题色环境光
-                AppThemeColors.isMilkGlass -> MilkGlassPageBackgroundLayer()
-                // 复古玻璃：黑灰渐变 + 环境光；默认风格：纯色底 + 主题色粒子
-                AppThemeColors.isGlass -> Box(Modifier.fillMaxSize().glassPageBackground(AppThemeColors.primary))
-                else -> DefaultPageBackgroundLayer()
-            }
-            // 自定义背景图：默认风格由 DefaultPageBackgroundLayer 内部绘制（保证在粒子下方）；
-            // 玻璃系风格自带底图，背景图叠在它之上、页面内容之下
-            if (AppThemeColors.isGlass || AppThemeColors.isMilkGlass) {
-                CustomBackgroundImageLayer()
+            val retroGlass = AppThemeColors.isGlass
+            if (retroGlass || AppThemeColors.isMilkGlass) {
+                val backdrop = if (retroGlass) {
+                    retroGlassBackgroundModifier.glassPageBackground(AppThemeColors.primary)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().then(backdrop)) {
+                    if (!retroGlass) MilkGlassPageBackgroundLayer()
+                    CustomBackgroundImageLayer()
+                }
+            } else {
+                DefaultPageBackgroundLayer()
             }
             Box(Modifier.fillMaxSize()) {
                 content()
@@ -148,12 +150,7 @@ fun MilkGlassPanelBackground(
 /**
  * 玻璃外观风格的页面背景绘制层（黑灰竖向渐变 + 白色顶部光晕 + 主题色对角环境光）。
  *
- * 单独抽出的原因（分析报告 §8.4 第 1 条 / §5.3 采样边界）：
- * 背景原本只画在 `GlassBackground`（Activity 根部），而液态玻璃底栏采样的是 `MainScreen`
- * 内容层的 `layerBackdrop` 录制结果——在采样层**之外**。玻璃风格下 `PageGrey` 为透明色，
- * 于是底栏会采到“没有背景”的内容（透镜边缘出现空采样/暗孔）。
- * 抽出后由需要被采样的内容层复用同一份绘制，保证背景与正文处于同一坐标原点的同一采样源，
- * 也避免两处各写一份渐变导致颜色漂移。
+ * 由根背景与藏书阁共用。主界面底栏采样时，根背景把渐变和自定义背景图一起录入采样层。
  *
  * [accent] 由调用方在组合期读取 `AppThemeColors.primary` 后传入（不在绘制期读取快照），
  * 保证「色调轮盘」换色时随重组刷新——与原实现把 accent 读在 `GlassBackground` 函数体内一致。
@@ -208,6 +205,7 @@ fun Modifier.glassEdgeStroke(
 ): Modifier =
     this.drawWithContent {
         drawContent()
+        if (size.width <= 0f || size.height <= 0f) return@drawWithContent
         drawOutline(
             outline = shape.createOutline(size, layoutDirection, this),
             color = color,
@@ -236,6 +234,7 @@ fun Modifier.glassBorder(
     } else {
         this.drawWithContent {
             drawContent()
+            if (size.width <= 0f || size.height <= 0f) return@drawWithContent
             drawOutline(
                 outline = shape.createOutline(size, layoutDirection, this),
                 color = color,

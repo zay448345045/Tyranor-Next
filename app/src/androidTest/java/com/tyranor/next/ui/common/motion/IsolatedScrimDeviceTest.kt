@@ -144,9 +144,9 @@ class IsolatedScrimDeviceTest {
                                         drawContent()
                                         val a = depth.progress.value
                                         if (a > 0.001f) drawRect(Color.Black.copy(alpha = max * a))
-                                    }, scene)
+                                    }, content = scene)
                                 } else {
-                                    PageTransitionBackground(depth, probe, scene)
+                                    PageTransitionBackground(depth, probe, content = scene)
                                 }
                                 // Models the independent sibling slot of NoticeHost, above the page.
                                 Spacer(Modifier.fillMaxSize().drawBehind {

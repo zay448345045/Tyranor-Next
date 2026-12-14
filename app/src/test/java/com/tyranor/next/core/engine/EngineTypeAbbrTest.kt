@@ -42,6 +42,7 @@ class EngineTypeAbbrTest {
         assertEquals("SWF", EngineType.RUFFLE.abbr)
         assertEquals("YR", EngineType.YURIS.abbr)
         assertEquals("ERP", EngineType.EASYRPG.abbr)
+        assertEquals("AGE", EngineType.AGE.abbr)
         assertEquals("PC", EngineType.PC.abbr)
         assertEquals("UNK", EngineType.UNKNOWN.abbr)
     }

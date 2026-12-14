@@ -1,5 +1,7 @@
 package com.tyranor.next.core.updater
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.os.StatFs
 import android.util.Log
@@ -76,11 +78,18 @@ object UpdateApkDownloader {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (business: UpdateDownloadBusinessException) {
+            val reason = when (business.messageId) {
+                R.string.update_download_insufficient_space -> "NO_SPACE"
+                R.string.update_download_move_failed -> "MOVE_FAILED"
+                else -> if (business.arg != null) "HTTP_FAILED" else "VERIFY_FAILED"
+            }
+            AppDiagnostics.record(AppDiagnosticOperation.UPDATE, "DOWNLOAD", reason, status = business.arg)
             val message = business.arg?.let { arg -> localized.getString(business.messageId, arg) }
                 ?: localized.getString(business.messageId)
             UpdateDownloadResult.Failed(message)
         } catch (error: Throwable) {
             // 非预期异常（IO/DNS 等）：原始信息仅写日志，弹窗统一回落通用本地化文案
+            AppDiagnostics.record(AppDiagnosticOperation.UPDATE, "DOWNLOAD", error = error)
             Log.w(TAG, "APK download failed: ${asset.name}", error)
             UpdateDownloadResult.Failed(localized.getString(R.string.update_download_failed_generic))
         }

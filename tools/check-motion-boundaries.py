@@ -30,14 +30,14 @@ ui/onboarding/CoachStepMotion.kt
 ui/settings/GraphicsChainMotion.kt
 """.split())
 OWNERS.update("ui/common/" + f + ".kt" for f in """
-AppAlertDialog AppNavItem AppScreen AppSidePanel ArrowPreference ControlMotion
-DialogMiuixSlider MotionLinearProgressIndicator MotionSlider MotionSwitch
+AppAlertDialog AppNavItem AppScreen AppSidePanel ArrowPreference BannerEntryCard ControlMotion
+DialogMiuixSlider FeatureEntryCard MotionLinearProgressIndicator MotionSlider MotionSwitch
 NoPressFeedbackButtons OverlayDropdownPreference SlidingTabRow TabPagerState
 TopBarIcon notice/NoticeHost
 """.split())
 OWNERS.update("ui/common/motion/" + f + ".kt" for f in """
 BlurText CollapsingHeader ContentMotion DeleteEffect Entrance ExpandSectionVisibility FeedbackMotion GameCoverMotion ImageTransformMotion
-ListItemMotion MotionMode MotionSprings MotionTokens PagerMotion PageTransitions
+ListItemMotion MotionMode MotionSprings MotionTokens PagerMotion PageSlideMotion PageTransitions
 ParallaxCardPager PressSquish ReorderPlacementMotion ReplayEntranceSprings ScreenRotation
 ScrollMotion SheetMotion TabPageMotion
 """.split())
@@ -52,6 +52,17 @@ glass/GlassBottomBarSpec glass/GlassNavigationThemeAdapter glass/GlassShaderSupp
 glass/LensMotionController glass/PressGlowHighlight
 """.split()}
 MAIN = "ui/main/MainScreen.kt"
+# The only file allowed to run a never-ending (infinite) animation, and the two named entries that
+# must run on its visibility-aware clock. Name based on purpose: renaming either updates this gate.
+INFINITE_OWNER = "ui/common/motion/FeedbackMotion.kt"
+INFINITE_ENTRIES = ("breathing", "shimmerSweep")
+CYCLE_CLOCK = "rememberPausableCycle"
+INFINITE_APIS = {"androidx.compose.animation.core." + name for name in
+                 ("rememberInfiniteTransition", "infiniteRepeatable")}
+HIDDEN_DRAW = "skipDrawWhenHidden"
+SCENE_VISIBILITY = "ProvideSceneVisibility"
+HIDDEN_DRAW_API = MOTION + HIDDEN_DRAW
+SCENE_VISIBILITY_API = MOTION + SCENE_VISIBILITY
 
 # path + block-bodied function + resolved callee + maximum existing calls.
 # Never let a new function, or a second call in the old one, inherit the slot.
@@ -80,6 +91,7 @@ IMPORT = re.compile(r"(?m)^[ \t]*import[ \t]+(\w+(?:\.\w+)*(?:\.\*)?)(?:[ \t]+as
 CALL = re.compile(
     rf"\b({ID}(?:{DOT}{ID})*)(?:\s*<[\w\s.,?*<>]+>)?\s*(?=[({{])"
 )
+DECLARATION_PREFIX = re.compile(r"\bfun\s*(?:<[^=;{}]*>)?\s*$")
 LIST_SPEC = re.compile(rf"\b(?:{ID}{DOT})+spec\b")
 PLACEMENT_SPECS = {MOTION + "ListItemPlacement." + variant + ".spec" for variant in ("Layout", "Reflow")}
 MASK = re.compile(r'''//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' ''', re.X)
@@ -110,8 +122,8 @@ def code_only(source):
 
 
 def block_span(code, name):
-    """Only for the few registered 'fun name(...) { ... }' exceptions; fail closed."""
-    match = re.search(rf"\bfun\s+{name}\s*\(", code)
+    """Only for the few registered 'fun [Receiver.]name(...) [: Type] { ... }' exceptions; fail closed."""
+    match = re.search(rf"\bfun\s+(?:[\w.<>?, ]+\.)?{name}\s*\(", code)
     if not match:
         return (0, 0)
     start = match.end() - 1
@@ -126,7 +138,7 @@ def block_span(code, name):
             return (0, 0)
         if opening == "{":
             return start, end
-        body = re.match(r"\s*\{", code[end:])
+        body = re.match(r"[^\n{]*\{", code[end:])
         if not body:
             return (0, 0)
         start = end + body.end() - 1
@@ -150,7 +162,8 @@ def resolve(name, imports, stars):
 
 EXTENSIONS = {"animateContentSize", "animateFloat", "animateDp", "animateColor", "animateInt",
               "animateOffset", "animateSize", "animateRect", "animateIntSize", "animateIntOffset",
-              "animateValue", "animateItem", "animateItemPlacement", "AnimatedContent", "AnimatedVisibility"}
+              "animateValue", "animateItem", "animateItemPlacement", "AnimatedContent", "AnimatedVisibility",
+              HIDDEN_DRAW}
 
 
 # All three names on the SAME argument list are the lazy-item spec protocol.
@@ -178,10 +191,6 @@ def spec_triples(code):
 def check_source(path, source):
     """path relative to com/tyranor/next (or a full foreign package path)."""
     page = (path.startswith("ui/") or path == "MainActivity.kt") and path not in OWNERS
-    if path in PROTECTED or (not page and not any(
-        needle in source for needle in ("animateItem", "placementSpec", "ListItemPlacement")
-    )):
-        return []
     code = code_only(source)
     imports, stars = {}, []
     package = re.search(r"(?m)^\s*package\s+([\w.]+)", code)
@@ -194,15 +203,65 @@ def check_source(path, source):
         else:
             imports[alias or fq.rsplit(".", 1)[-1]] = fq
     code = IMPORT.sub(lambda m: blank(m[0]), code)
-    if path == MAIN:
-        start, end = block_span(code, "DefaultBottomNavigationBar")
-        code = code[:start] + blank(code[start:end]) + code[end:]
 
     line_ends = [m.start() for m in re.finditer("\n", code)]
     errors = []
 
     def report(pos, message):
         errors.append((bisect_right(line_ends, pos) + 1, message))
+
+    # Ordinary page files already reject these Compose calls through PRIMITIVES.
+    nav_start, nav_end = block_span(code, "DefaultBottomNavigationBar") if path == MAIN else (0, 0)
+    checks_page_primitives = page and path not in PROTECTED
+    check_infinite = path != INFINITE_OWNER and (not checks_page_primitives or nav_start < nav_end)
+    clock_apis = (INFINITE_APIS if check_infinite else set()) | {HIDDEN_DRAW_API, SCENE_VISIBILITY_API}
+    clock_names = {target.rsplit(".", 1)[-1] for target in clock_apis}
+    clock_names.update(alias for alias, target in imports.items() if target in clock_apis)
+    hidden_draw_pos = None
+    has_visibility_provider = False
+    for call in CALL.finditer(code):
+        leaf = call[1].rsplit(".", 1)[-1].strip()
+        if leaf not in clock_names:
+            continue
+        name = re.sub(r"\s+", "", call[1])
+        targets = clock_apis.intersection(resolve(name, imports, stars))
+        if not targets or DECLARATION_PREFIX.search(code, 0, call.start(1)):
+            continue
+        pos = call.end(1) - len(leaf)
+        if (INFINITE_APIS.intersection(targets)
+                and (not checks_page_primitives or nav_start <= pos < nav_end)):
+            report(pos, f"{leaf}: endless animations belong to FeedbackMotion.breathing() / shimmerSweep()")
+        if HIDDEN_DRAW_API in targets and hidden_draw_pos is None:
+            hidden_draw_pos = pos
+        if SCENE_VISIBILITY_API in targets:
+            has_visibility_provider = True
+
+    # The two endless entries must run on the clock that stops requesting frames while the page is
+    # hidden; their names are checked so a rewrite cannot quietly drop back to a raw indefinite loop.
+    if path == INFINITE_OWNER:
+        if "LocalSceneVisible" not in code:
+            report(0, "the endless entries must pause while hidden: read LocalSceneVisible")
+        for entry in INFINITE_ENTRIES:
+            start, end = block_span(code, entry)
+            if start == end:
+                report(0, f"missing {entry}(); update tools/check-motion-boundaries.py if it was renamed")
+            elif CYCLE_CLOCK not in code[start:end]:
+                report(start, f"{entry} must run on {CYCLE_CLOCK}(), which stops requesting frames while hidden")
+
+    # A host that stops drawing itself while hidden must hand the same predicate down to its subtree,
+    # otherwise the endless entries inside it keep requesting a frame for pixels that are not drawn.
+    # Call presence in one file only; the shared instance and its identity keys still need review.
+    if hidden_draw_pos is not None and not has_visibility_provider:
+        report(hidden_draw_pos, f"{HIDDEN_DRAW} must come with {SCENE_VISIBILITY} on the same subtree")
+
+    gated = path in PROTECTED or (not page and not any(
+        needle in source for needle in ("animateItem", "placementSpec", "ListItemPlacement")
+    ))
+    if gated:
+        return sorted(errors)
+
+    if nav_start < nav_end:
+        code = code[:nav_start] + blank(code[nav_start:nav_end]) + code[nav_end:]
 
     if path != LIST_OWNER:
         for pos in spec_triples(code):

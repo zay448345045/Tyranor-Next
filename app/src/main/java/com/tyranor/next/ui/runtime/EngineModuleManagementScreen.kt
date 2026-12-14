@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.runtime
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -53,7 +55,6 @@ import com.tyranor.next.theme.MiuixSettingsTheme
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppSecondaryTopBar
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.TopBarIcon
 import com.tyranor.next.ui.common.motion.listItemMotion
 import com.tyranor.next.ui.common.motion.animateContentSizeSpring
@@ -402,22 +403,21 @@ internal fun EngineModuleManagementScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.engine_module_management_disable_confirm),
-                    contentColor = MaterialTheme.colorScheme.error,
+                    role = DialogActionRole.Danger,
                     onClick = {
                         pendingDisableModule = null
                         applyEnabled(disableTarget, false)
                     },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(
+                ),
+                DialogActionButton(
                     text = stringResource(R.string.common_cancel),
+                    role = DialogActionRole.Cancel,
                     onClick = { pendingDisableModule = null },
-                )
-            },
+                ),
+            ),
         )
     }
 }

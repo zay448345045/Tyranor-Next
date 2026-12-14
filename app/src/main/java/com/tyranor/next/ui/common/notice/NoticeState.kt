@@ -58,7 +58,21 @@ internal open class NoticeState(private val clock: NoticeClock, private val onPr
     private var visibleSince = 0L
     private var remaining = 0L
     private var held: Hold? = null
+
     internal class Hold
+
+    /**
+     * 同窗口二级页栈：主窗口不会 pause，由宿主在进入 / 退出二级页时发出与 Activity ON_PAUSE / ON_RESUME 等价的信号。
+     *
+     * 同一窗口里提示槽位是**同一个**（页面根只注册一次），所以换页不能把它摘成「不在前台」（否则整个
+     * 「关于」停留期间的新提示全部退回系统 Toast）。这里只保留「离页」的时长语义：已显示满 350ms 的提示
+     * 由这个槽位轻收淡出，刚发出不到 350ms 的留在原槽位跟到新页面继续显示；新提示仍有可绘制槽位。
+     * 真正离开前台（Activity `ON_PAUSE` / 弹窗 / 抽屉 / 应用锁门）仍走 [setResumed] 与遮挡槽位。
+     */
+    fun onSameWindowPageChanged() {
+        val page = top?.page ?: return
+        if (drawing?.page === page) leaveIfAlreadyShown(clock.now())
+    }
 
     // 至多一个唤醒：正在显示时是驻留截止时间，无宿主时是 Toast 回退，淡出时是窗口停止绘帧的兜底。
     private var deadline: Long? = null

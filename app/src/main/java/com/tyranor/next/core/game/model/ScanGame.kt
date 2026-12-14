@@ -37,6 +37,7 @@ object ScanGameIntents {
     private const val EXTRA_URI = "extra_uri"
     private const val EXTRA_ENGINE = "extra_engine"
     private const val EXTRA_LAUNCH_TARGET = "extra_launch_target"
+    private const val EXTRA_LAUNCH_FILE = "extra_launch_file"
     private const val EXTRA_COVER_URI = "extra_cover_uri"
     private const val EXTRA_COVER_SOURCE = "extra_cover_source"
     private const val EXTRA_VNDB_ID = "extra_vndb_id"
@@ -53,6 +54,7 @@ object ScanGameIntents {
         putExtra(EXTRA_URI, game.uri)
         putExtra(EXTRA_ENGINE, game.engine.name)
         putExtra(EXTRA_LAUNCH_TARGET, game.launchTarget)
+        game.launchFile?.let { putExtra(EXTRA_LAUNCH_FILE, it) }
         game.coverUri?.let { putExtra(EXTRA_COVER_URI, it) }
         game.coverSource?.let { putExtra(EXTRA_COVER_SOURCE, it) }
         game.vndbId?.let { putExtra(EXTRA_VNDB_ID, it) }
@@ -76,6 +78,7 @@ object ScanGameIntents {
             uri = uri,
             engine = engine,
             launchTarget = intent.getStringExtra(EXTRA_LAUNCH_TARGET).orEmpty(),
+            launchFile = intent.getStringExtra(EXTRA_LAUNCH_FILE),
             coverUri = intent.getStringExtra(EXTRA_COVER_URI),
             coverSource = intent.getStringExtra(EXTRA_COVER_SOURCE),
             vndbId = intent.getStringExtra(EXTRA_VNDB_ID),

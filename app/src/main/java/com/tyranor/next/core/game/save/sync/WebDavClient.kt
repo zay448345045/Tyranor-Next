@@ -1,5 +1,7 @@
 package com.tyranor.next.core.game.save.sync
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -296,35 +298,40 @@ class WebDavClient private constructor(
     }
 
     suspend fun testConnection() {
-        ensureHome()
-        val probe = home.newBuilder().addPathSegment("probe-${UUID.randomUUID()}.tmp").build()
-        val bytes = "TYN WebDAV connection".toByteArray(Charsets.UTF_8)
-        var cleanupAllowed = true
-        var primaryFailure: Exception? = null
-        try {
-            exchange(request(probe).header("If-None-Match", "*").put(bytes.toRequestBody(null)).build()) { response, _ ->
-                // A pre-existing random token is never ours to delete. On a lost response,
-                // however, the PUT may have committed and must still get a cleanup attempt.
-                if (response.code == 412) cleanupAllowed = false
-                requireStatus(response, 200, 201, 204)
-            }
-            exchange(request(probe).get().build()) { response, check ->
-                requireStatus(response, 200)
-                if (!readSmall(response, check).contentEquals(bytes)) throw SaveSyncException(SaveSyncError.INVALID_RESPONSE)
-            }
-        } catch (failure: Exception) {
-            primaryFailure = failure
-            throw failure
-        } finally {
-            if (cleanupAllowed) {
-                try {
-                    withContext(NonCancellable) {
-                        exchange(request(probe).delete().build(), cleanup = true) { response, _ -> requireStatus(response, 200, 204, 404) }
+        AppDiagnostics.observeFailure(
+            AppDiagnosticOperation.WEB_DAV, "TEST_CONNECTION",
+            reason = { failure -> SaveSyncService.errorCode(failure).name },
+        ) {
+            ensureHome()
+            val probe = home.newBuilder().addPathSegment("probe-${UUID.randomUUID()}.tmp").build()
+            val bytes = "TYN WebDAV connection".toByteArray(Charsets.UTF_8)
+            var cleanupAllowed = true
+            var primaryFailure: Exception? = null
+            try {
+                exchange(request(probe).header("If-None-Match", "*").put(bytes.toRequestBody(null)).build()) { response, _ ->
+                    // A pre-existing random token is never ours to delete. On a lost response,
+                    // however, the PUT may have committed and must still get a cleanup attempt.
+                    if (response.code == 412) cleanupAllowed = false
+                    requireStatus(response, 200, 201, 204)
+                }
+                exchange(request(probe).get().build()) { response, check ->
+                    requireStatus(response, 200)
+                    if (!readSmall(response, check).contentEquals(bytes)) throw SaveSyncException(SaveSyncError.INVALID_RESPONSE)
+                }
+            } catch (failure: Exception) {
+                primaryFailure = failure
+                throw failure
+            } finally {
+                if (cleanupAllowed) {
+                    try {
+                        withContext(NonCancellable) {
+                            exchange(request(probe).delete().build(), cleanup = true) { response, _ -> requireStatus(response, 200, 204, 404) }
+                        }
+                    } catch (cleanupFailure: Exception) {
+                        val original = primaryFailure
+                        if (original == null) throw cleanupFailure
+                        original.addSuppressed(cleanupFailure)
                     }
-                } catch (cleanupFailure: Exception) {
-                    val original = primaryFailure
-                    if (original == null) throw cleanupFailure
-                    original.addSuppressed(cleanupFailure)
                 }
             }
         }

@@ -1,6 +1,5 @@
 package com.tyranor.next.core.engine.external
 
-import com.tyranor.next.R
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.settings.EngineSettingsStore
@@ -31,10 +30,9 @@ class YurisExternalEngineModuleTest {
         assertEquals("com.tyranor.next.yuris.action.RUN", YurisExternalEngineModule.action)
         assertEquals("internal.yuris", YurisExternalEngineModule.defaultAlias)
         assertEquals(setOf("external.yuris"), YurisExternalEngineModule.supportedAliases)
-        // 4 = 协议最低要求（内核 v0.5.5 起才有 movie_backend 与翻译导出），
-        // 不是宿主当前版本：宿主发版递增自己的 versionCode，这里只在契约破坏时改。
-        assertEquals(4, YurisHostContract.VERSION_CODE)
-        assertEquals(4L, YurisExternalEngineModule.minimumVersionCode)
+        // 13 = 宿主 0.2.0：转发 compat_mode / font_lock 后的最低版本。
+        assertEquals(13, YurisHostContract.VERSION_CODE)
+        assertEquals(13L, YurisExternalEngineModule.minimumVersionCode)
         assertEquals(
             ExternalEngineReleaseSource("SIRENA-Core/Tyranor-Next-YU-RIS", "yuris-host-"),
             YurisExternalEngineModule.updateSource,
@@ -59,7 +57,7 @@ class YurisExternalEngineModuleTest {
         assertEquals(
             setOf(
                 "fps", "backend", "gpu_backend", "movie_backend", "save_codec", "patch",
-                "font_file", "translate", "show_fps", "show_version",
+                "compat_mode", "font_lock", "font_file", "show_fps", "show_version",
                 "bilinear_scale", "font_fallback", "prefetch", "snapshot_defer",
                 "debug_log", "mouse_mode", "audio",
             ),
@@ -71,8 +69,9 @@ class YurisExternalEngineModuleTest {
         assertEquals("auto", json.getString("movie_backend"))
         assertEquals("auto", json.getString("save_codec"))
         assertEquals("auto", json.getString("patch"))
+        assertEquals("auto", json.getString("compat_mode"))
+        assertTrue(json.getBoolean("font_lock"))
         assertEquals("", json.getString("font_file"))
-        assertEquals("", json.getString("translate"))
         assertTrue(json.getBoolean("show_fps"))
         assertTrue(json.getBoolean("show_version"))
         assertTrue(json.getBoolean("bilinear_scale"))
@@ -95,9 +94,9 @@ class YurisExternalEngineModuleTest {
                     movieBackend = " FFMPEG ",
                     saveCodec = " SNAPPY ",
                     patch = " GBK ",
+                    compatMode = " STRICT ",
+                    fontLock = false,
                     fontFile = "  /sdcard/fonts/msgothic.ttc  ",
-                    translate = true,
-                    translateFile = "  /sdcard/translate.json  ",
                     showFps = true,
                     showVersion = true,
                     bilinearScale = false,
@@ -116,8 +115,9 @@ class YurisExternalEngineModuleTest {
         assertEquals("ffmpeg", json.getString("movie_backend"))
         assertEquals("snappy", json.getString("save_codec"))
         assertEquals("gbk", json.getString("patch"))
+        assertEquals("strict", json.getString("compat_mode"))
+        assertFalse(json.getBoolean("font_lock"))
         assertEquals("/sdcard/fonts/msgothic.ttc", json.getString("font_file"))
-        assertEquals("/sdcard/translate.json", json.getString("translate"))
         assertTrue(json.getBoolean("show_fps"))
         assertTrue(json.getBoolean("show_version"))
         assertFalse(json.getBoolean("bilinear_scale"))
@@ -137,6 +137,7 @@ class YurisExternalEngineModuleTest {
                     movieBackend = "ffmpeg",
                     saveCodec = "lz4",
                     patch = "euc-jp",
+                    compatMode = "hard",
                 ),
             ),
         )
@@ -146,6 +147,7 @@ class YurisExternalEngineModuleTest {
         assertEquals("ffmpeg", clamped.getString("movie_backend"))
         assertEquals("auto", clamped.getString("save_codec"))
         assertEquals("auto", clamped.getString("patch"))
+        assertEquals("auto", clamped.getString("compat_mode"))
     }
 
     @Test
@@ -182,55 +184,13 @@ class YurisExternalEngineModuleTest {
     @Test
     fun minimumVersionCodeIsWiredThroughLauncherCheck() {
         // 与 ShiinaRio 测试同款接线断言：模块级 minimumVersionCode 真的被启动校验消费。
-        // 4 = 协议最低要求（内核 v0.5.5 起才有 movie_backend 与翻译导出），低于它必须判过期。
+        // 13 = 宿主 0.2.0（转发 compat_mode / font_lock），低于它必须判过期。
         assertEquals(
             ExternalEngineErrorCode.PACKAGE_OUTDATED,
-            ExternalEngineLauncher.versionCodeError(3L, YurisExternalEngineModule),
+            ExternalEngineLauncher.versionCodeError(12L, YurisExternalEngineModule),
         )
-        assertNull(ExternalEngineLauncher.versionCodeError(4L, YurisExternalEngineModule))
+        assertNull(ExternalEngineLauncher.versionCodeError(13L, YurisExternalEngineModule))
     }
 
-    @Test
-    fun stagingNothingIsAllowedToLaunch() {
-        assertNull(
-            YurisExternalEngineModule.stageHostFiles(
-                java.io.File("build/tmp/Game").absolutePath,
-                EngineSettingsStore.Yuris(fontFile = "", translateFile = ""),
-            ),
-        )
-        // 开了翻译但没有文件：设置层不会出现这种组合（UI 导入即开启），
-        // 这里仍要求它不炸、照常放行，与 mergeYuris 的清零语义一致。
-        assertNull(
-            YurisExternalEngineModule.stageHostFiles(
-                java.io.File("build/tmp/Game").absolutePath,
-                EngineSettingsStore.Yuris(translate = true, translateFile = ""),
-            ),
-        )
-    }
 
-    @Test
-    fun missingFontFileAbortsLaunchAsPrepareFailed() {
-        val gameDir = tempDir("font-fail")
-        val result = YurisExternalEngineModule.stageHostFiles(
-            gameDir,
-            EngineSettingsStore.Yuris(fontFile = java.io.File(gameDir, "ghost.ttf").absolutePath),
-        )
-        assertEquals(ExternalEngineErrorCode.PREPARE_FAILED, result?.error)
-        assertEquals(R.string.engine_settings_yuris_font_prepare_failed, result?.messageRes)
-    }
-
-    @Test
-    fun missingTranslateFileAbortsLaunchAsPrepareFailed() {
-        val gameDir = tempDir("translate-fail")
-        val result = YurisExternalEngineModule.stageHostFiles(
-            gameDir,
-            EngineSettingsStore.Yuris(translate = true, translateFile = java.io.File(gameDir, "ghost.json").absolutePath),
-        )
-        assertEquals(ExternalEngineErrorCode.PREPARE_FAILED, result?.error)
-        assertEquals(R.string.engine_settings_yuris_translate_prepare_failed, result?.messageRes)
-    }
-
-    /** TemporaryFolder 规则按字段声明，这里用 build/tmp 下的独立目录保持同类测试的轻量写法。 */
-    private fun tempDir(name: String): String =
-        java.io.File("build/tmp/yuris-module-test/$name").apply { mkdirs() }.absolutePath
 }

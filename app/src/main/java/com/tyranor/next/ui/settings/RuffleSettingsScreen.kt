@@ -52,6 +52,7 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import com.tyranor.next.ui.common.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.tyranor.next.ui.common.notice.AppNotice
+import com.tyranor.next.ui.common.rememberSharedVectorPainter
 
 /** Ruffle 外置模块全局设置：模块安装状态 + SWF 渲染参数，由顶部保存按钮统一落盘。 */
 @Composable
@@ -125,7 +126,7 @@ internal fun RuffleSettingsScreen() {
                             }
                             BlurCrossfade(moduleInstalled) { installed ->
                                 Icon(
-                                    imageVector = if (installed) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+                                    painter = rememberSharedVectorPainter(if (installed) Icons.Filled.CheckCircle else Icons.Filled.Cancel),
                                     contentDescription = null,
                                     modifier = Modifier.size(22.dp),
                                     tint = if (installed) {

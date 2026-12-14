@@ -2,16 +2,26 @@ package com.tyranor.next.ui.common.motion
 
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.TargetBasedAnimation
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -29,6 +39,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
@@ -117,8 +130,89 @@ private class ShakeNode(private var last: Any?, var amplitude: Dp) : Modifier.No
 private const val SHAKE_KICK = 26f
 
 /**
+ * 呼吸的循环取值器：`1f → minAlpha`，900ms `FastOutSlowInEasing`，来回往复。
+ *
+ * 与旧实现（`rememberInfiniteTransition().animateFloat(...)`）同一条计算路径：`InfiniteTransition` 内部也是
+ * 把这份 `InfiniteRepeatableSpec` 原样交给 `TargetBasedAnimation`（`TransitionAnimationState.animation`）并在每帧
+ * 调 `getValueFromNanos(frameTime - 起始帧时间)`。同一个 spec、同一个 playTime ⇒ 取值逐位相同。
+ */
+internal fun breathingCycle(minAlpha: Float = 0.55f): TargetBasedAnimation<Float, AnimationVector1D> =
+    TargetBasedAnimation(
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        typeConverter = Float.VectorConverter,
+        initialValue = 1f,
+        targetValue = minAlpha,
+    )
+
+/** 流光的循环取值器：`0f → 1f`，1300ms 匀速重头再来，与旧实现同一个 spec。 */
+internal fun shimmerCycle(): TargetBasedAnimation<Float, AnimationVector1D> =
+    TargetBasedAnimation(
+        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 1300, easing = LinearEasing)),
+        typeConverter = Float.VectorConverter,
+        initialValue = 0f,
+        targetValue = 1f,
+    )
+
+/**
+ * 可暂停的无限循环：**只在「这一页真的画在屏幕上」时请求帧**，隐藏期间协程挂起（不写状态、不失效图层、不 invalidate）。
+ *
+ * 逐帧一致性：相位由**绝对时间**推导（`playTime = ((本帧时间 - epoch) / 动画时长缩放).toLong()`，与
+ * `InfiniteTransition` 的计算式逐字相同，缩放变化时同样从当帧重新起算），epoch 在动画进入组合后的**第一帧**记下——
+ * 与 `InfiniteTransition` 的 `startTimeNanos` 同口径。唯一的差别：页面隐藏期间缩放被改动时，起算帧顺延到重新可见的那一帧
+ * （改开发者选项时应用本就在后台、帧时钟暂停，实际不可见）。所以：
+ * - 可见时每一帧的取值与旧实现同一帧逐位相同（同 spec、同 playTime 口径）；
+ * - 隐藏后恢复、第一次写值的那一帧，取值 = 「一直在跑」到该帧的值（相位继续走，不会从 1 重新起步）；
+ *   可见性刚翻转的那一帧页面透明度仍 ≤ [HiddenPageAlpha]，沿用旧值看不出差别；
+ * - 隐藏期间不写值 ⇒ 不请求帧；页隐藏时本来就没像素（[skipDrawWhenHidden]），所以无视觉差异。
+ *
+ * 计时起点只在「本动画进入组合后的第一帧」取一次（一次帧回调，与旧实现同量），之后遇到隐藏才挂起。
+ * 返回的 `FloatState` 仍只在图层 / 绘制阶段读，不触发逐帧重组。
+ */
+@Composable
+private fun rememberPausableCycle(animation: TargetBasedAnimation<Float, AnimationVector1D>): FloatState {
+    val value = remember(animation) { mutableFloatStateOf(animation.initialValue) }
+    val epochNanos = remember(animation) { LongArray(1) }
+    // 上方提供者重建（如常驻页的开关变化）时本协程不重启，所以总是读最新的可见性读取器。
+    val sceneVisible by rememberUpdatedState(LocalSceneVisible.current)
+    LaunchedEffect(animation) {
+        // 与 InfiniteTransition 同口径计入系统「动画程序时长缩放」：playTime = ((帧时间 - 起点) / 缩放).toLong()，
+        // 缩放变化时从这一帧重新起算；缩放为 0 时取终值（InfiniteTransition 的 skipToEnd），并像它一样挂起到缩放恢复，
+        // 不再逐帧请求。
+        val motionScale = currentCoroutineContext()[MotionDurationScale]
+        var durationScale = motionScale?.scaleFactor ?: 1f
+        // 第一帧只记起点：那一刻的取值就是 initialValue，状态里已经是它（旧实现在这一帧写的也是同一个值）。
+        epochNanos[0] = withInfiniteAnimationFrameNanos { it }
+        snapshotFlow { sceneVisible() }.collectLatest { visible ->
+            if (!visible) return@collectLatest
+            while (true) {
+                withInfiniteAnimationFrameNanos { now ->
+                    val scale = motionScale?.scaleFactor ?: 1f
+                    if (scale != durationScale) {
+                        epochNanos[0] = now
+                        durationScale = scale
+                    }
+                    value.floatValue = if (scale == 0f) {
+                        animation.targetValue
+                    } else {
+                        animation.getValueFromNanos(((now - epochNanos[0]) / scale).toLong())
+                    }
+                }
+                if (durationScale == 0f && motionScale != null) {
+                    snapshotFlow { motionScale.scaleFactor }.first { it > 0f }
+                }
+            }
+        }
+    }
+    return value
+}
+
+/**
  * 呼吸：[active] 期间透明度在 [minAlpha] 与 1 之间缓缓起伏，给「加载中 / 等待中」的文字、图标一点生命。
  * 无限循环只能用时长动画（弹簧不循环）；系统关闭动画或「普通」档时不动。
+ * 常驻分页里隐藏着的时候不请求帧（见 [rememberPausableCycle]），恢复后相位与一直运行时相同。
  */
 @Composable
 fun Modifier.breathing(active: Boolean = true, minAlpha: Float = 0.55f): Modifier {
@@ -130,17 +224,8 @@ fun Modifier.breathing(active: Boolean = true, minAlpha: Float = 0.55f): Modifie
         label = "breathingStrength",
     )
     if (!active && strength.value == 0f) return this
-    val transition = rememberInfiniteTransition(label = "breathing")
-    val cycle = transition.animateFloat(
-        initialValue = 1f,
-        targetValue = minAlpha,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "breathingAlpha",
-    )
-    return this.graphicsLayer { this.alpha = 1f + (cycle.value - 1f) * strength.value }
+    val cycle = rememberPausableCycle(remember(minAlpha) { breathingCycle(minAlpha) })
+    return this.graphicsLayer { this.alpha = 1f + (cycle.floatValue - 1f) * strength.value }
 }
 
 /**
@@ -155,17 +240,11 @@ fun Modifier.shimmerSweep(
     highlight: Color = Color.White.copy(alpha = 0.22f),
 ): Modifier {
     if (!active || !MotionMode.enhanced || !ValueAnimator.areAnimatorsEnabled()) return this
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val phase = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 1300, easing = LinearEasing)),
-        label = "shimmerPhase",
-    )
+    val phase = rememberPausableCycle(remember { shimmerCycle() })
     return this.drawWithContent {
         drawContent()
         val band = size.width * 0.6f
-        val x = -band + (size.width + band) * phase.value
+        val x = -band + (size.width + band) * phase.floatValue
         drawRect(
             brush = Brush.linearGradient(
                 colors = listOf(Color.Transparent, highlight, Color.Transparent),

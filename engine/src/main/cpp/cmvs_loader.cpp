@@ -39,6 +39,24 @@ void write_error(ANativeActivity* activity, const char* code, const char* detail
     std::fclose(file);
 }
 
+enum LoaderFailure : jint { HANDSHAKE = 1, LIBRARY = 2, ENTRYPOINT = 3 };
+
+bool report_to_host(ANativeActivity* activity, LoaderFailure stage) {
+    if (activity == nullptr || activity->env == nullptr || activity->clazz == nullptr) return false;
+    JNIEnv* env = activity->env;
+    jclass clazz = env->GetObjectClass(activity->clazz);
+    jmethodID method = clazz != nullptr
+            ? env->GetMethodID(clazz, "recordCmvsLoaderFailure", "(I)Z") : nullptr;
+    jboolean handled = method != nullptr
+            ? env->CallBooleanMethod(activity->clazz, method, static_cast<jint>(stage)) : JNI_FALSE;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        handled = JNI_FALSE;
+    }
+    if (clazz != nullptr) env->DeleteLocalRef(clazz);
+    return handled == JNI_TRUE;
+}
+
 void finish(ANativeActivity* activity) {
     if (activity != nullptr) {
         ANativeActivity_finish(activity);
@@ -125,7 +143,9 @@ extern "C" JNIEXPORT void JNICALL
 ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t savedStateSize) {
     if (!should_start(activity)) {
         log_error("Activity preflight rejected native startup");
-        write_error(activity, "preflight", "Activity preflight rejected engine startup");
+        if (!report_to_host(activity, HANDSHAKE)) {
+            write_error(activity, "preflight", "Activity preflight rejected engine startup");
+        }
         finish(activity);
         return;
     }
@@ -133,7 +153,9 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     const std::string libraryPath = resolve_library_path(activity);
     if (!is_expected_library(libraryPath)) {
         log_error("invalid or unavailable CMVS engine library path");
-        write_error(activity, "library", "CMVS engine runtime is unavailable");
+        if (!report_to_host(activity, LIBRARY)) {
+            write_error(activity, "library", "CMVS engine runtime is unavailable");
+        }
         finish(activity);
         return;
     }
@@ -142,7 +164,7 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     if (handle == nullptr) {
         const char* error = dlerror();
         log_error(error != nullptr ? error : "dlopen failed");
-        write_error(activity, "library", error != nullptr ? error : "dlopen failed");
+        if (!report_to_host(activity, LIBRARY)) write_error(activity, "library", "dlopen failed");
         finish(activity);
         return;
     }
@@ -151,7 +173,7 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     if (onCreate == nullptr) {
         const char* error = dlerror();
         log_error(error != nullptr ? error : "ANativeActivity_onCreate missing");
-        write_error(activity, "library", error != nullptr ? error : "engine entry point missing");
+        if (!report_to_host(activity, ENTRYPOINT)) write_error(activity, "library", "engine entry point missing");
         finish(activity);
         return;
     }

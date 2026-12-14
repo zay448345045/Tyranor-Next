@@ -41,7 +41,8 @@ import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.BottomInsetSpacer
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.motion.BlurCrossfade
@@ -483,18 +484,17 @@ private fun KeyBindingDialog(
                 }
             }
         },
-        confirmButton = {
-            DialogTextButton(
-                text = stringResource(R.string.common_confirm),
-                onClick = { onSave(selected.toList(), keep) },
-            )
-        },
-        dismissButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(stringResource(R.string.common_confirm), DialogActionRole.Primary) {
+                onSave(selected.toList(), keep)
+            },
+            // 清除键位会丢掉用户自定义的键位（写入空绑定）：危险动作，原 dismiss 槽的先退场语义保留
+            DialogActionButton(
                 text = stringResource(R.string.input_settings_clear_binding),
-                onClick = { onSave(emptyList(), false) },
-            )
-        },
+                role = DialogActionRole.Danger,
+                closeBeforeClick = true,
+            ) { onSave(emptyList(), false) },
+        ),
         )
     }
 }

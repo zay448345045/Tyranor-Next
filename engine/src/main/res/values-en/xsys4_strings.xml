@@ -1,0 +1,5 @@
+<resources>
+    <string name="engine_xsys4_audit_title">AIN compatibility check</string>
+    <string name="engine_xsys4_audit_empty">No unsupported instructions or script calls were detected by this check.</string>
+    <string name="engine_xsys4_audit_truncated">The report exceeded the display limit. Further output was omitted.</string>
+</resources>

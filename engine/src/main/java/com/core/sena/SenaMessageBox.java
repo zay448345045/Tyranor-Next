@@ -21,6 +21,7 @@ final class SenaMessageBox {
     private long handle;
     private Dialog dialog;
     private long pendingRequestId;
+    private volatile boolean messageQueued;
     private long lastSubmittedRequestId;
     private boolean stopped = true;
 
@@ -35,7 +36,11 @@ final class SenaMessageBox {
 
     /** Called by the native step. Post the acknowledgement or UI until the step has returned. */
     public void onMessage(long requestId, int kind, String title, String message) {
-        main.post(() -> show(requestId, kind, title, message));
+        messageQueued = true;
+        main.post(() -> {
+            messageQueued = false;
+            show(requestId, kind, title, message);
+        });
     }
 
     private void show(long requestId, int kind, String title, String message) {
@@ -68,7 +73,7 @@ final class SenaMessageBox {
     }
 
     boolean isPending() {
-        return pendingRequestId != 0;
+        return messageQueued || pendingRequestId != 0;
     }
 
     private void confirm() {
@@ -93,6 +98,7 @@ final class SenaMessageBox {
     void destroy() {
         stop();
         handle = 0;
+        messageQueued = false;
         main.removeCallbacksAndMessages(null);
     }
 

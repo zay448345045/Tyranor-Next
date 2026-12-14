@@ -6,6 +6,20 @@
 
 WebDAV 存档同步、恢复与 Compose UI 的独立验收入口见 [WebDAV 设备验收记录](../../../docs/WebDAV-device-acceptance.md)。这些测试要求专用 application ID 与显式 opt-in；其纯框架辅助 Activity 不证明原生游戏兼容性。
 
+## 诊断日志设备回归
+
+`DiagnosticExportDeviceTest` 仅接受隔离包 `com.tyranor.next.diagnosticstest`。API 26+ 验证真实异步采集、字段白名单、分页与启动筛选；API 29+ 另验证测试 DocumentsProvider 的导出、取消、错误票据、清空竞争及失败清理。测试提供方不替代真实系统选择器与页面操作，也不证明 JVM/native 崩溃或 ANR 的系统退出归并。
+
+```bash
+TYRANOR_APPLICATION_ID=com.tyranor.next.diagnosticstest ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+# 核对并分别安装隔离目标与 .test APK 后，指定实际设备执行。
+adb -s '<serial>' shell am instrument -w -r -e class com.tyranor.next.core.diagnostics.DiagnosticExportDeviceTest com.tyranor.next.diagnosticstest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+默认清理测试诊断；需要从应用正常入口检查页面时，增加 `-e diagnostics_ui_fixture true`，仅在采集断言通过后保留脱敏夹具记录。API 26–28 的提供方用例跳过，不能计入通过数量。
+
+2026-12-09：API 35 arm64 平板模拟器的 7 项测试通过；API 26 arm64 手机模拟器单独执行实际采集用例通过（未将提供方用例计入）。从正常入口验证手机/平板列表、详情、同次启动筛选、无匹配空态及系统选择器保存/取消；实际导出的同次启动 ZIP 含 6 条对应记录，字段白名单核验通过。最终日期修复后的手机包再次通过采集和系统选择器保存，导出包含 61 条采集记录及 3 组计数，列表与详情日期均遵循应用语言。API 35 对隔离主进程分别执行受控 JVM 崩溃和 SIGABRT，重启后保留一条 `JVM_UNCAUGHT_EXCEPTION`、不重复导入 `SYSTEM_JVM_CRASH`，并补收一条 `SYSTEM_NATIVE_CRASH`。清空后刷新未重新导入旧崩溃，已导出文件的 SHA-256 保持不变。证据目录为 `/tmp/tyranor-diagnostics-review-LiR4KJ`，不纳入仓库。这些证据不覆盖 ANR、各内置宿主的原生回调或商业游戏兼容性。
+
 ## 下载目录启动回归
 
 `DownloadsLaunchDeviceTest` 在 Android 8–10 使用 Downloads provider 的 `raw:` 游戏 URI，验证权限不足时打开系统设置、权限已授予时可向 Web 宿主交棒。Android 10 在已授权时还通过 MediaStore 索引原创 HTML 夹具，验证 `msd:` 目录交棒和混合 tree/document URI 的 `msf:` 路径解析。
@@ -23,7 +37,7 @@ adb shell pm grant com.tyranor.next.downloadstest android.permission.WRITE_EXTER
 
 ## SoftPAL 真实样本设备回归
 
-以 `TYRANOR_APPLICATION_ID=com.tyranor.next.senareview` 构建并分别安装 `:app:assembleDebug` 和 `:app:assembleDebugAndroidTest` 的 APK。Android 11 及以上给隔离包授予「所有文件访问」。五项测试均要求隔离包名、`sena_device_test=true`，以及用 `sena_sample_root` 显式指定包含 `data.pac` 和 `koikake.exe` 的可写 Koikake 样本副本。截图用例还要求用 `sena_output_dir` 显式指定可写目录。请为每轮取证准备独立的截图目录，复用目录时会覆盖同名截图。前置条件不足时，测试在启动游戏或设置页前跳过。
+以 `TYRANOR_APPLICATION_ID=com.tyranor.next.senareview` 构建并分别安装 `:app:assembleDebug` 和 `:app:assembleDebugAndroidTest` 的 APK。Android 11 及以上给隔离包授予「所有文件访问」。Sena 测试均要求隔离包名、`sena_device_test=true`，以及用 `sena_sample_root` 显式指定包含 `data.pac` 和 `koikake.exe` 的可写 Koikake 样本副本。截图用例还要求用 `sena_output_dir` 显式指定可写目录。请为每轮取证准备独立的截图目录，复用目录时会覆盖同名截图。前置条件不足时，测试在启动游戏或设置页前跳过。
 
 ```bash
 adb -s '<serial>' shell appops set com.tyranor.next.senareview MANAGE_EXTERNAL_STORAGE allow
@@ -35,7 +49,7 @@ adb -s '<serial>' shell am instrument -w \
   com.tyranor.next.senareview.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`SenaHostDeviceTest` 检查首帧、留黑区触点释放（显示比例允许时）、重复 Intent 保留原会话、双返回退出和最终游玩时长检查点。`SenaLifecycleDeviceTest` 检查后台和恢复。`SenaSnapshotDeviceTest`、`SenaTitleAdvanceDeviceTest` 生成画面证据，标题推进需要检查生成的截图。`SenaSettingsDeviceTest` 验证两处设置入口进入相应 Activity，使用截图核对 SoftPAL 选项。
+`SenaHostDeviceTest` 核对共用加载界面从挂载到游戏首帧绘制、退场的顺序，同时检查无效启动时可见的错误提示、时长结算和双返回退出。正常启动还覆盖留黑区触点释放（显示比例允许时）、重复 Intent 和最终游玩时长检查点。`SenaLifecycleDeviceTest` 检查后台和恢复。`SenaSnapshotDeviceTest`、`SenaTitleAdvanceDeviceTest` 生成画面证据，标题推进需要检查生成的截图。`SenaSettingsDeviceTest` 验证两处设置入口进入相应 Activity，使用截图核对 SoftPAL 选项。
 
 ## 界面动效设备验收
 
@@ -64,6 +78,8 @@ adb -s '<serial>' shell am instrument -w -r \
 PowerShell 构建时先设 `$env:TYRANOR_APPLICATION_ID = 'com.tyranor.next.ethornelltest'`，再运行 `./gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon`，完成后恢复原环境变量。使用其它 `com.tyranor.next.*` 隔离包时，构建变量、`motion_target_package` 和 runner 前缀必须一起替换。执行其它动效类或 `类名#方法名` 时保留上述两个 `-e` 参数；没有这些参数的默认 instrumentation 执行会报告门禁失败。
 
 新增遮罩回归包括 `com.tyranor.next.ui.common.motion.NestedWindowScrimDeviceTest`（实际屏幕像素）与 `DialogWindowDimDeviceTest`（真实窗口属性/释放）。测试通过只说明所执行场景，不证明商业游戏兼容性或完整性能矩阵。
+
+`com.tyranor.next.ui.common.MainSystemBarsDeviceTest` 在主窗口由浅色切为深色后旋转测试设备的显示屏，确认同一个 Activity 完成方向变更与布局，再检查状态栏仍使用浅色图标。测试结束时恢复原旋转设置。运行时应先暂停同设备的截图助手等 `UiAutomation` 会话。平板截图对比另外验收。
 
 `com.tyranor.next.ui.common.motion.ClosingWindowScrimDeviceTest` 同时覆盖原生父弹窗和真实 `AppBottomSheet` 父抽屉。它分别采样底层页面与父面板，要求上层打开时父面板变暗、底层不叠深；冻结上层进度为 1、保留窗口时接受关闭，父面板须立即恢复而底层遮罩保留，并覆盖进度更新和显式重开。
 
@@ -122,6 +138,15 @@ R8 release-native 动态验证使用可选的纯Java runner，见 [`../releasePr
 `libethornell.so` 不再打进 APK 的 `lib/arm64-v8a/`，而是随包放在 `assets/engine-runtime/ethornell.zip.xz`，运行时由 `com.core.nativeplugin.NativeRuntimePack` 解压到应用私有目录 `files/engine_runtime/ethornell/`。本目录的直接 JNI 测试不再拼 `applicationInfo.nativeLibraryDir`，而是每个用例先 `NativeRuntimePack.ensure(context, NativeRuntimePack.PACK_ETHORNELL)`，再用 `NativeRuntimePack.libraryPath(...)` 取绝对路径，并经生产 `NativeEthornell.prepareEngineLibrary(context)` 注入 JNI 桥（`NativeEthornell.load()` 只加载 bridge，不会设置运行库路径）。
 
 因此全新安装或 `pm clear` 后可以直接跑仪器测试，无需先手动启动一次 App；首次调用会包含 xz 解压耗时，计入各方法的 70s 硬截止。`ensure` 失败或解压后文件缺失会立即以「运行库包未就绪」断言失败，而不是等到 `dlopen`/`create` 才报错。前置要求只剩：隔离测试包 `filesDir` 可写、剩余空间满足 `NativeRuntimePack` 的预检（`asset 大小 × 7 + 16 MB`，ethornell 约 67 MB；读取不到资产大小时回退 128 MiB），且设备为 arm64-v8a。
+
+### System35 运行库身份（`Xsystem35RuntimePackDeviceTest`）
+
+`xsystem` 包没有 provenance 文件，构建期也不校验其哈希，所以库里那份 `.so` 的身份只有设备侧这一条断言。用例先 `NativeRuntimePack.ensure(context, PACK_XSYSTEM)` 让应用自己解压，再断言 `libxsystem35.so` 的 SHA-256 与字节数等于 `engine/xsystem35/BUILD.md` §6 记录值，并要求同包的 `libSDL2x.so`、`libxsystem4.so` 存在。
+
+- 参数：`-e xsys35_device_acceptance true`。没有该参数时整条用例 assumption-skip，runner 会打印 `OK (n tests)`，**skip 不得写成通过**。
+- 包名门禁：只在隔离包 `com.tyranor.next.patchtest` 上运行，否则断言失败。换库时同步改 `EXPECTED_ENGINE_SHA256` 与 `EXPECTED_ENGINE_BYTES` 两个常量。
+- 更新库后的流程：`TYRANOR_APPLICATION_ID=com.tyranor.next.patchtest ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` → 两次 `pm install` → `am instrument -w -e xsys35_device_acceptance true -e class com.tyranor.next.core.engine.xsystem.Xsystem35RuntimePackDeviceTest <test-pkg>/androidx.test.runner.AndroidJUnitRunner`。
+- 本用例不启动游戏，因此不写存档；正文渲染要在真实样本上另行确认（见 `engine/xsystem35/source-patches/evidence/`），不要用 `gamedir` 指向正式游戏目录做验收。
 
 ## 构建与安装（由主验收者执行）
 
@@ -295,6 +320,7 @@ failed identity_sha256=<64hex> token=<session token>
 - **本测试独有 close code**=`00 01 80 68 80 69 17`：并非直接把工具 `request-close` profile 当成保证 Closed。
   - `ethornell-script/src/vm_opcode.rs::push_byte`：`00 01` 压入 Int(1)。
   - `ethornell-vm/src/native_call.rs::SYS_SET_NATIVE_CLOSE_MODE`：`80 68` 消费一个 BOOL_VALUE，void，Continue。
+
   - `SYS_REQUEST_WINDOW_CLOSE`：`80 69` 无参数、void，Continue。
   - `ethornell-app/src/lib.rs::handle_host_window_close`：mode 非零才允许 close；默认零仅排 native event2，因此工具原 `request-close` 本身不保证 Closed。
   - `host_runtime.rs::step` 处理 pending close，`close` 排 kind=3；`17` 顶层 ret。
@@ -399,3 +425,32 @@ adb -s $serial shell am instrument -w -r `
 API 29 若隔离包不是 legacy 模式，相关探针会按 assumption 跳过；这表示测试未执行，不算通过。
 
 `folderPickerAcceptsSharedProviderPathAndRejectsPrivateProviderPath` also requires API 29+, while the symlink-boundary test has no SDK gate. The path picker busy-state probes (`saveIsBlockedUntilPathResolutionCompletes`, `backCancelsPendingPathSelectionWithoutApplyingIt`, `closeCancelsPendingPathSelectionWithoutApplyingIt`) use a delayed provider and the same isolated package plus opt-in argument.
+
+## AliceSoft 补丁层共享存储验收
+
+`GamePatchOverlayDeviceTest` 在 Android 13+、arm64 真机的共享 `Download` 存储建立随机夹具，验证安装/卸载字节恢复、手工构造的安装与卸载中断现场恢复、路径逃逸拒绝、目录符号链接拒绝、以及「按手工构造的 AliceHub 格式账本卸载」与较大文件替换。该用例由测试自己写入 JSON，再由本应用卸载；它**不**读取 AliceHub 实际生成的账本，也**未**验证 AliceHub 能否卸载本应用写入的记录，因此真实的双向互操作验证尚未执行。测试要求显式 `patch_device_acceptance=true`、目标包名与 instrumentation target 匹配、`MANAGE_EXTERNAL_STORAGE` 已授权；环境不匹配或权限缺失时失败，不把 skip 算验收通过。注意：代码里的设备筛查只排除模拟器指纹（`generic`/`unknown`），通过该筛查不等于证明了设备是物理设备——「在本机真机上执行」须由操作人员核实并记入验收记录。
+
+2026-12-11 在 iQOO Neo9（V2338A / Android 17 / API 37 / arm64-v8a，serial `10ADCT0KYE000RN`）使用隔离包 `com.tyranor.next.patchtest`、显式 opt-in 与本类过滤执行：runner 终端汇总 `OK (9 tests)`，其中 7 项正常通过、2 项 assumption-skip。符号链接用例因共享存储拒绝创建 symlink 而跳过；首轮未传 `patch_source_root`，真实样本用例跳过。随后传入设备已有的哈希匹配 Rance 10 v0.491.A base/Ams patch 副本，单独运行 `aliceSoftRance10AmsPatchRestoresMatchedReleaseFilesOnSharedStorage`，runner 汇总 `OK (1 test)`。构建/安装后 runner 的终端输出是本次执行结果；本机 Gradle 留存的 XML/log 是先前漏 opt-in 的旧失败执行，不作为结果来源。样本用例验证共享存储副本上的覆盖、原件备份、补丁内容与字节级卸载还原，不启动商业游戏。
+
+有两处 **assumption-skip**，都不算通过：
+
+1. 共享存储不支持创建符号链接时，`aSymlinkedDirectoryInsideTheGameRootIsRefused` 跳过；
+2. 没有通过 `patch_source_root` 提供真实样本时，`aliceSoftRance10AmsPatchRestoresMatchedReleaseFilesOnSharedStorage` 跳过。该用例要求该目录下的 `base/`（`AliceStart.ini`、`Rance10.ain`、`Rance10EX.ex`、`Rance10Pact.afa`）与 `patch/`（`Rance10.ain`、`Rance10EX.ex`、`Rance10AmsIcons.afa`）逐文件 SHA-256 与用例内常量一致，否则直接失败而不是跳过。
+
+恢复用例只验证预先构造的账本/日志/文件状态由 `open(recover=true)` 收尾，不模拟操作系统杀进程，也不证明突然终止时的实际落盘时序。符号链接用例不单独证明 `ATOMIC_MOVE` 一定成功，生产实现允许退化到普通 move；静态链接拒绝也不构成并发替换路径的竞态保证。
+
+```bash
+TYRANOR_APPLICATION_ID=com.tyranor.next.patchtest ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+adb -s '<PDVM00 serial>' install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s '<PDVM00 serial>' install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s '<PDVM00 serial>' shell appops set com.tyranor.next.patchtest MANAGE_EXTERNAL_STORAGE allow
+adb -s '<PDVM00 serial>' shell am instrument -w -r \
+  -e patch_device_acceptance true \
+  -e motion_target_package com.tyranor.next.patchtest \
+  -e class com.tyranor.next.core.patch.GamePatchOverlayDeviceTest \
+  com.tyranor.next.patchtest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+真实样本用例需要额外传 `-e patch_source_root <存放 base/ 与 patch/ 的目录>`（只接受 `Download/tyn-alicesoft-acceptance/` 之下已存在的目录），因此在 PDVM00 上只跑其余用例时不传该参数即可。
+
+记录设备型号、API、ABI、每项测试通过/跳过情况及 runner 汇总。测试只删除 `Download/tyn-patch-acceptance/<随机名>` 自有夹具；清理失败会使测试失败；进程崩溃时可能残留该夹具，需手工清理。结果仅适用于执行的共享存储与 Android 构建，不能替代 AliceSoft 商业游戏兼容验收。

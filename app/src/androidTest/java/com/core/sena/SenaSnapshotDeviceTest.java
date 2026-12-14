@@ -64,6 +64,7 @@ public final class SenaSnapshotDeviceTest {
             assertEquals(sample.getPath(), EngineSessionRegistry.currentGame(app, HOST));
             hostPid = hostPid(app);
             assertTrue(hostPid > 0 && hostPid != Process.myPid());
+            SenaDeviceAcceptance.awaitStartupReveal(automation, hostPid);
             Bitmap shot = null;
             long frameDeadline = SystemClock.elapsedRealtime() + 60_000;
             while (SystemClock.elapsedRealtime() < frameDeadline) {

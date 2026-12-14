@@ -1,5 +1,7 @@
 package com.tyranor.next.core.patch
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -48,7 +50,9 @@ object KrkrOnlinePatchService {
     private val installLock = Mutex()
 
     suspend fun fetchPatchIndex(context: Context): List<KrkrPatchEntry> = withContext(Dispatchers.IO) {
-        val text = httpGetText(context, INDEX_URL)
+        val text = AppDiagnostics.observeFailure(AppDiagnosticOperation.ONLINE_PATCH, "INDEX") {
+            httpGetText(context, INDEX_URL)
+        }
         text.lineSequence()
             .mapNotNull { line -> parseLine(line.trim()) }
             .sortedWith(compareBy<KrkrPatchEntry> { it.name }.thenBy { it.brand })
@@ -84,12 +88,21 @@ object KrkrOnlinePatchService {
                 progress(text(context, R.string.patch_progress_downloading, fileName))
                 // 唯一临时文件：并发只会被 installLock 串行化，但保险起见仍用 createTempFile
                 // 保证不与历史残留文件（崩溃遗留的 .tmp）冲突，finally 只清理自己的临时文件。
-                val tempFile = File.createTempFile("$fileName.", ".tmp", downloadDir)
+                val tempFile = AppDiagnostics.observeFailure(AppDiagnosticOperation.ONLINE_PATCH, "STAGING") {
+                    File.createTempFile("$fileName.", ".tmp", downloadDir)
+                }
+                var stage = "DOWNLOAD"
                 try {
                     downloadToFile(context, url, tempFile)
+                    stage = "INSTALL"
                     progress(text(context, R.string.patch_progress_writing, fileName))
                     copyIntoGameDir(context, game, tempFile, fileName)
                     installed += fileName
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    AppDiagnostics.record(AppDiagnosticOperation.ONLINE_PATCH, stage, count = installed.size)
+                    throw failure
                 } finally {
                     tempFile.delete()
                 }

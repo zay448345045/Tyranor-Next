@@ -28,4 +28,23 @@ public final class ArtemisVersionTest {
         assertNull(ArtemisVersion.legacyNext(-2));
         assertNull(ArtemisVersion.legacyNext(Integer.MAX_VALUE));
     }
+
+    @Test public void dynamicFallbackUsesEachCandidateOnce() {
+        String legacyGame = "2,1";
+        assertSame(ArtemisVersion.V1, ArtemisVersion.nextAfterEarlyExit(legacyGame, 0, 1));
+        assertNull(ArtemisVersion.nextAfterEarlyExit(legacyGame, 1, 0));
+
+        String emoteGame = "6,1,2";
+        assertSame(ArtemisVersion.V1, ArtemisVersion.nextAfterEarlyExit(emoteGame, 0, 2));
+        assertSame(ArtemisVersion.V2, ArtemisVersion.nextAfterEarlyExit(emoteGame, 1, 0));
+        assertNull(ArtemisVersion.nextAfterEarlyExit(emoteGame, 2, 1));
+    }
+
+    @Test public void legacyStageIsUsedOnlyWhenNoPlanWasSent() {
+        assertSame(ArtemisVersion.V2, ArtemisVersion.nextAfterEarlyExit(null, -1, 0));
+        assertNull(ArtemisVersion.nextAfterEarlyExit("", 0, 0));
+        assertNull(ArtemisVersion.nextAfterEarlyExit("1,2", -1, 0));
+        assertNull(ArtemisVersion.nextAfterEarlyExit("1,2", Integer.MAX_VALUE, 0));
+        assertSame(ArtemisVersion.V2, ArtemisVersion.nextAfterEarlyExit("1,4,internal.artemis,2", 0, 0));
+    }
 }

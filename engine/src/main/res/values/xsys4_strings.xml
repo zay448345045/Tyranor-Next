@@ -1,0 +1,5 @@
+<resources>
+    <string name="engine_xsys4_audit_title">AIN 兼容性检查</string>
+    <string name="engine_xsys4_audit_empty">未发现当前检查可识别的不支持指令或脚本调用。</string>
+    <string name="engine_xsys4_audit_truncated">输出超过显示上限，后续内容已省略。</string>
+</resources>

@@ -1,5 +1,8 @@
 package com.yuri.onscripter;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticTermination;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Color;
@@ -197,6 +200,7 @@ public class ONScripter extends SDLActivity {
     }
 
     @Override public void onCreate(Bundle savedInstanceState) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState);
         gameRoot = firstNonEmpty(
                 getIntent().getStringExtra(LaunchContract.PATH),
@@ -222,6 +226,7 @@ public class ONScripter extends SDLActivity {
             try {
                 graphicsProxy = new OnsGraphicsProxy(this, requestedChain, analyzerRequested, new FilterProxyListener());
             } catch (RuntimeException | LinkageError | OutOfMemoryError t) {
+                EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(this, DiagnosticDetails.fromException(t));
                 Log.w(TAG, "Failed to create OnsGraphicsProxy, falling back to direct", t);
                 filterMode = false;
                 graphicsProxy = null;
@@ -305,7 +310,12 @@ public class ONScripter extends SDLActivity {
             }
         }
 
-        try { nativeInitJavaCallbacks(); } catch (Throwable t) { Log.w(TAG, "nativeInitJavaCallbacks failed", t); }
+        try {
+            nativeInitJavaCallbacks();
+        } catch (Throwable t) {
+            EngineHostDiagnostic.ENGINE_NATIVE_CALLBACK_SETUP_FAILED.record(this, DiagnosticDetails.fromException(t));
+            Log.w(TAG, "nativeInitJavaCallbacks failed", t);
+        }
         setupVirtualControls();
         fullscreen();
         attachStartupOverlay();
@@ -575,7 +585,7 @@ public class ONScripter extends SDLActivity {
             switch (event.getAction()) {
                 case KeyEvent.ACTION_DOWN:
                     if (event.getRepeatCount() == 0) {
-                        if (DoubleBackExit.shouldExit(this)) finish();
+                        if (DoubleBackExit.shouldExit(this)) exitFromBack();
                         else sendEscToOns();
                     }
                     return true;
@@ -588,11 +598,14 @@ public class ONScripter extends SDLActivity {
 
     @Override public void onBackPressed() {
         // 无视图消费 BACK 时的兜底路径：只布防退出窗口，不向游戏透传
-        if (DoubleBackExit.shouldExit(this)) finish();
+        if (DoubleBackExit.shouldExit(this)) exitFromBack();
     }
+
+    private boolean userRequestedExit;
 
     @Override protected void exitFromBack() {
         // 基类旧路径（dispatchBackKey/预测回调）的兜底：真正退出而非发 ESC
+        userRequestedExit = true;
         finish();
     }
 
@@ -664,6 +677,7 @@ public class ONScripter extends SDLActivity {
             // native 侧从 SDL 线程调用本方法，视图操作必须切到主线程。
             runOnUiThread(() -> startVideoOverlay(real));
         } catch (Throwable t) {
+            EngineHostDiagnostic.ENGINE_VIDEO_PREPARATION_FAILED.record(this, DiagnosticDetails.fromException(t));
             Log.e(TAG, "playVideo failed", t);
         }
     }
@@ -680,7 +694,10 @@ public class ONScripter extends SDLActivity {
         if (videoOverlay == null) videoOverlay = new OnsVideoOverlay(this);
         boolean ok = videoOverlay.play(realPath, true);
         if (ok && uiResumed) armFilterStartupTimeout();
-        else if (!ok) Log.w(TAG, "overlay refused to play: " + realPath);
+        else if (!ok) {
+            EngineHostDiagnostic.ENGINE_VIDEO_PLAYBACK_FAILED.record(this);
+            Log.w(TAG, "overlay refused to play: " + realPath);
+        }
     }
 
     public void playVideo(Uri uri) {
@@ -1002,6 +1019,8 @@ public class ONScripter extends SDLActivity {
         // ONS runs in a dedicated process. SDL native teardown can destroy
         // graphics mutexes while an OEM HWUI worker still references them.
         Log.i(TAG, "terminate dedicated ONS process before SDL/HWUI teardown");
+        if (mBrokenLibraries) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.STARTUP_FAILED);
+        else if (userRequestedExit) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.NORMAL);
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 
@@ -1312,6 +1331,7 @@ public class ONScripter extends SDLActivity {
     private void fallbackToDirect() {
         runOnUiThread(() -> {
             if (!filterMode) return;
+            EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(this);
             filterMode = false;
             cancelOnsOutputPoll();
             cancelProxyResizeWorker();

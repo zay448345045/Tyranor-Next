@@ -16,6 +16,10 @@ import com.tyranor.next.theme.AppThemeColors
  *
  * 只在「跟随系统」且不是固定配色的外观（复古 / 白雾玻璃不随系统变化）时才有变化；不在前台的页面不播放过渡。
  * 每个 Activity 持有一个实例（在 `onCreate` 里创建，以记录创建时的深浅色）。
+ *
+ * 与用户主动换肤的区别：系统换肤是**窗口级**揭开（归属是 Activity，不属于某一层），旧画面覆盖整个窗口并随窗口
+ * 一起移动。同窗口二级页栈里若在推入 / 返回途中发生系统主题改变，揭开照旧盖住整个栈直到结束（≤1s）；
+ * 用户主动切换（设置项）才按层归属，见 `ThemeReveal.kt` 的 `ThemeRevealOwner`。
  */
 class SystemThemeSync(private val activity: Activity) {
     private var night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK

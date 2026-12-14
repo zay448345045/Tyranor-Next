@@ -1,5 +1,7 @@
 package com.tyranor.next.core.settings
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import com.core.engine.EnginePrefs
 
@@ -38,8 +40,13 @@ object PrefsRenameMigration {
                 }
             }
             // 同步落盘：引擎子进程可能在启动早期读取；旧文件保留至少一个版本便于回滚
-            editor.putBoolean(MIGRATED_MARKER, true).commit()
-        } catch (_: Throwable) {
+            if (!editor.putBoolean(MIGRATED_MARKER, true).commit()) {
+                AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "MIGRATE_PREFS", "WRITE_FAILED")
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "MIGRATE_PREFS", error = error)
             // 迁移失败不阻断启动：目标 prefs 缺失键时各设置走默认值，下次启动重试
         }
     }

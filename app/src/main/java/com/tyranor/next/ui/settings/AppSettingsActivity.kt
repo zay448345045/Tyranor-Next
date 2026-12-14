@@ -62,7 +62,8 @@ import com.tyranor.next.ui.common.isTabletScreen
 import com.tyranor.next.ui.common.BottomInsetSpacer
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.core.settings.AppIconSwitcher
 import com.tyranor.next.ui.common.SliderValueHeader
@@ -80,6 +81,8 @@ import com.tyranor.next.ui.common.motion.pressSquishGroup
 import com.tyranor.next.ui.common.motion.shakeOnTrigger
 import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.notice.AppNotice
+import com.tyranor.next.ui.common.page.AppPage
+import com.tyranor.next.ui.common.page.AppPageContent
 import com.tyranor.next.core.game.shortcut.releaseBackgroundImage
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.core.settings.BackgroundImageSelection
@@ -112,12 +115,16 @@ import com.tyranor.next.ui.common.OverlayDropdownPreference
 import com.tyranor.next.ui.common.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 应用设置页 Activity：入口见设置页「应用设置」项。 */
+/**
+ * 应用设置页 Activity：同窗口二级页栈的 Activity 外壳（外部 / 调试入口、未迁移或回退路径），
+ * 供直接启动使用；正文只有一处实现（[AppPageContent]），与同窗口推入组合的是同一个页面。
+ */
 class AppSettingsActivity : AppScreenActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 正文只有一处实现（AppPageContent）：同窗口路径与这个 Activity 外壳组合的是同一个页面
         setAppScreenContent {
-            AppSettingsScreen()
+            AppPageContent(AppPage.AppSettings)
         }
     }
 
@@ -247,12 +254,13 @@ internal fun AppSettingsScreen() {
             BackgroundImageCache.withSelectionUpdate { AppSettingsStore.initBackgroundImage(ctx) }
             AppSettingsStore.initHomeStyle(ctx)
             AppSettingsStore.initHomePageEnabled(ctx)
-            AppSettingsStore.initClassicIcon(ctx)
         }
     }
 
     // 侧推进场时首帧放行第 1–5 组，之后每帧补一组；order 超出 last 时直接放行。
-    val staged = rememberStagedCompose(last = 9, foregroundThrough = 5)
+    // 同窗口推入的交接窗口里，首屏末尾两组（导航栏样式、显示首页）从首帧挪到窗口内的前两帧：
+    // 这几帧新页还完全在视口外，首帧少组合两张重卡片；交接提前结束（返回 / 首次布局超时 / 无动画）时当帧补齐。
+    val staged = rememberStagedCompose(last = 9, foregroundThrough = 5, deferredForeground = 2)
 
     MiuixSettingsTheme {
       ProvideEntrance {
@@ -883,13 +891,10 @@ private fun HomeWebUrlDialog(
                 ) { onCustom() }
             }
         },
-        confirmButton = {},
-        dismissButton = {
-            DialogTextButton(
-                text = stringResource(R.string.common_cancel),
-                onClick = onDismiss,
-            )
-        },
+        // 条目式弹窗只留可关闭的「取消」（原空 confirm 槽不占位，不再传空按钮）
+        actions = listOf(
+            DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 
@@ -954,15 +959,11 @@ private fun HomeWebCustomUrlDialog(
                 }
             }
         },
-        confirmButton = {
-            DialogTextButton(text = stringResource(R.string.common_confirm), onClick = confirm)
-        },
-        dismissButton = {
-            DialogTextButton(
-                text = stringResource(R.string.common_cancel),
-                onClick = onDismiss,
-            )
-        },
+        actions = listOf(
+            // 校验不过就留在弹窗里：保持原双按钮时 confirm 的直接触发（不先退场）
+            DialogActionButton(text = stringResource(R.string.common_confirm), role = DialogActionRole.Primary) { confirm() },
+            DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 
@@ -1003,14 +1004,14 @@ private fun ColorPickerDialog(
                 }
             }
         },
-        dismissButton = { DialogTextButton(text = stringResource(R.string.common_cancel), onClick = onDismiss) },
-        confirmButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(R.string.common_confirm),
+                role = DialogActionRole.Primary,
                 enabled = !invalid,
-                onClick = { onConfirm(pickerColor) },
-            )
-        },
+            ) { onConfirm(pickerColor) },
+            DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 

@@ -1,0 +1,416 @@
+From a00a366d83c585a853b0efea24dfe366148083a5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=A4=A4=E5=A4=9C?= <zhouniaolan@qq.com>
+Date: Tue, 8 Dec 2026 00:34:30 +0800
+Subject: [PATCH] Guard scenario reads and jumps against the page bounds
+
+The scenario interpreter trusted the page buffer completely: sl_getc() indexed
+past the end of the page, sl_jmpNear() accepted any address, sl_jmpFar2()
+trusted its address too, the *At readers had no bounds, and the text buffers
+used by message() and sl_getString() had a fixed 512 bytes of room.
+
+That is fine for pages produced by the script compiler, and fatal for pages
+whose text was re-encoded into an encoding the engine does not handle. With GBK
+text inside a build that expects Shift_JIS, bytes in 0xA0..0xDF are taken as
+single-byte half-width kana, the text run ends in the middle of a character,
+and the remaining text bytes are executed as commands. In the sample I have,
+that eventually feeds a dword from the game data to sl_jmpNear(), which then
+reads and executes from an arbitrary address and segfaults.
+
+This change makes the page boundary authoritative:
+
+- track the current page length in sl_sco_size, set when a page is loaded and
+  cleared before the old page can be freed, so a failed load cannot leave a
+  dangling pointer behind;
+- sl_getc() keeps its inline fast path and reports an out-of-range read,
+  naming page, offset and page size, when the stream leaves the page;
+- sl_jmpNear() validates its target; jumping exactly to the end of the page is
+  allowed, because the following read reports the real offset;
+- sl_jmpFar2() validates its address as well, but restarts at the page entry
+  point instead of failing: an out-of-range address there is usually stale save
+  data, and the old code kept going as well;
+- sl_getwAt()/sl_getdAt() use an overflow-safe range check and answer 0 when
+  they run past the page, which is what the old code read from the zero padding
+  that follows a page;
+- sl_getcAt(), which only peeks at the next byte, returns 0 instead of failing:
+  "no next byte" is a legitimate answer for a peek at the end of a page;
+- the text buffers grow with the run instead of overflowing a fixed 512 bytes,
+  and sl_getString()/sl_getConstString() size strbuf on demand;
+- a page that cannot be loaded is reported by sl_init() instead of being used
+  as if it were valid, and the "S380"/"S350" signature reads are guarded by the
+  page length.
+
+Verified on Android 11 (arm64, app 1.76): a GBK re-encoded sample reports
+"scenario jump out of range (page 7, offset 697, address -1801914931, size
+1212)" deterministically (2/2 runs) where it used to crash with SIGSEGV; a
+Shift_JIS sample and this repository's test scenario run unchanged; a UTF-8
+(unicode mode) scenario renders correctly.
+---
+ src/cmd_check.c |  34 ++++++++---
+ src/cmds.c      |   2 +-
+ src/scenario.c  | 150 +++++++++++++++++++++++++++++++++++++++++++-----
+ src/scenario.h  |   9 ++-
+ 4 files changed, 171 insertions(+), 24 deletions(-)
+
+diff --git a/src/cmd_check.c b/src/cmd_check.c
+index 98b0a13..81094f2 100644
+--- a/src/cmd_check.c
++++ b/src/cmd_check.c
+@@ -156,26 +156,42 @@ static void undeferr() {
+ }
+ 
+ static void message(int c0) {
+-	char buf[512];
+-	char *p = buf;
++	// The run length is bounded by the page size, not by a fixed 512 bytes:
++	// a page that decodes into a long run must not overflow a stack buffer.
++	static char *buf;
++	static int cap;
++	int len = 0;
++
++	if (buf == NULL) {
++		cap = 512;
++		buf = malloc(cap);
++		if (buf == NULL)
++			NOMEMERR();
++	}
+ 
+ 	while (c0 == 0x20 || c0 >= 0x80) {
++		if (len + 3 > cap) {  // at most two bytes plus the terminator
++			cap *= 2;
++			buf = realloc(buf, cap);
++			if (buf == NULL)
++				NOMEMERR();
++		}
+ 		if (nact->encoding == UTF8) {
+-			*p++ = (char)c0;
++			buf[len++] = (char)c0;
+ 		} else if (c0 == 0x20) {
+-			*p++ = (char)c0;
++			buf[len++] = (char)c0;
+ 		} else if (c0 >= 0xe0) {
+-			*p++ = (char)c0; *p++ = (char)sl_getc();
++			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+ 		} else if (c0 >= 0xa0) {
+-			*p++ = (char)c0;
++			buf[len++] = (char)c0;
+ 		} else {
+-			*p++ = (char)c0; *p++ = (char)sl_getc();
++			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+ 		}
+ 		c0 = sl_getc();
+ 	}
+ 	sl_ungetc();
+-	if (p != buf) {
+-		*p = '\0';
++	if (len != 0) {
++		buf[len] = '\0';
+ 		sys_addMsg(buf);
+ 	}
+ }
+diff --git a/src/cmds.c b/src/cmds.c
+index 7d0b685..5963099 100644
+--- a/src/cmds.c
++++ b/src/cmds.c
+@@ -100,7 +100,7 @@ void commandSR() {
+ 		if (muscd_getpos(&t, &m, &s, &f)) {
+ 			// System3.5 returns the music number (track_no - 1),
+ 			// while System3.6 and later return the track number.
+-			if (!memcmp(sl_sco, "S350", 4))
++			if (sl_sco_size >= 4 && !memcmp(sl_sco, "S350", 4))
+ 				*var = t - 1;
+ 			else
+ 				*var = t;
+diff --git a/src/scenario.c b/src/scenario.c
+index 3c66f0f..bd64b42 100644
+--- a/src/scenario.c
++++ b/src/scenario.c
+@@ -34,6 +34,7 @@
+ #include "LittleEndian.h"
+ 
+ const uint8_t *sl_sco;
++int sl_sco_size;
+ int sl_page;
+ int sl_index;
+ bool sl_is_s380;
+@@ -44,11 +45,23 @@ static uint8_t *stack_buf;
+ static uint8_t *stack_top;
+ static int stack_size = 1024;
+ 
+-static char strbuf[512];
++static char *strbuf;
++static int strbuf_size;
+ 
+ static dridata *dfile;   // dri object for current page
+ static dridata *datatbl; // dri object for data table
+ 
++/* Makes sure strbuf can hold `used + need` bytes plus a NUL terminator. */
++static void strbuf_reserve(int used, int need) {
++	if (used + need + 1 <= strbuf_size)
++		return;
++	while (used + need + 1 > strbuf_size)
++		strbuf_size = strbuf_size ? strbuf_size * 2 : 512;
++	strbuf = realloc(strbuf, strbuf_size);
++	if (strbuf == NULL)
++		NOMEMERR();
++}
++
+ static void stack_reserve(int size) {
+ 	if (stack_top + size < stack_buf + stack_size)
+ 		return;
+@@ -102,8 +115,11 @@ bool sl_init(void) {
+ 		NOMEMERR();
+ 	
+ 	stack_top = stack_buf;
+-	sl_jmpFar(0);
+-	sl_is_s380 = !memcmp(sl_sco, "S380", 4);
++	if (!sl_jmpFar(0)) {
++		WARNING("cannot load scenario page 0");
++		return false;
++	}
++	sl_is_s380 = sl_sco_size >= 4 && !memcmp(sl_sco, "S380", 4);
+ 
+ 	return true;
+ }
+@@ -120,20 +136,83 @@ int sl_getw(void) {
+ 	return c0 + (c1 << 8);
+ }
+ 
++/*
++ * Error helpers for accesses outside the current scenario page.
++ *
++ * The scenario stream is normally generated by the game's script compiler and
++ * always stays inside the page, so stepping out of it means the page is either
++ * damaged or was re-encoded into an encoding the interpreter cannot handle.
++ * Reading past the page used to yield whatever happened to follow the buffer,
++ * which then got executed as commands and could end in an arbitrary jump.
++ *
++ * These helpers never return: sys_error() shuts the engine down. They still
++ * move sl_index to the end of the page before giving up, so that a caller which
++ * somehow keeps running cannot read the same byte forever.
++ */
++static const char *const out_of_range_hint =
++	"the scenario data may be damaged or re-encoded in an unsupported encoding "
++	"(only Shift_JIS and UTF-8 are supported)";
++
++/* True if `n` bytes starting at `adr` lie inside the current page. */
++static bool in_page(int adr, int n) {
++	return adr >= 0 && sl_sco_size >= n && adr <= sl_sco_size - n;
++}
++
++static void out_of_range(const char *what, int offset, int address, int len) {
++	sl_index = sl_sco_size;
++	if (len > 0)
++		SYSERROR("scenario %s out of range (page %d, offset %d, address %d, %d bytes, size %d); %s",
++			 what, sl_page, offset, address, len, sl_sco_size, out_of_range_hint);
++	SYSERROR("scenario %s out of range (page %d, offset %d, address %d, size %d); %s",
++		 what, sl_page, offset, address, sl_sco_size, out_of_range_hint);
++}
++
++/* Called by sl_getc() in scenario.h when the stream leaves the page. */
++void sl_getc_overrun(void) {
++	out_of_range("read", sl_index, sl_index, 0);
++}
++
++/*
++ * A data read outside the page (sl_getwAt/sl_getdAt) is not fatal: the old
++ * code returned whatever followed the page, which for the common mmap layout
++ * was zero padding, and a game may rely on reading 0 past a data table. Do not
++ * touch the instruction pointer; just answer 0 and report it.
++ */
++static void read_out_of_range(int address, int len) {
++	WARNING("scenario read out of range (page %d, offset %d, address %d, %d bytes, size %d); "
++		"returning 0; %s",
++		sl_page, sl_index, address, len, sl_sco_size, out_of_range_hint);
++}
++
++static void jump_out_of_range(int address) {
++	out_of_range("jump", sl_index, address, 0);
++}
++
+ int sl_getcAt(int adr) {
++	// Peek only; a peek outside the page simply has no next byte.
++	if (sl_sco == NULL)
++		SYSERROR("scenario page is not loaded");
++	if (!in_page(adr, 1))
++		return 0;
+ 	return sl_sco[adr];
+ }
+ 
+ int sl_getwAt(int adr) {
++	if (!in_page(adr, 2)) {
++		read_out_of_range(adr, 2);
++		return 0;
++	}
+ 	int c0 = sl_sco[adr];
+ 	int c1 = sl_sco[adr + 1];
+ 	return c0 + (c1 << 8);
+ }
+ 
+ int sl_getdAt(int adr) {
+-	int c0 = sl_getwAt(adr);
+-	int c1 = sl_getwAt(adr + 2);
+-	return c0 + (c1 << 16);
++	if (!in_page(adr, 4)) {
++		read_out_of_range(adr, 4);
++		return 0;
++	}
++	return sl_getwAt(adr) + (sl_getwAt(adr + 2) << 16);
+ }
+ 
+ int sl_getaddr(void) {
+@@ -143,33 +222,42 @@ int sl_getaddr(void) {
+ }
+ 
+ void sl_ungetc(void) {
+-	sl_index--;
++	if (sl_index > 0)
++		sl_index--;
+ }
+ 
+ const char *sl_getString(char term) {
+ 	int c0;
+-	char *index = strbuf;
++	int len = 0;
+ 
+ 	while ((c0 = sl_getc()) != (int)term) {
+-		*index++ = c0;
++		strbuf_reserve(len, 1);
++		strbuf[len++] = (char)c0;
+ 	}
+-	*index = '\0';
++	strbuf_reserve(len, 1);
++	strbuf[len] = '\0';
+ 	return strbuf;
+ }
+ 
+ const char *sl_getConstString(void) {
+-	char *index = strbuf;
++	int len = 0;
+ 	int c0 = sl_getc();
+ 
+ 	while ((c0 = sl_getc()) != 0) {
+-		*index++ = ((c0 & 0xf0) >> 4) + ((c0 & 0x0f) << 4);
++		strbuf_reserve(len, 1);
++		strbuf[len++] = ((c0 & 0xf0) >> 4) + ((c0 & 0x0f) << 4);
+ 	}
+-	*index = '\0';
++	strbuf_reserve(len, 1);
++	strbuf[len] = '\0';
+ 	return strbuf;
+ }
+ 
+ /* @address */
+ void sl_jmpNear(int address) {
++	// Jumping exactly to the end of the page is allowed: the next read reports
++	// the out-of-range access at its real offset.
++	if ((unsigned)address > (unsigned)sl_sco_size)
++		jump_out_of_range(address);
+ 	sl_index = address;
+ }
+ 
+@@ -178,17 +266,33 @@ void sl_jmpNear(int address) {
+    page = 0~
+ */
+ bool sl_jmpFar(int page) {
++	// Invalidate the current page before touching the archive: from here on the
++	// old buffer may be freed, and a failed load must not leave sl_sco dangling.
++	sl_sco = NULL;
++	sl_sco_size = 0;
++	sl_index = 0;
+ 	if (dfile) {
+ 		ald_freedata(dfile);
++		dfile = NULL;
+ 	}
+ 	
+ 	dfile = ald_getdata(DRIFILE_SCO, page);
+ 	if (dfile == NULL) {
++		sl_page = -1;
+ 		return false;
+ 	}
+ 		
+ 	sl_sco   = dfile->data;
+ 	sl_page  = page;
++	sl_sco_size = dfile->size;
++	if (sl_sco_size < 8) {
++		// Too short to even hold the page header. Report it, but let the caller
++		// decide: this runs before the graphics and audio subsystems are up.
++		WARNING("scenario page %d is too short (%d bytes)", page, sl_sco_size);
++		sl_sco = NULL;
++		sl_sco_size = 0;
++		return false;
++	}
+ 	sl_index = LittleEndian_getDW(sl_sco, 4);
+ 	return true;
+ }
+@@ -198,17 +302,37 @@ bool sl_jmpFar(int page) {
+    page = 1~
+ */
+ bool sl_jmpFar2(int page, int address) {
++	// Same as sl_jmpFar: drop the old page before the archive call can free it.
++	sl_sco = NULL;
++	sl_sco_size = 0;
++	sl_index = 0;
+ 	if (dfile) {
+ 		ald_freedata(dfile);
++		dfile = NULL;
+ 	}
+ 	
+ 	dfile = ald_getdata(DRIFILE_SCO, page);
+ 	if (dfile == NULL) {
+ 		TRACE_MESSAGE("ald_getdata fail\n");
++		sl_page = -1;
+ 		return false;
+ 	}
+ 	sl_sco   = dfile->data;
+ 	sl_page  = page;
++	sl_sco_size = dfile->size;
++	if (sl_sco_size < 8) {
++		WARNING("scenario page %d is too short (%d bytes)", page, sl_sco_size);
++		sl_sco = NULL;
++		sl_sco_size = 0;
++		return false;
++	}
++	if ((unsigned)address > (unsigned)sl_sco_size) {
++		// Mostly stale save data (a save made against different scenario data).
++		// Do not kill the session: restart at the page entry point instead.
++		WARNING("scenario jump out of range (page %d, address %d, size %d); "
++			"restarting at the page entry point", page, address, sl_sco_size);
++		address = LittleEndian_getDW(sl_sco, 4);
++	}
+ 	sl_index = address;
+ 	return true;
+ }
+diff --git a/src/scenario.h b/src/scenario.h
+index dc3213f..a65190f 100644
+--- a/src/scenario.h
++++ b/src/scenario.h
+@@ -58,6 +58,7 @@ extern bool sl_is_s380;
+ 
+ // Use functions below instead of accessing these variables directly.
+ extern const uint8_t *sl_sco; // scenario page buffer
++extern int sl_sco_size;    // size of the current scenario page (in bytes)
+ extern int sl_page;        // current scenario page (0-based)
+ extern int sl_index;       // cureent scenario address
+ 
+@@ -70,6 +71,7 @@ int sl_getwAt(int address);
+ int sl_getcAt(int address);
+ int sl_getaddr(void);
+ void sl_ungetc(void);
++void sl_getc_overrun(void);  // does not return
+ const char *sl_getString(char term);
+ const char *sl_getConstString(void);
+ 
+@@ -105,7 +107,12 @@ void sl_restoreTextSize(uint8_t type, int size);
+ 
+ static inline int sl_getIndex(void) { return sl_index; }
+ static inline int sl_getPage(void) { return sl_page; }
+-static inline int sl_getc(void) { return sl_sco[sl_index++]; }
++static inline int sl_getc(void) {
++	if ((unsigned)sl_index < (unsigned)sl_sco_size)
++		return sl_sco[sl_index++];
++	sl_getc_overrun();  // does not return
++	return 0;
++}
+ 
+ #define TRACE_UNIMPLEMENTED(fmt, ...) \
+ 	sys_message(2, "[UNIMPLEMENTED] " fmt "\n", ##__VA_ARGS__)

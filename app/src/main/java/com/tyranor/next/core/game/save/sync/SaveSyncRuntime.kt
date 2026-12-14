@@ -1,5 +1,6 @@
 package com.tyranor.next.core.game.save.sync
 
+import com.core.xsys4.Xs4AuditActivity
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
@@ -88,7 +89,8 @@ object SaveSyncRuntime {
     fun install(application: Application) {
         val process = processName(application)
         if (process == application.packageName || !process.startsWith(application.packageName + ":")) return
-        if (process == application.packageName + SystemNnnHost.SAVE_VALIDATOR_PROCESS) return
+        if (process == application.packageName + SystemNnnHost.SAVE_VALIDATOR_PROCESS ||
+            process == application.packageName + Xs4AuditActivity.PROCESS_SUFFIX) return
         val hostActivities = HostActivityUriRegistry<Activity>()
         val hostWrite = Mutex()
         val idleSince = java.util.concurrent.atomic.AtomicLong(0L)
@@ -892,7 +894,7 @@ object SaveSyncRuntime {
             )
         }
         if (!supportsManagedSave(game.engine)) return SaveSyncLaunchAdmission.Unmanaged
-        val admission = optionalSaveSyncLaunchAdmission({ WebDavSettingsStore.isEnabled(context) }) {
+        val admission = optionalSaveSyncLaunchAdmission({ game.engine == EngineType.XSYS4 || WebDavSettingsStore.isEnabled(context) }) {
             GameSaveManager(context).resolveSaveLocation(game).directory?.canonicalPath?.let { SAVE_DIRECTORY_KEY_PREFIX + it }
         }
         return if (admission is SaveSyncLaunchAdmission.Directory && needsSystemNnnSaveRebind(context, game, admission.key)) {
@@ -1028,7 +1030,10 @@ object SaveSyncRuntime {
             }
             val activities = packageInfo.activities ?: return@synchronized null
             activities.map { normalizeActivityProcessName(appContext.packageName, it.processName) }
-                .filter { it.startsWith("${appContext.packageName}:") }
+                .filter {
+                    it.startsWith("${appContext.packageName}:") &&
+                        it != appContext.packageName + Xs4AuditActivity.PROCESS_SUFFIX
+                }
                 .toSet()
                 .also { cachedSecondaryActivityProcessNames = it }
         }

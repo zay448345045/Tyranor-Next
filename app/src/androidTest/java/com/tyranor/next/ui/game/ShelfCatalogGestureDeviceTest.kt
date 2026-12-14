@@ -415,7 +415,6 @@ class ShelfCatalogGestureDeviceTest {
                             onDismissRequest = {},
                             title = { Text("Runtime Settings") },
                             text = { Text("Leaf body") },
-                            confirmButton = {},
                         )
                         // 模拟 ShelfBook.kt 的 key(leaf) 渲染层：每次宿主重建后 ShelfBookLeaf 都是全新对象
                         pages.leaves.forEach { leaf ->

@@ -2,6 +2,7 @@ package com.tyranor.next.ui.common.notice
 
 import android.graphics.BlurMaskFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Animatable
@@ -78,12 +79,10 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tyranor.next.R
 import com.tyranor.next.theme.AppThemeColors
-import com.tyranor.next.theme.NoticeLightCapsuleBackground
-import com.tyranor.next.theme.NoticeLightCapsuleContent
-import com.tyranor.next.theme.NoticeLightCapsuleFailure
-import com.tyranor.next.theme.NoticeDarkCapsuleBackground
-import com.tyranor.next.theme.NoticeDarkCapsuleContent
-import com.tyranor.next.theme.NoticeDarkCapsuleFailure
+import com.tyranor.next.theme.NoticeCapsuleStyle
+import com.tyranor.next.theme.glassBorder
+import com.tyranor.next.theme.glassEdgeStroke
+import com.tyranor.next.theme.noticeCapsuleStyle
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.MotionSprings
@@ -155,7 +154,7 @@ private fun rememberHostEntry(cover: Boolean): NoticeHostEntry {
  * - **按住**：放大 1.04、轻微跟手（朝手指偏 ≤ 4dp）、按住点发光；按住期间暂停计时，松手后至少再留约 0.8 秒。
  * - **手势**：往上甩 / 上拉过 24dp 收起；往下拉被橡皮筋拉住；轻点收起；其余区域的触摸完全穿透。
  * - **收起**：独立于展开，190ms 轻收（缩 3.5%）、上移 18dp、淡出。
- * - **配色**：按主题深浅取反色——浅色类主题（默认浅色、白雾玻璃）黑胶囊白字，深色类（深色外观、复古玻璃）白胶囊黑字；不做玻璃。
+ * - **配色与材质**：跟随当前外观主题与深浅色组件材质（默认浅色 / 默认深色 / 复古玻璃 / 白雾玻璃，见 [noticeCapsuleStyle]）。
  */
 @Composable
 private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice) {
@@ -199,16 +198,21 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
         }
     }
 
-    val colors = noticeColors()
+    val style = rememberNoticeStyle()
     val islandW = with(density) { ISLAND_WIDTH.toPx() }
     val islandH = with(density) { ISLAND_HEIGHT.toPx() }
+    val shadowClipPath = remember { Path() }
     // 模糊遮罩半径与高斯 σ 的换算同 Skia：σ = 0.57735 × 半径 + 0.5
     val shadowPaints = remember(density) {
-        SHADOW_LAYERS.map { layer ->
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                val sigma = layer.sigmaDp * density.density
-                maskFilter = BlurMaskFilter(((sigma - 0.5f) / 0.57735f).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+        if (Build.VERSION.SDK_INT >= BLUR_MASK_MIN_SDK) {
+            SHADOW_LAYERS.map { layer ->
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val sigma = layer.sigmaDp * density.density
+                    maskFilter = BlurMaskFilter(((sigma - 0.5f) / 0.57735f).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+                }
             }
+        } else {
+            emptyList()
         }
     }
     Box(
@@ -227,9 +231,10 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
                         .graphicsLayer { alpha = smoothstep(0.12f, 0.6f, NoticeCenter.appear) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 内容替换独立于整条提示的进出场：图标 + 文字模糊交叉替换，尺寸过渡由 AnimatedContent 自带
+                    // 内容替换独立于整条提示的进出场：图标 + 文字模糊交叉替换，尺寸过渡由 AnimatedContent 自带；
+                    // NoticeRow 内部独立订阅主题材质，避免 AnimatedContent 缓存的旧闭包在实时换肤时冻结旧色。
                     BlurCrossfade(targetState = last, contentKey = { it.id }, contentAlignment = Alignment.CenterStart) { notice ->
-                        NoticeRow(notice, colors)
+                        NoticeRow(notice)
                     }
                 }
             },
@@ -258,21 +263,41 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
                 .shakeOnTrigger(shakeTrigger, amplitude = if (last.kind == AppNotice.Kind.Failure) 6.dp else 3.dp)
                 // 柔和投影：整颗胶囊的高斯模糊，两层（参数是从 mochi 原版录屏逐像素量出来再拟合的：边缘约 9%，
                 // 一层贴边的小阴影 + 一层往外一直衰减到约 25dp 的大光晕、略往下偏）。系统按光源算的阴影底边一道实影，又硬又重；
-                // 叠几层不同大小的圆角矩形则是线性衰减，会有一圈圈的环（用户反馈过「分层太强、很怪」）
+                // 叠几层不同大小的圆角矩形则是线性衰减，会有一圈圈的环（用户反馈过「分层太强、很怪」）。
+                // 先 clipOutPath 裁除胶囊内部区域，避免复古玻璃半透面与 ModulateAlpha 淡入淡出时内部透出阴影压暗。
                 .drawBehind {
-                    if (Build.VERSION.SDK_INT >= BLUR_MASK_MIN_SDK) {
-                        val r = size.height / 2f
+                    val shadowColor = style.shadow
+                    if (shadowColor != null && Build.VERSION.SDK_INT >= BLUR_MASK_MIN_SDK && size.width > 0f && size.height > 0f) {
+                        val r = minOf(size.width, size.height) / 2f
                         drawIntoCanvas { canvas ->
-                            for (i in SHADOW_LAYERS.indices) {
-                                val layer = SHADOW_LAYERS[i]
-                                val paint = shadowPaints[i]
-                                paint.color = colors.shadow.copy(alpha = layer.alpha).toArgb()
-                                val dy = layer.dyDp.dp.toPx()
-                                canvas.nativeCanvas.drawRoundRect(0f, dy, size.width, size.height + dy, r, r, paint)
+                            val native = canvas.nativeCanvas
+                            val saveCount = native.save()
+                            try {
+                                shadowClipPath.rewind()
+                                shadowClipPath.addRoundRect(0f, 0f, size.width, size.height, r, r, Path.Direction.CW)
+                                native.clipOutPath(shadowClipPath)
+                                for (i in SHADOW_LAYERS.indices) {
+                                    val layer = SHADOW_LAYERS[i]
+                                    val paint = shadowPaints[i]
+                                    paint.color = shadowColor.copy(alpha = layer.alpha).toArgb()
+                                    val dy = layer.dyDp.dp.toPx()
+                                    native.drawRoundRect(0f, dy, size.width, size.height + dy, r, r, paint)
+                                }
+                            } finally {
+                                native.restoreToCount(saveCount)
                             }
                         }
                     }
                 }
+                .then(
+                    style.border?.let { border ->
+                        if (AppThemeColors.isGlass) {
+                            Modifier.glassBorder(CircleShape, color = border)
+                        } else {
+                            Modifier.glassEdgeStroke(CircleShape, color = border)
+                        }
+                    } ?: Modifier,
+                )
                 .clip(CircleShape)
                 // 命中跟随绘制的胶囊；在窗口坐标下累计位移，胶囊跟手移动不会抵消手势。
                 .onPlaced { touchCoordinates[0] = it }
@@ -322,14 +347,14 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
                         }
                     }
                 }
-                .background(colors.container)
+                .background(style.container)
                 // 按住点发光：画在底色之上、内容之下
                 .drawBehind {
                     val k = pressK.value
-                    if (k > 0.01f) {
+                    if (k > 0.01f && size.width > 0f && size.height > 0f) {
                         drawRect(
                             brush = Brush.radialGradient(
-                                colors = listOf(colors.glow.copy(alpha = colors.glow.alpha * k), Color.Transparent),
+                                colors = listOf(style.glow.copy(alpha = style.glow.alpha * k), Color.Transparent),
                                 center = pointer,
                                 radius = maxOf(size.width, size.height) * 0.9f,
                             ),
@@ -350,14 +375,15 @@ private fun NoticeSurface(modifier: Modifier, draw: NoticeDrawing, last: Notice)
     }
 }
 
-/** 胶囊里的一条内容：图标 + 文字（随胶囊的深浅取色）。 */
+/** 胶囊里的一条内容：图标 + 文字（在自身作用域内订阅当前主题材质以响应实时换肤）。 */
 @Composable
-private fun NoticeRow(notice: Notice, colors: NoticeColors) {
+private fun NoticeRow(notice: Notice) {
+    val style = rememberNoticeStyle()
     val (iconRes, tint) = when (notice.kind) {
-        AppNotice.Kind.Success -> R.drawable.ic_notice_success to colors.content
-        AppNotice.Kind.Failure -> R.drawable.ic_notice_failure to colors.failure
-        AppNotice.Kind.Limit -> R.drawable.ic_notice_limit to colors.content.copy(alpha = 0.78f)
-        else -> R.drawable.ic_notice_info to colors.content
+        AppNotice.Kind.Success -> R.drawable.ic_notice_success to style.content
+        AppNotice.Kind.Failure -> R.drawable.ic_notice_failure to style.failure
+        AppNotice.Kind.Limit -> R.drawable.ic_notice_limit to style.content.copy(alpha = NOTICE_LIMIT_ICON_ALPHA)
+        else -> R.drawable.ic_notice_info to style.content
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -375,7 +401,7 @@ private fun NoticeRow(notice: Notice, colors: NoticeColors) {
             Text(
                 text = notice.text,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.content,
+                color = style.content,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -383,31 +409,17 @@ private fun NoticeRow(notice: Notice, colors: NoticeColors) {
     }
 }
 
-/** 胶囊配色（见 [NoticeSurface]）：浅色类主题黑胶囊白字，深色类主题白胶囊黑字。 */
-private class NoticeColors(
-    val container: Color,
-    val content: Color,
-    val failure: Color,
-    val glow: Color,
-    val shadow: Color,
-)
-
 @Composable
-private fun noticeColors(): NoticeColors {
-    // 深色外观 / 复古玻璃（深色背景）→ 白胶囊；默认浅色 / 白雾玻璃 → 黑胶囊
-    val whiteCapsule = AppThemeColors.isDark || AppThemeColors.isGlass
-    return remember(whiteCapsule) {
-        if (whiteCapsule) {
-            NoticeColors(
-                NoticeLightCapsuleBackground, NoticeLightCapsuleContent, NoticeLightCapsuleFailure,
-                Color.Black.copy(alpha = 0.10f), Color.Black,
-            )
-        } else {
-            NoticeColors(
-                NoticeDarkCapsuleBackground, NoticeDarkCapsuleContent, NoticeDarkCapsuleFailure,
-                Color.White.copy(alpha = 0.20f), Color.Black,
-            )
-        }
+private fun rememberNoticeStyle(): NoticeCapsuleStyle {
+    val appearanceStyle = AppThemeColors.appearanceStyle
+    val isDark = AppThemeColors.isDark
+    val supportsBlurShadow = Build.VERSION.SDK_INT >= BLUR_MASK_MIN_SDK
+    return remember(appearanceStyle, isDark, supportsBlurShadow) {
+        noticeCapsuleStyle(
+            style = appearanceStyle,
+            isDark = isDark,
+            supportsBlurShadow = supportsBlurShadow,
+        )
     }
 }
 
@@ -490,6 +502,7 @@ internal class NoticeDrag {
 }
 
 private const val BOUNCE_SCALE = 1.05f
+internal const val NOTICE_LIMIT_ICON_ALPHA = 0.78f
 private const val SHAKE_DELAY_MILLIS = 120L
 
 /** 灵动岛尺寸（收起时的「岛」）。 */

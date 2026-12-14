@@ -50,6 +50,10 @@ BOOK_SHARED_FUNCTIONS = {
         "KrkrOnlinePatchContent",
         "PatchEntryCard",
     ),
+    "ui/patch/GamePatchActivity.kt": (
+        "GamePatchDialog",
+        "GamePatchContent",
+    ),
     "ui/settings/PerGameSettingsScreen.kt": (
         "PerGameSettingsDialog",
         "PerGameSettingsView",
@@ -122,7 +126,7 @@ FORBIDDEN_BOOK_GLOBAL_STYLES = (
     (re.compile(r"\b(?:MiuixCard|MiuixCardDefaults|CardDefaults)\b"), "书页或共用正文中不得直接构造 MiuixCard/Card，请改用会自动切为纸墨分隔的 AppSectionCard"),
     (re.compile(r"(?<![.\w])Card\s*[({]"), "书页或共用正文中不得直接绘制 Material Card() 色块，请改用 AppSectionCard"),
     (re.compile(r"\bMiuixTheme\.colorScheme\.surfaceContainer\w*"), "书页或共用正文中不得直接引用 Miuix surfaceContainer 底色作卡片块，请改用 AppSectionCard"),
-    (re.compile(r"(?<![.\w])(?:TextButton|OutlinedButton|FilledTonalButton|ElevatedButton|Button)\s*[({]"), "书页或共用正文中不得使用全局 Material 按钮，请改用会自动适配书卷样式的 NoRippleButton / DialogTextButton / NoRippleTextButton"),
+    (re.compile(r"(?<![.\w])(?:TextButton|OutlinedButton|FilledTonalButton|ElevatedButton|Button)\s*[({]"), "书页或共用正文中不得使用全局 Material 按钮，请改用会自动适配书卷样式的 DialogActionButton / NoRippleButton / NoRippleTextButton"),
 )
 
 

@@ -1,5 +1,7 @@
 package com.tyranor.next.core.updater
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.os.Build
@@ -120,6 +122,7 @@ object GitHubUpdateChecker {
             }
         }.getOrElse { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
+            AppDiagnostics.record(AppDiagnosticOperation.UPDATE, "CHECK", error = error)
             val localizedContext = AppLocaleController.wrap(context)
             UpdateCheckResult.Failed(error.message ?: localizedContext.getString(R.string.update_network_failed))
         }

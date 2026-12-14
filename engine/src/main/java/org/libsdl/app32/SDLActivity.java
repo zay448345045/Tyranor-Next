@@ -1,5 +1,7 @@
 package org.libsdl.app32;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
 import android.app.Activity;
 import android.app.UiModeManager;
 import android.content.ClipboardManager;
@@ -348,7 +350,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         if (mBrokenLibraries) {
             mSingleton = this;
-            SdlMessageBox.showStartupError(this, errorMsgBrokenLib);
+            SdlMessageBox.showStartupError(this, errorMsgBrokenLib, startupFailureCode());
             return;
         }
 
@@ -879,6 +881,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     // C functions we call
     public static native String nativeGetVersion();
     public static native int nativeSetupJNI();
+    protected EngineHostDiagnostic startupFailureCode() {
+        return EngineHostDiagnostic.ENGINE_SDL_LIBRARY_SETUP_FAILED;
+    }
+
     public static native int nativeRunMain(String library, String function, Object arguments);
     public static native void nativeLowMemory();
     public static native void nativeSendQuit();
@@ -1657,9 +1663,10 @@ class SDLMain implements Runnable {
     @Override
     public void run() {
         // Runs SDL_main()
-        String library = SDLActivity.mSingleton.getMainSharedObject();
-        String function = SDLActivity.mSingleton.getMainFunction();
-        String[] arguments = SDLActivity.mSingleton.getArguments();
+        SDLActivity host = SDLActivity.mSingleton;
+        String library = host.getMainSharedObject();
+        String function = host.getMainFunction();
+        String[] arguments = host.getArguments();
 
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
@@ -1669,7 +1676,8 @@ class SDLMain implements Runnable {
 
         Log.v("SDL", "Running main function " + function + " from library " + library);
 
-        SDLActivity.nativeRunMain(library, function, arguments);
+        int status = SDLActivity.nativeRunMain(library, function, arguments);
+        if (status != 0) EngineHostDiagnostic.ENGINE_NATIVE_MAIN_RETURNED_NONZERO.record(host, new DiagnosticDetails(status));
 
         Log.v("SDL", "Finished main function");
 

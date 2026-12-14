@@ -112,6 +112,11 @@ public final class SdlMessageBox {
     }
 
     public static void showStartupError(Activity activity, String error) {
+        showStartupError(activity, error, EngineHostDiagnostic.ENGINE_SDL_LIBRARY_SETUP_FAILED);
+    }
+
+    public static void showStartupError(Activity activity, String error, EngineHostDiagnostic diagnostic) {
+        diagnostic.record(activity);
         String detail = EngineUiText.localizedContext(activity)
                 .getString(R.string.engine_sdl_start_failed_detail, error);
         KrDialogStyle.showMessageBox(activity, EngineUiText.get(activity, R.string.engine_launch_failed),

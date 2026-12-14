@@ -34,6 +34,9 @@ _Avoid_: 把 sena-rs 当作外置模块、完整 SoftPAL 支持
 AliceSoft 的两代引擎，各为独立的引擎类型（XSYS35 对应 System 3.x，XSYS4 对应 System 4）：目录特征、启动参数与设置互不相同，不合并为一类。
 _Avoid_: System3/4、AliceSoft 引擎
 
+**System4 旧壳存档**:
+原 xsystem4-android 保存的游戏进度与附属数据，可合并到 Tyranor Next 当前生效的 System4 存档目录。合并保留源档与同名现有档。
+
 **SystemNNN（SYSTEMNNN）**:
 由 tinyan 开发的视觉小说引擎家族。Tyranor Next 的内置实现由 Emberfall 承载。
 _Avoid_: Emberfall 独立播放器、第三方运行时模块
@@ -69,6 +72,14 @@ _Avoid_: 未识别游戏、未知引擎游戏
 **ShiinaRio 引擎（EngineType.SHIINARIO）**:
 使用 WARC 封包的视觉小说引擎，由独立的 OpenShiina 宿主 APK 在 Tyranor Next 中承载。
 _Avoid_: 把 OpenShiina 当作引擎名
+
+**AGE 引擎（EngineType.AGE）**:
+Eushully（エウシュリー）的 System4 / AGE 引擎系列（根目录含 `SYS4INI.BIN` `S4IC` 目录与 `.ALF` 封包）；由独立外置宿主 APK `com.tyranor.next.age`（`SIRENA-Core/Tyranor-Next-AGE` 承载 `OpenMaidEngine`）运行，并与内置 AliceSoft 的 `System4`（`EngineType.XSYS4`）完全独立。
+_Avoid_: 与 AliceSoft System4（`XSYS4`）混淆、把 OpenMaidEngine 直接当作终端显示名
+
+**Minori 引擎（EngineType.MINORI）**:
+minori（Musica / PAZ）视觉小说引擎，扫描层按根目录 `scr.paz` + 至少 2 个伴生核心 `.paz` 封包与 PAZ（v1+ / v0）头部结构通用识别；由独立外置宿主 APK `com.tyranor.next.minori`（`SIRENA-Core/Tyranor-Next-Minori` 承载 ReMinori）运行，主 App 不维护作品清单，按[启动协议](docs/Minori宿主启动协议.md)启动，能否运行由宿主判定。
+_Avoid_: 把 ReMinori 直接当作终端显示名、在主 App 按作品名单限制启动
 
 **第三方 APK 运行时模块（Third-party APK Runtime Module）**:
 用户自行安装、以 `com.tyranor.runtime.` 包名前缀并声明 `com.tyranor.runtime.action.LAUNCH` 的独立 APK，接收游戏文件夹路径自行运行游戏。主 App 负责发现、启用、扫描与交棒，并按模块可选声明提供单游戏配置及游戏目录内的统一存档管理。
@@ -115,6 +126,10 @@ _Avoid_: Chrome、NW.js 环境
 **TynMV / TynMZ**:
 RPG Maker MV / MZ 在 TyranorNext 中重新实现的引擎版本代号（TynMV-0.1/0.2、TynMZ-0.1/0.2），区别于原逆向内置的网页壳版本；同一引擎的小版本是**取代关系而非并列可选项**，`TynMZ-0.2` 即当前的 MZ 实现。展示与存储规则的细节见 `SPEC.md`。
 _Avoid_: v0/v1/v2（旧编号）
+
+**Steam 客户端兼容**:
+TynMV-0.2 / TynMZ-0.2 会话的可选开关（默认关闭），在游戏脚本求值阶段模拟 Steam 桌面环境，使依赖 Steamworks（greenworks）的所有权检查放行；会话存档仍按本应用的方式保存、不改为本地文件存档。
+_Avoid_: Steam 破解、正版绕过、greenworks 插件
 
 **引擎内核（Kernel）**:
 同一引擎家族下的可替换底层运行时（KiriKiri 家族：Kirikiroid2 与 krkrsdl3），可在引擎设置中选择。
@@ -335,7 +350,7 @@ _Avoid_: 玻璃（单独出现时指本档）
 _Avoid_: 乳白玻璃（旧显示名）、Milk glass（旧英文名）
 
 **工具页（Tools Page）**:
-主导航中的一级页面，集中提供 Kirikiroid2 原生界面、解包/封包、WebDAV 存档同步、输入与手柄、引擎模块管理及隐私管理设置入口。
+主导航中的一级页面，集中提供 Kirikiroid2 原生界面、解包/封包、WebDAV 存档同步、输入与手柄、模块管理（引擎模块管理横幅，显示发现模块数量）、隐私管理设置及日志诊断工具入口。
 _Avoid_: 妙妙工具侧边栏、工具抽屉
 
 **平板侧栏（Side Rail）**:
@@ -421,15 +436,15 @@ _Avoid_: SD 卡存档互通、自动迁移、ZIP 存档镜像
 _Avoid_: 备份
 
 **标准存档格式 / Tyranor 存档格式（RPG Maker MV/MZ）**:
-同一份存档内容的两种文件名形态：标准格式（JoiPlay/PC 兼容，`global|config|fileN` + `.rpgsave`/`.rmmzsave`）与 Tyranor 格式。MV 的 Tyranor 格式为引擎确定性哈希名 `key_<sha256(键)>.bin`（键如 `RPG File3`）；legacy 名 `RPG FileN.bin` 引擎读取时优先但仍兼容。MZ 的键为纯 ASCII（`fileN`），引擎固定读写 `fileN.bin`，**不能**用哈希名。二者内容字节级一致、仅文件名不同；哈希名键空间有限，导出可反解回标准名。
+同一份存档内容的两种文件名形态：标准格式（JoiPlay/PC 兼容，`global|config|fileN` + `.rpgsave`/`.rmmzsave`）与 Tyranor 格式。MV 的 Tyranor 格式为引擎确定性哈希名 `key_<sha256(键)>.bin`（键如 `RPG File3`）；legacy 名 `RPG FileN.bin` 引擎读取时优先但仍兼容。MZ 的键为纯 ASCII（`fileN`），引擎固定读写 `fileN.bin`，**不能**用哈希名。二者在 MV 下内容字节级一致、仅文件名不同；MZ 的标准侧是 deflate 流而引擎侧是明文 JSON（启动转化时解压，导出标准格式 ZIP 时反向编码为 deflate）。哈希名键空间有限，导出可反解回标准名。同一槽位的副本名（`file1_1.rpgsave` 等 `_N` 后缀，由转化/同步留底产生）仍属该槽位，不是新的存档位。
 _Avoid_: 编码
 
 **存档格式转化（RPG Maker MV/MZ）**:
-启动 MV/MZ 时若在**引擎生效的存档目录**（独立存档关闭为 `<游戏根>/savedata`，开启为应用外部目录，与 engine 宿主 resolveSaveDirectory 同源；另兼容历史 `Savedata/`）检测到标准格式存档，询问用户后按文件名映射纯改名（不重编码）为 Tyranor 格式并写回生效目录；目标已存在则跳过不覆盖，源文件移入其所在目录的 `original/` 留底，不可反解的哈希存档保留原名。仅在应用层实现（engine 存档读写不变）。
+启动 MV/MZ 时若在**引擎生效的存档目录**（独立存档关闭为 `<游戏根>/savedata`，开启为应用外部目录，与 engine 宿主 resolveSaveDirectory 同源；另兼容历史 `Savedata/`）检测到标准格式存档，询问用户后按文件名映射转化为 Tyranor 格式并写回生效目录：MV 纯改名，MZ 解压为明文 JSON；目标已存在且引擎可读则跳过不覆盖，不可读目标（0 字节、MZ deflate/截断明文、超过引擎 8 MiB、0 字节 legacy 目标）先留底再重写，源文件移入其所在目录的 `original/` 留底，不可反解的哈希存档保留原名。同一槽位存在规范名与 `_N` 副本时按槽位整体处理：规范名优先（PC/JoiPlay 只读它），只有副本时取修改时间较新者作代表，其余副本一并移入 `original/` 并保持 `_1`/`_2` 连续编号。仅在应用层实现（engine 存档读写不变）。
 _Avoid_: 转码、迁移（迁移专指目录位置变更）、写死 `<游戏根>/savedata`（独立存档默认开启，写死会让功能在默认配置下失效）
 
 **存档互通（Save Interop）**:
-开启后 MV/MZ 的存档在「标准侧 `<内容根>/save`」与「Tyranor 侧生效存档目录」（独立存档开关决定，检测/转化/同步三处同源）间双向自动同步：启动前与回到前台各同步一次（退出后 500ms 强杀进程、无回调，故以前台兜底并等待会话进程退出）。标准侧兼容 `save` / `Save` 两种拼写（同槽位内容一致视为等价副本，不一致把未选中副本隔离进 `deleted/`）；导入压缩包会剥掉外层文件夹包装。逐槽位较新者胜，mtime 相同须内容哈希一致才跳过；Tyranor 侧已删除的槽位把标准侧对应文件移入 `<标准侧>/deleted/`；标准侧缺失则重新导出。以应用私有同步清单区分「新建」与「已删除」，清单损坏即中止同步（不做任何文件改动）。由全局/单游戏开关控制，默认关。
+开启后 MV/MZ 的存档在「标准侧 `<内容根>/save`」与「Tyranor 侧生效存档目录」（独立存档开关决定，检测/转化/同步三处同源）间双向自动同步：启动前与回到前台各同步一次（退出后 500ms 强杀进程、无回调，故以前台兜底并等待会话进程退出）。标准侧兼容 `save` / `Save` 两种拼写（同槽位内容一致视为等价副本；跨目录的两个规范名内容不一致时把未选中那份隔离进 `deleted/`）；`_N` 副本按同槽位识别，代表文件取规范名优先、无规范名时取较新副本，同步后会在标准侧补一份规范名（PC/JoiPlay 只按规范名读档）；常规双向同步下同目录内内容不同的副本保留原位、不当作跨目录冲突隔离（手动选择版本时对齐仍会覆盖并留底），Tyranor 侧删除槽位时标准侧该槽位的全部副本归入 `deleted/`。导入压缩包会剥掉外层文件夹包装。逐槽位较新者胜，mtime 相同须内容哈希一致才跳过；Tyranor 侧已删除的槽位把标准侧该槽位全部副本移入 `<标准侧>/deleted/`；标准侧缺失则重新导出。以应用私有同步清单区分「新建」与「已删除」，清单损坏即中止同步（不做任何文件改动）；清单同时记录生效存档目录，独立存档开关切换后按新目录首次同步（导入而非删除）。同步不转码：MZ 从标准侧写入引擎的 deflate 目标需再走一次转化才可读，引擎明文导出到标准侧的 `.rmmzsave` 也需「导出标准格式 ZIP」才能被 PC 读取。由全局/单游戏开关控制，默认关。
 _Avoid_: 备份（与存档镜像不同）
 
 **存档版本（Save Version）**:
@@ -488,6 +503,22 @@ _Avoid_: 游戏扫描（EngineScanner 语义）
 SAF `content://` 无法映射真实路径时，把输入拷入 `cacheDir/archive_staging` 中转、解包产物再写回目录树的桥接机制；页首清一次陈旧暂存。
 _Avoid_: 缓存（泛化）
 
+**游戏目录补丁（Game Directory Patch）**:
+把补丁包里的文件写进 System35 / System4 游戏目录而不改引擎的一层覆盖，一个游戏同一时刻只有一份。
+_Avoid_: 补丁 overlay（那是 KiriKiri 的虚拟 patch.tjs overlay）、MOD、汉化包（只描述用途，不是机制）
+
+**补丁预演（Patch Plan）**:
+安装补丁前对补丁包做的一次只读核算：每个文件是覆盖还是新增、落在哪里，以及路径与落点是否可用。
+_Avoid_: 预演（泛化）、预览（界面语义）、试安装
+
+**补丁进度日志（Patch Journal）**:
+游戏目录里记录「哪些路径已经动过、动到哪一步」的清单，中断后按它回滚与续做。行首字母表示行类型：`B` 备份步骤已登记、`W` 已开始写入、`R` 已开始还原（这三类是文件步骤，同一路径取最远的一步）；`D` 本次新建的目录、`P` 新增文件的独占占位（**参与文件步骤排序，位于 `B` 与 `W` 之间**：只记到 `P` 时回滚据它识别并清除空占位）、`F` 原件身份（**在删除目标、移回原件之前写入，单有 `F` 不能证明原件已复位**）、`T` 即将删除的目标身份（存在三种格式：旧版三列 `路径\tsize\tmtime`；目标缺失标记 `路径\t-\t-`；新版四列 `路径\tsize\tmtime\t指纹`，第四列是**前 64 KiB 的采样指纹**、不是完整文件哈希，读取时三列与四列都兼容）（`F`/`T` 后跟制表符分隔的字节数与 mtime，`T` 的 `-\\t-` 表示当时该落点不存在；这四类不参与「最远步骤」判定）。两条路径的范围不同：安装回滚只处理日志里已记录的目标，没进日志的路径一律不碰；卸载续做则还会处理安装记录里尚未进入日志的文件——它可以还原或删除这些文件（它们属于这份安装），因此「一律不碰」只适用于安装回滚。`B` 只表示备份步骤已登记，此时原文件可能还没改名，排查时要同时看原路径与 `.vanilla.bak`。
+_Avoid_: 账本（那是安装记录 `.hub-mod-v1.json`）、事务日志（泛指数据库）、回滚日志（只说了一半）
+
+**补丁收尾（Patch Recovery）**:
+进入补丁管理页时把上次中断的安装回滚或卸载续做完；游戏正在运行时只读记录、不写盘，留到退出后。
+_Avoid_: 自动修复、回滚（只说安装那一半）
+
 **KSD mode-2 隐性解码**:
 XP3 小条目解包时顺带解开 Kirikiri KSD mode-2 内层包裹（`FE FE 02 FF FE` 头），使导出脚本文本可直接编辑；krkrsdl3 引擎 TextStream 原生支持该包裹，解开与否不影响游戏运行，无独立入口。
 _Avoid_: KSD 解包功能（不存在独立功能）
@@ -499,11 +530,19 @@ _Avoid_: KSD 解包功能（不存在独立功能）
 _Avoid_: 调试数据（指尺寸与接入状态诊断时）、CPU 耗时冒充 GPU 耗时
 
 **功能跳转条目（AppNavItem）**:
-统一的「功能跳转列」组件（左侧图标 + 标题/摘要 + 右箭头），禁止手写 Row/Column 拼装；页面条目容器用 NavWhite（灰底白卡），弹窗内条目传 DialogItemSurface（与弹窗背景反色，玻璃风格下为亮玻璃面）。
+统一的「功能跳转列」组件（左侧图标 + 标题/摘要 + 右箭头），禁止手写 Row/Column 拼装；页面条目容器用 NavWhite（灰底白卡），弹窗内条目传 DialogItemSurface（与弹窗背景反色，玻璃风格下为亮玻璃面）。工具页的独立入口卡不使用本组件，见功能入口卡。
 _Avoid_: ListItem、手写条目
 
+**功能入口卡（FeatureEntryCard）**:
+工具页单条功能入口的卡片组件：主题色色块图标 + 标题，右侧同一图标的低透明度放大装饰向右出血、由卡片圆角裁切；整卡按压反馈，不带右箭头。设置与关于应用页的独立入口卡仍用 SettingsEntryCard。
+_Avoid_: 手写入口卡
+
+**横幅入口卡（BannerEntryCard）**:
+工具页置顶的单条横幅入口卡：左上主题色色块图标与大标题、其下状态文案（发现模块数量）与摘要，右下为同一图标的低透明度放大装饰出血；整卡按压反馈。
+_Avoid_: 英雄卡、大卡片
+
 **二级字号规范**:
-条目正文用 bodyMedium（小字号），标题用 titleMedium Bold（标题字号）；QuickLaunchCard 游戏名因带背景封面与暗色蒙层豁免，用 titleLarge Bold。
+条目正文用 bodyMedium（小字号），标题用 titleMedium Bold（标题字号）；QuickLaunchCard 游戏名因带背景封面与暗色蒙层豁免，用 titleLarge Bold；工具页置顶横幅卡以标题为视觉重心，标题同样豁免为 titleLarge Bold。
 _Avoid_: 随意字号、item 用 title
 
 **标签栏（SlidingTabRow）**:
@@ -561,8 +600,12 @@ _Avoid_: extras 约定、Intent 协议
 _Avoid_: 错误字符串、返回值文案
 
 **页面宿主（AppScreenActivity / AppScreenScaffold）**:
-二级页面共用的界面宿主，统一页面的语言、主题、背景、系统栏与退出行为。
+二级页面共用的界面宿主，统一页面的语言、主题、背景、系统栏与退出行为；`AppScreenScaffold` 只提供环境（语言 / 主题 / 动效宿主 / 应用锁门），页面本体由 `AppScreenPage` 提供。
 _Avoid_: BaseActivity、Scaffold 壳
+
+**同窗口二级页栈（PageStackHost）**:
+把已迁移的二级页面画在 `MainActivity` 同一窗口内的页面栈：每层有自己的生命周期、ViewModel 存储与 `rememberSaveable` 状态，侧推位移、下层压暗翻折与「被盖住即停止绘制」复刻独立窗口的转场与生命周期序列。未迁移的页面仍走独立 Activity。
+_Avoid_: 单 Activity 架构、Fragment 栈、导航图、路由表
 
 **FIFO 持久化命令队列**:
 两道串行队列：MainLibraryViewModel 的 Channel 队列串行化 UI 发起的游戏库命令（扫描/删除/搜索等），避免组合期磁盘读写与后发覆盖先发；GameLibraryRepository.writeScope 单线程写队列是所有持久化写（含 GameLibraryFacade 的同步门面写）的唯一落库串行化保证点。

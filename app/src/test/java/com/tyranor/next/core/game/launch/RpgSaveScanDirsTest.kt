@@ -4,6 +4,7 @@ import com.tyranor.next.core.game.save.RpgSaveFormat
 import com.tyranor.next.core.game.save.RpgSaveFormatConverter
 import com.tyranor.next.core.engine.EngineType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -199,5 +200,38 @@ class RpgSaveScanDirsTest {
         val detection = RpgSaveFormat.detectInDirs(dirs, EngineType.RPG_MV)
 
         assertEquals(2, detection.convertibleCount)
+    }
+
+    @Test
+    fun endToEndConvertsCopySuffixedSavesFromWwwSaveIntoSavedata() {
+        // 复现用户场景：标准目录只剩 `_N` 副本（file1_1.rpgsave 等），也必须全部转化并归置
+        val root = mvGameRoot()
+        val savedata = root.resolve("savedata").apply { mkdirs() }
+        val wwwSave = root.resolve("www/save").apply { mkdirs() }
+        wwwSave.resolve("global_1.rpgsave").writeText("GLOBAL")
+        wwwSave.resolve("file21_1.rpgsave").writeText("FILE21")
+        wwwSave.resolve("file21_2.rpgsave").writeText("FILE21")
+
+        val dirs = EngineLauncher.buildRpgSaveScanDirs(root.absolutePath, savedata, scoped = false)
+        val detection = RpgSaveFormat.detectInDirs(dirs, EngineType.RPG_MV)
+        assertEquals(2, detection.convertibleCount)
+
+        val result = RpgSaveFormatConverter.convert(
+            outputDir = dirs.first(),
+            sourceDirs = dirs,
+            engine = EngineType.RPG_MV,
+        )
+
+        assertEquals(2, result.converted)
+        assertEquals(0, result.skipped)
+        assertEquals(1, result.duplicates)
+        val globalName = requireNotNull(RpgSaveFormat.tyranorFileNameForStandard("global.rpgsave", EngineType.RPG_MV))
+        val file21Name = requireNotNull(RpgSaveFormat.tyranorFileNameForStandard("file21.rpgsave", EngineType.RPG_MV))
+        assertEquals("GLOBAL", savedata.resolve(globalName).readText())
+        assertEquals("FILE21", savedata.resolve(file21Name).readText())
+        assertFalse(wwwSave.resolve("global_1.rpgsave").exists())
+        assertTrue(wwwSave.resolve("original/global.rpgsave").isFile)
+        assertTrue(wwwSave.resolve("original/file21.rpgsave").isFile)
+        assertTrue(wwwSave.resolve("original/file21_1.rpgsave").isFile)
     }
 }

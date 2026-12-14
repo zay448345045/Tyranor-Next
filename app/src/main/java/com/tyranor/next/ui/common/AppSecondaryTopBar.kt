@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -58,7 +57,8 @@ fun AppSecondaryTopBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
-                    painter = painterResource(R.drawable.ic_top_bar_back),
+                    // 返回箭头在所有二级页重复出现：矢量光栅结果按图标共享，换页不再重新光栅化与上传纹理。
+                    painter = sharedPainterResource(R.drawable.ic_top_bar_back),
                     contentDescription = stringResource(R.string.common_back),
                     colorFilter = ColorFilter.tint(contentColor),
                     modifier = Modifier.size(24.dp),

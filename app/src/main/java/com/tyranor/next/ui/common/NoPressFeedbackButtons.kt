@@ -26,8 +26,8 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.theme.AppThemeColors
@@ -60,6 +60,7 @@ fun NoRippleTextButton(
     enabled: Boolean = true,
     /** 可用态文字色；破坏性动作（删除/清除）传 `MaterialTheme.colorScheme.error`。 */
     contentColor: Color = MaterialTheme.colorScheme.primary,
+    verticalPadding: Dp = 8.dp,
     onClick: () -> Unit,
 ) {
     val targetColor = if (enabled) {
@@ -69,23 +70,6 @@ fun NoRippleTextButton(
     } else {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     }
-    NoRippleActionText(
-        text, modifier, enabled, targetColor,
-        verticalPadding = 8.dp, colorLabel = "noRippleTextButtonColor", onClick = onClick,
-    )
-}
-
-/** 页内与弹窗文本按钮共用文字过渡、按压反馈与点击区域；各自决定颜色、留白和点击动作。 */
-@Composable
-internal fun NoRippleActionText(
-    text: String,
-    modifier: Modifier,
-    enabled: Boolean,
-    targetColor: Color,
-    verticalPadding: Dp,
-    colorLabel: String,
-    onClick: () -> Unit,
-) {
     val inBook = LocalShelfBookLeaf.current
     val interaction = remember { MutableInteractionSource() }
     val textStyle = if (inBook) {
@@ -98,7 +82,7 @@ internal fun NoRippleActionText(
         MaterialTheme.typography.bodyMedium
     }
     val animatedColor = if (MotionMode.enhanced) {
-        animateColorAsState(targetColor, MotionTokens.fadeIn(), label = colorLabel)
+        animateColorAsState(targetColor, MotionTokens.fadeIn(), label = "noRippleTextButtonColor")
     } else null
     BasicText(
         text = text,

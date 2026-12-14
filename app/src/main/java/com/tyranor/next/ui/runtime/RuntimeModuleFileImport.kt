@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.runtime
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
@@ -30,7 +32,6 @@ import com.tyranor.next.core.engine.runtime.RuntimeModuleFileImportSpec
 import com.tyranor.next.core.engine.runtime.RuntimeModuleFileImporter
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.ui.common.AppAlertDialog
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.notice.AppNotice
 import kotlinx.coroutines.launch
 
@@ -97,8 +98,8 @@ internal fun rememberRuntimeModuleFileImport(
                     }
                 }
             },
-            confirmButton = {
-                DialogTextButton(text = stringResource(R.string.common_confirm), onClick = {
+            actions = listOf(
+                DialogActionButton(text = stringResource(R.string.common_confirm), role = DialogActionRole.Primary, onClick = {
                     if (pending === plan && !working) {
                         pending = null
                         working = true
@@ -116,11 +117,9 @@ internal fun rememberRuntimeModuleFileImport(
                             }
                         }
                     }
-                })
-            },
-            dismissButton = {
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { pending = null })
-            },
+                }),
+                DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = { pending = null }),
+            ),
         )
     }
 

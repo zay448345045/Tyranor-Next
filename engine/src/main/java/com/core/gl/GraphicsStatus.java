@@ -4,6 +4,10 @@ package com.core.gl;
 public final class GraphicsStatus {
     public static final int READY = 0, MISSING_ABI = 1, GLES3_UNAVAILABLE = 2,
             NATIVE_FAILED = 3, FILTER_FAILED = 4, WAITING = 5, SIZE_UNAVAILABLE = 7;
+    public static boolean isDegraded(int status) {
+        return status == MISSING_ABI || status == GLES3_UNAVAILABLE || status == NATIVE_FAILED
+                || status == FILTER_FAILED || status == SIZE_UNAVAILABLE;
+    }
     // Value 6 is retired; preserve the other native protocol values.
     static int preserveFailure(int previous, int incoming) {
         boolean failure = previous == MISSING_ABI || previous == GLES3_UNAVAILABLE

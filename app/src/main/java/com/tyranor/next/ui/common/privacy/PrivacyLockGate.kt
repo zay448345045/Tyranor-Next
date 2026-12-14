@@ -1,7 +1,5 @@
 package com.tyranor.next.ui.common.privacy
 
-import android.content.Context
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -38,6 +36,7 @@ import androidx.fragment.app.FragmentActivity
 import com.tyranor.next.R
 import com.tyranor.next.core.i18n.AppLocaleController
 import com.tyranor.next.core.privacy.AppLockController
+import com.tyranor.next.core.privacy.isDeviceCredentialUsable
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.rememberBackgroundImageReady
 import com.tyranor.next.theme.PageSecondaryTextColor
@@ -615,22 +614,6 @@ private fun CredentialResetSection(
 
 /** 连续多少次「凭据读取失败」后开放「清除应用锁」恢复入口。 */
 private const val CREDENTIAL_RESET_FAILURE_THRESHOLD = 3
-
-/** 设备凭据可用性：弱生物识别或锁屏凭据任一可用（API 30- 按两路分别判定）。 */
-internal fun isDeviceCredentialUsable(context: Context): Boolean {
-    val manager = BiometricManager.from(context)
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        manager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-        ) == BiometricManager.BIOMETRIC_SUCCESS
-    } else {
-        @Suppress("DEPRECATION") // API 28/29 只有无参版本；组合档判定在更低版本按两路拆分
-        manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS ||
-            (context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)
-                ?.isDeviceSecure == true
-    }
-}
 
 /** 门内提示文案（横摇与文案替换的共享载荷）：相等时不重播替换。 */
 private data class GateHint(

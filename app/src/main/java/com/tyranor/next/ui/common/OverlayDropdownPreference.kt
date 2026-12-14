@@ -1,5 +1,6 @@
 package com.tyranor.next.ui.common
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.clickable
@@ -10,8 +11,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +34,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -64,7 +68,6 @@ import com.tyranor.next.ui.common.motion.withRowPressSquish
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentColors
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
-import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
 import top.yukonga.miuix.kmp.basic.DropdownColors
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.DropdownEntry
@@ -78,6 +81,8 @@ import com.tyranor.next.theme.LocalAppDialogContent
 import com.tyranor.next.ui.common.privacy.DismissOnAppLockEffect
 import com.tyranor.next.ui.common.privacy.SecureContainingDialogWindowEffect
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowListPopup
 
@@ -379,7 +384,7 @@ fun OverlayDropdownPreference(
                     }
                 }
             }
-            DropdownArrowEndAction(actionColor = actionColor)
+            SharedDropdownArrowEndAction(actionColor = actionColor)
             if (entry.items.isNotEmpty()) key(slide) {
                 HoldSelectDropdownPopup(
                     entry = entry,
@@ -398,6 +403,27 @@ fun OverlayDropdownPreference(
                 )
             }
         },
+    )
+}
+
+/**
+ * 与 Miuix `DropdownArrowEndAction` 逐项一致：同一个 `MiuixIcons.Basic.ArrowUpDown`、同一个尺寸
+ * `DropdownDefaults.ArrowSize`、同一个 `ColorFilter.tint(actionColor)` 与 `align(CenterVertically)`，
+ * `Image` 的 alignment / contentScale / alpha 也都取默认值（Miuix 原实现同样不传）。
+ * 差异只在于 Painter 来自 [rememberSharedVectorPainter]：设置页每次进入都重建组合，
+ * 这枚箭头不必每页重新光栅化与上传纹理。
+ * 复刻依据 Miuix 0.9.2 的 `top.yukonga.miuix.kmp.basic.DropdownKt`；升级 Miuix 时须重新核对原实现并同步这里。
+ */
+@Composable
+private fun RowScope.SharedDropdownArrowEndAction(actionColor: Color) {
+    val colorFilter = remember(actionColor) { ColorFilter.tint(actionColor) }
+    Image(
+        painter = rememberSharedVectorPainter(MiuixIcons.Basic.ArrowUpDown),
+        contentDescription = null,
+        modifier = Modifier
+            .size(DropdownDefaults.ArrowSize.width, DropdownDefaults.ArrowSize.height)
+            .align(Alignment.CenterVertically),
+        colorFilter = colorFilter,
     )
 }
 

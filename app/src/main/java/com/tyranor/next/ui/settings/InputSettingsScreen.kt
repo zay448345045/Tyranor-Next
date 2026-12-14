@@ -57,7 +57,8 @@ import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.BottomInsetSpacer
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.motion.BlurCrossfade
@@ -511,38 +512,36 @@ internal fun InputSettingsScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_delete),
-                    onClick = {
-                        deleteTarget = null
-                        // 「增强」档：确认即开始原位收起（不等写盘），记下原位置供删除后暂留
-                        val exitIndex = profiles.indexOfFirst { it.id == target }
-                        if (MotionMode.enhanced && exitIndex >= 0) {
-                            exitingProfiles[target] = IndexedValue(exitIndex, profiles[exitIndex])
+                    role = DialogActionRole.Danger,
+                ) {
+                    deleteTarget = null
+                    // 「增强」档：确认即开始原位收起（不等写盘），记下原位置供删除后暂留
+                    val exitIndex = profiles.indexOfFirst { it.id == target }
+                    if (MotionMode.enhanced && exitIndex >= 0) {
+                        exitingProfiles[target] = IndexedValue(exitIndex, profiles[exitIndex])
+                    }
+                    scope.launch {
+                        val deleted = withContext(Dispatchers.IO) {
+                            InputRemapRepository.deleteProfile(ctx, target)
                         }
-                        scope.launch {
-                            val deleted = withContext(Dispatchers.IO) {
-                                InputRemapRepository.deleteProfile(ctx, target)
-                            }
-                            // 删除失败：该行原路展开回来（与下方提示同时发生）
-                            if (!deleted) exitingProfiles.remove(target)
-                            // 删除失败（占用/权限）必须提示，否则列表条目还在、用户以为点了没反应
-                            if (!deleted) toast(ctx, R.string.input_settings_profile_delete_failed)
-                            // 只有删除成功才回退全局选择：失败时把选择切到 default 会
-                            // 让用户失去当前方案（列表里它还在，但生效方案已被悄悄改掉）
-                            if (deleted && profileId == target) {
-                                profileId = InputRemapRepository.defaultProfileId()
-                                InputRemapRepository.setGlobalProfileId(ctx, profileId)
-                            }
-                            reloadProfiles()
+                        // 删除失败：该行原路展开回来（与下方提示同时发生）
+                        if (!deleted) exitingProfiles.remove(target)
+                        // 删除失败（占用/权限）必须提示，否则列表条目还在、用户以为点了没反应
+                        if (!deleted) toast(ctx, R.string.input_settings_profile_delete_failed)
+                        // 只有删除成功才回退全局选择：失败时把选择切到 default 会
+                        // 让用户失去当前方案（列表里它还在，但生效方案已被悄悄改掉）
+                        if (deleted && profileId == target) {
+                            profileId = InputRemapRepository.defaultProfileId()
+                            InputRemapRepository.setGlobalProfileId(ctx, profileId)
                         }
-                    },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { deleteTarget = null })
-            },
+                        reloadProfiles()
+                    }
+                },
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { deleteTarget = null },
+            ),
         )
     }
 }
@@ -678,7 +677,7 @@ internal fun profileDisplayName(profile: InputRemapRepository.ProfileSummary): S
     else -> profile.name
 }
 
-/** 方案名输入弹窗（统一 AppSearchField + DialogTextButton + titleMedium 标题样式）。 */
+/** 方案名输入弹窗（统一 AppSearchField + 弹窗按钮行 + titleMedium 标题样式）。 */
 @Composable
 private fun ProfileNameDialog(
     title: String,
@@ -719,12 +718,10 @@ private fun ProfileNameDialog(
                 }
             }
         },
-        confirmButton = {
-            DialogTextButton(text = stringResource(R.string.common_confirm), onClick = { onConfirm(value) })
-        },
-        dismissButton = {
-            DialogTextButton(text = stringResource(R.string.common_cancel), onClick = onDismiss)
-        },
+        actions = listOf(
+            DialogActionButton(stringResource(R.string.common_confirm), DialogActionRole.Primary) { onConfirm(value) },
+            DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { onDismiss() },
+        ),
         )
     }
 }

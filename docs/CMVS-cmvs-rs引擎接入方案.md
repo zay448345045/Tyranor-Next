@@ -300,3 +300,25 @@ CMVS / CVNS 都须有 `data/pack/script.cpz` 和唯一的启动脚本。CVNS 的
 同一台 TB375FC 在带有 `cmvs32_realive_1.03_cn.exe`、`cmvs32.exe`、`cmvs64.exe` 的 REALIVE 副本上实测通过。设备解压的运行库 SHA-256 为 `d84e6e4cc60659553da3edfbb4ab669a7ba0c2eae80256516bc7ef58888a58e4`。运行日志确认按 `realive` 选中 `cmvs-20190305`，到达标题菜单和序章 1。返回退出后，`system.dat` 和 `cmvs.cfg` 写入应用私有存档目录。剧情存档槽和备注输入未复测。
 
 接入单游戏菜单后，在同一设备用保留全部启动 EXE、没有 `cmvs.profile` 的副本复测。运行库 SHA-256 为 `9e48d6579a74a59b440c99fe99c925459a9524b9a2a24bd02cf26e15dd899267`。菜单选择并保存 REALIVE 后，私有 `launch.cfg` 写入 `profile=realive`，运行日志确认跳过哈希识别并进入标题菜单。重新打开设置后选择保留，菜单可滚动到最后一部 CVNS 作品。保存「自动识别」后，同一样本恢复未登记提示。CVNS 的扫描与配置持久化已通过 JVM 检查，游戏运行未逐部点验。
+
+## 11. 运行库更新（2026-12-08）
+
+使用本地 cmvs-rs `4f893928b0147a3424cccb299d87a56bfbf47a32` 构建 arm64-v8a。Rust 1.96.0、cargo-ndk 4.1.2 和 NDK 28.0.13004108 与上次一致。绝对路径、私有存档、指定启动配置、失败码及 Android 宿主补丁在构建时应用到临时副本。上游许可及第三方声明逐字节核对一致。新库 8,556,688 字节，SHA-256、源码与补丁见 [来源清单](../engine/src/main/jniLibs/arm64-v8a/libcmvs_android.provenance.json)。
+
+| 宿主边界 | 核对结果 |
+| --- | --- |
+| ELF 与启动 | 运行库仅导出 `ANativeActivity_onCreate` 和 `android_main`。loader 解析前者，android-activity 调用后者。ELF 为 AArch64，Android API note 为 26，LOAD 段按 16 KiB 对齐。六个动态依赖全是系统库，强导入符号均能在 NDK API 26 stub 中解析。 |
+| JNI | loader 调用 `shouldStartCmvsNative()Z`、`resolveCmvsEngineLibraryPath()Ljava/lang/String;`。运行库调用 `chooseFont()V`、`beginCommentInput(ILjava/lang/String;I)V`、`takeCommentInput(I)Ljava/lang/String;`、`dismissCommentInput()V`。方法由 `@Keep` 和 consumer rules 保留。 |
+| 图形、音频与输入 | Rust Android 后端负责 Vulkan 呈现、设备帧回读、Surface 重建、原生音频、电影与触控。单显示器按 Android 虚拟窗口语义响应脚本。最终呈现支持四档游戏缩放模式，独立的滤镜、抗锯齿和渲染缩放可从 `[CMVS_RS_DISPLAY]` 读取。已有私有 `cmvs.cfg` / `cvns.cfg` 优先，首次启动可使用游戏目录配置。桌面多屏、可调整的桌面窗口、鼠标光标和窗口图标属于其他平台宿主。 |
+| 启动、弹窗与存档 | 启动配置上限为 4096 字节。CMVS 的 `key.cfg` 允许 ASCII 大小写变体，预检校验 ASCII 和 64 KiB 上限，具体键位语法由内核校验。CVNS 使用固定键码，其消息、确认和取色由内核绘制。Android 字体和存档备注继续使用宿主弹窗，存档继续写入 `files/cmvs/users/<hash>/`。 |
+| 启动配置 | 26 个登记配置由同一源码版本生成。《アオイトリ》与《アオイトリ》v1.03 分别使用 `aoitori` / `cmvs-20171114` 和 `aoitori_103` / `cmvs-20171129`。 |
+
+App 启动后约 1.8 秒读取一次 `launch-error.txt`。运行库在此后写入的失败码仍保留在文件中，主界面可能收不到提示。
+
+联想 TB375FC（Android 16 / API 36、Mali-G615 MC5、4 KiB 页）用隔离 Debug 包启动 REALIVE，初次验证进入序章并写入私有槽位 `save000.dat`。切回游戏时 AAudio 报告可恢复的缓冲欠载，初版运行库将其判为音频故障并退出。补丁按 CPAL 的 `Xrun` 类型在 Android 忽略该通知，保留设备断开和流失效等故障上报。
+
+最终包在同机读回 `save000.dat`、推进序章并写入 `save001.dat`。从剧情和存档菜单各切到后台一次，回到前台时同一进程重建 Surface，画面和触摸恢复。从游戏内导入 TTF 后，设置页显示新字体；高质量缩放和「窗口所在显示器」可选，退出后私有配置保留。设备解压库与来源清单的 SHA-256 相符。存档备注输入、CVNS 真实样本、电影播放、音频听感、API 26 和 16 KiB 页真机未验证。
+
+- Debug、Release APK 均完成构建。核对了两个 APK 的 loader、分片字节和许可文件，以及 Release R8 映射中的六个 JNI 方法。Release APK 未上机。
+- CMVS 扫描和存档路径的 7 项 JVM 测试通过。上游 core、host、input、font、audio 合计 1,353 项 Rust 测试通过，23 项被标记为忽略。来源、字符串和动效检查通过。
+- `:engine:lintDebug` 仍报告 54 个错误和 262 个警告，首个错误是 SDL 蓝牙权限检查。本次变更的 Kotlin 文件未被报告。

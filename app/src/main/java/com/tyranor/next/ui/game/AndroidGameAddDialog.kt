@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.motion.listItemMotion
 import android.content.Context
 import androidx.compose.foundation.LocalIndication
@@ -46,7 +48,7 @@ import com.tyranor.next.theme.DialogItemSurface
 import com.tyranor.next.theme.MiuixSettingsTheme
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppSearchField
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -122,6 +124,7 @@ internal fun AndroidGameAddDialog(
         }
     }
 
+    val canConfirm = !loading && !loadFailed && selectedApp != null
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -131,6 +134,7 @@ internal fun AndroidGameAddDialog(
             )
         },
         text = {
+            exitHandle.capture()
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -184,8 +188,9 @@ internal fun AndroidGameAddDialog(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error,
                         )
-                        DialogTextButton(
+                        NoRippleTextButton(
                             text = stringResource(R.string.common_retry),
+                            verticalPadding = 10.dp,
                         ) { loadAttempt++ }
                     }
 
@@ -269,16 +274,16 @@ internal fun AndroidGameAddDialog(
                 }
             }
         },
-        confirmButton = {
-            val canConfirm = !loading && !loadFailed && selectedApp != null
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(R.string.common_confirm),
+                role = DialogActionRole.Primary,
                 // 变为可确认的一刻轻轻弹一下；按钮在取消之后弹入
                 modifier = Modifier
                     .gameDialogAction(4, confirmEnabled = canConfirm),
                 enabled = canConfirm,
             ) {
-                val app = selectedApp ?: return@DialogTextButton
+                val app = selectedApp ?: return@DialogActionButton
                 val game = AndroidAppGames.toScanGame(app.label, app.packageName)
                 if (onAdd(game)) {
                     // 添加成功的落点：弹窗先沉下退场再关闭
@@ -287,15 +292,13 @@ internal fun AndroidGameAddDialog(
                     errorRes = R.string.android_add_duplicate
                     errorShake++
                 }
-            }
-        },
-        dismissButton = {
-            exitHandle.capture()
-            DialogTextButton(
+            },
+            DialogActionButton(
                 text = stringResource(R.string.common_cancel),
+                role = DialogActionRole.Cancel,
                 modifier = Modifier.gameDialogAction(3),
                 onClick = onDismiss,
-            )
-        },
+            ),
+        ),
     )
 }

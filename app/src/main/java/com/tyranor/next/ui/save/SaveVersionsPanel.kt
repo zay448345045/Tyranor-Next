@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.save
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +48,6 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -410,26 +411,33 @@ private fun SaveCloudVersionsPanel(
                 }
             },
             // 「确认」↔「放弃旧版本并切换」文案模糊替换，而不是瞬间换字
-            confirmButton = { BlurCrossfade(targetState = discardPrevious, label = "saveVersionConfirm") { discard -> DialogTextButton(stringResource(if (discard) R.string.save_version_discard_switch else R.string.common_confirm), enabled = !taskRunning) {
-                runSilentTask(
-                    block = { service.activateVersion(game, version.id, discardPrevious) },
-                    onSuccess = { result ->
-                        if (result != SaveActivationResult.PREVIOUS_PENDING) pendingVersion = null
-                        discardPrevious = result == SaveActivationResult.PREVIOUS_PENDING
-                        taskInfo = when (result) {
-                            SaveActivationResult.UNCHANGED,
-                            SaveActivationResult.APPLIED -> null
-                            SaveActivationResult.METADATA_PENDING -> metadataPendingMessage
-                            SaveActivationResult.PREVIOUS_PENDING -> previousPendingMessage
-                        }
-                    },
-                )
-            } } },
-            dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), enabled = !taskRunning) {
-                pendingVersion = null
-                taskError = null
-                taskInfo = null
-            } },
+            actions = listOf(
+                DialogActionButton(
+                    text = stringResource(if (discardPrevious) R.string.save_version_discard_switch else R.string.common_confirm),
+                    role = if (discardPrevious) DialogActionRole.Danger else DialogActionRole.Primary,
+                    animateLabel = true,
+                    enabled = !taskRunning,
+                ) {
+                    runSilentTask(
+                        block = { service.activateVersion(game, version.id, discardPrevious) },
+                        onSuccess = { result ->
+                            if (result != SaveActivationResult.PREVIOUS_PENDING) pendingVersion = null
+                            discardPrevious = result == SaveActivationResult.PREVIOUS_PENDING
+                            taskInfo = when (result) {
+                                SaveActivationResult.UNCHANGED,
+                                SaveActivationResult.APPLIED -> null
+                                SaveActivationResult.METADATA_PENDING -> metadataPendingMessage
+                                SaveActivationResult.PREVIOUS_PENDING -> previousPendingMessage
+                            }
+                        },
+                    )
+                },
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel, enabled = !taskRunning) {
+                    pendingVersion = null
+                    taskError = null
+                    taskInfo = null
+                },
+            ),
             textScrollEnabled = true,
         )
     }
@@ -468,14 +476,16 @@ private fun SaveCloudVersionsPanel(
                 }
             }
         } },
-        confirmButton = { DialogTextButton(stringResource(R.string.common_save), enabled = !taskRunning) {
-            saveIdentity()
-        } },
-        dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), enabled = !taskRunning) {
-            editedIdentity = null
-            taskError = null
-            taskInfo = null
-        } },
+        actions = listOf(
+            DialogActionButton(stringResource(R.string.common_save), role = DialogActionRole.Primary, enabled = !taskRunning) {
+                saveIdentity()
+            },
+            DialogActionButton(stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, enabled = !taskRunning) {
+                editedIdentity = null
+                taskError = null
+                taskInfo = null
+            },
+        ),
         textScrollEnabled = true,
     )
 }
@@ -535,8 +545,8 @@ private fun SaveSelectionRecoveryPanel(
                 }
             }
         },
-        confirmButton = {
-            DialogTextButton(stringResource(R.string.common_confirm), enabled = !taskRunning) {
+        actions = listOf(
+            DialogActionButton(stringResource(R.string.common_confirm), role = DialogActionRole.Primary, enabled = !taskRunning) {
                 runTask {
                     try {
                         service.recoverSelection(game)
@@ -556,9 +566,9 @@ private fun SaveSelectionRecoveryPanel(
                     }
                     null
                 }
-            }
-        },
-        dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), enabled = !taskRunning) { confirming = false } },
+            },
+            DialogActionButton(stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, enabled = !taskRunning) { confirming = false },
+        ),
     )
 }
 

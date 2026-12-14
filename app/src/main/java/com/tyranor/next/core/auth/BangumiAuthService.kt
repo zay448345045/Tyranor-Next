@@ -1,5 +1,7 @@
 package com.tyranor.next.core.auth
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
@@ -130,11 +132,15 @@ object BangumiAuthService {
      * `ui/auth/BangumiAuthMessages` 映射，core 不携带本地化文案）。
      */
     suspend fun startAuthorization(activity: Activity, callbackIntent: Intent): BangumiAuthError? {
+        fun authStartFailure(error: BangumiAuthError): BangumiAuthError {
+            AppDiagnostics.record(AppDiagnosticOperation.AUTH, "BANGUMI_START", error.name)
+            return error
+        }
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val clientId = clientId()
         val clientSecret = clientSecret()
         if (clientId.isBlank() || clientSecret.isBlank()) {
-            return BangumiAuthError.CLIENT_ID_MISSING
+            return authStartFailure(BangumiAuthError.CLIENT_ID_MISSING)
         }
         val appContext = activity.applicationContext
         val packageName = activity.packageName
@@ -207,7 +213,7 @@ object BangumiAuthService {
                     BangumiAuthStore.setAuthInProgress(appContext, 0L)
                 }
             }
-            BangumiAuthError.NO_BROWSER
+            authStartFailure(BangumiAuthError.NO_BROWSER)
         } catch (e: Exception) {
             runCatching { Log.w("BangumiAuth", "browser launch failed: ${e.javaClass.simpleName}") }
             if (authInProgressSet) {
@@ -215,7 +221,7 @@ object BangumiAuthService {
                     BangumiAuthStore.setAuthInProgress(appContext, 0L)
                 }
             }
-            BangumiAuthError.LAUNCH_FAILED
+            authStartFailure(BangumiAuthError.LAUNCH_FAILED)
         }
     }
 
@@ -235,6 +241,12 @@ object BangumiAuthService {
         intent: Intent,
         onResult: (success: Boolean, error: BangumiAuthError?) -> Unit,
     ) {
+        fun deliverResult(success: Boolean, error: BangumiAuthError?) {
+            if (error != null && error != BangumiAuthError.CANCELLED) {
+                AppDiagnostics.record(AppDiagnosticOperation.AUTH, "BANGUMI_CALLBACK", error.name)
+            }
+            onResult(success, error)
+        }
         val appContext = activity.applicationContext
         val expectedGeneration = if (intent.hasExtra(EXTRA_EXPECTED_GENERATION)) {
             intent.getLongExtra(EXTRA_EXPECTED_GENERATION, -1L)
@@ -248,7 +260,7 @@ object BangumiAuthService {
             callbackIoScope.launch {
                 clearAuthInProgressIfGenerationMatches()
                 withContext(Dispatchers.Main.immediate) {
-                    onResult(false, error)
+                    deliverResult(false, error)
                 }
             }
         }
@@ -294,12 +306,12 @@ object BangumiAuthService {
                 try {
                     service.performTokenRequest(response.createTokenExchangeRequest(), ClientSecretPost(secret)) { tokenResponse, tokenException ->
                         if (tokenException != null || tokenResponse == null) {
-                            onResult(false, BangumiAuthError.TOKEN_EXCHANGE_FAILED)
+                            deliverResult(false, BangumiAuthError.TOKEN_EXCHANGE_FAILED)
                             return@performTokenRequest
                         }
                         val accessToken = tokenResponse.accessToken.orEmpty()
                         if (accessToken.isBlank()) {
-                            onResult(false, BangumiAuthError.TOKEN_MISSING_FIELDS)
+                            deliverResult(false, BangumiAuthError.TOKEN_MISSING_FIELDS)
                             return@performTokenRequest
                         }
                         val expiresAt = tokenResponse.accessTokenExpirationTime ?: 0L
@@ -315,13 +327,13 @@ object BangumiAuthService {
                                 userIdHint = userIdHint,
                             )
                             withContext(Dispatchers.Main.immediate) {
-                                onResult(error == null, error)
+                                deliverResult(error == null, error)
                             }
                         }
                     }
                 } catch (e: Exception) {
                     runCatching { Log.w("BangumiAuth", "performTokenRequest failed: ${e.javaClass.simpleName}") }
-                    onResult(false, BangumiAuthError.TOKEN_EXCHANGE_FAILED)
+                    deliverResult(false, BangumiAuthError.TOKEN_EXCHANGE_FAILED)
                 }
             }
         }
@@ -460,7 +472,12 @@ object BangumiAuthService {
                         if (latestRefresh.isBlank()) {
                             null
                         } else {
-                            performTokenRefresh(context, clientId, clientSecret, latestRefresh, latestEpoch)
+                            val session = BangumiAuthStore.sessionEpoch.value
+                            performTokenRefresh(context, clientId, clientSecret, latestRefresh, latestEpoch).also { token ->
+                                if (token == null && BangumiAuthStore.sessionEpoch.value == session) {
+                                    AppDiagnostics.record(AppDiagnosticOperation.AUTH, "BANGUMI_REFRESH")
+                                }
+                            }
                         }
                     }
                 }
@@ -630,11 +647,16 @@ object BangumiAuthService {
             headers = mapOf("Authorization" to "Bearer $trimmed"),
         )
         if (result.status !in 200..299) {
-            return BangumiTokenVerification.Failure(bangumiMeStatusToAuthError(result.status))
+            val code = bangumiMeStatusToAuthError(result.status)
+            AppDiagnostics.record(AppDiagnosticOperation.AUTH, "BANGUMI_VERIFY", code.name, status = result.status)
+            return BangumiTokenVerification.Failure(code)
         }
         // 2xx 但响应体非 JSON 或缺少身份字段：服务/网关异常，保守按 NETWORK（不得误判令牌无效）
         val identity = result.json?.let(::parseBangumiMeIdentity)
-            ?: return BangumiTokenVerification.Failure(BangumiAuthError.NETWORK)
+            ?: run {
+                AppDiagnostics.record(AppDiagnosticOperation.AUTH, "BANGUMI_VERIFY", "INVALID_RESPONSE", status = result.status)
+                return BangumiTokenVerification.Failure(BangumiAuthError.NETWORK)
+            }
         return BangumiTokenVerification.Success(identity)
     }
 

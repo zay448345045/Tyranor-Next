@@ -18,8 +18,10 @@ import com.tyranor.next.core.settings.GraphicsSettingsCodec
 import com.tyranor.next.theme.MiuixSettingsTheme
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppSearchField
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.DialogMiuixSlider
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.SlidingTabRow
 import com.tyranor.next.ui.common.formatUiDecimal
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -71,12 +73,14 @@ internal fun GraphicsNodeScale(node: GraphicsNode, onDismiss: () -> Unit, onAppl
                 }
             }
         },
-        dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
-        confirmButton = {
-            DialogTextButton(stringResource(R.string.common_confirm), enabled = valid, onClick = {
-                if (result != null) onApply(result)
-            })
-        },
+        actions = listOf(
+            DialogActionButton(
+                text = stringResource(R.string.common_confirm),
+                role = DialogActionRole.Primary,
+                enabled = valid,
+            ) { if (result != null) onApply(result) },
+            DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 
@@ -135,12 +139,14 @@ internal fun GraphicsNodeParameters(node: GraphicsNode, onDismiss: () -> Unit, o
                 }
             }
         },
-        dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
-        confirmButton = {
-            DialogTextButton(stringResource(R.string.common_confirm), enabled = valid, onClick = {
-                if (valid) onApply(draft)
-            })
-        },
+        actions = listOf(
+            DialogActionButton(
+                text = stringResource(R.string.common_confirm),
+                role = DialogActionRole.Primary,
+                enabled = valid,
+            ) { if (valid) onApply(draft) },
+            DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 
@@ -159,10 +165,18 @@ private fun ScaleParameter(title: String, value: String, onChange: (String) -> U
             keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
             leadingIcon = androidx.compose.ui.res.painterResource(R.drawable.ic_graphics_parameters),
             iconContentDescription = title, textStyle = MaterialTheme.typography.bodyMedium)
-        DialogTextButton(stringResource(R.string.graphics_filter_decrease), enabled = (validScale(value) ?: 1.0) > 0.25) {
+        NoRippleTextButton(
+            text = stringResource(R.string.graphics_filter_decrease),
+            enabled = (validScale(value) ?: 1.0) > 0.25,
+            verticalPadding = 10.dp,
+        ) {
             onChange(formatScale(((validScale(value) ?: 1.0) - 0.25).coerceAtLeast(0.25)))
         }
-        DialogTextButton(stringResource(R.string.graphics_filter_increase), enabled = (validScale(value) ?: 1.0) < 4.0) {
+        NoRippleTextButton(
+            text = stringResource(R.string.graphics_filter_increase),
+            enabled = (validScale(value) ?: 1.0) < 4.0,
+            verticalPadding = 10.dp,
+        ) {
             onChange(formatScale(((validScale(value) ?: 1.0) + 0.25).coerceAtMost(4.0)))
         }
     }

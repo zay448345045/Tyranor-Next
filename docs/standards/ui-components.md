@@ -61,7 +61,7 @@
 - 状态栏必须是**透明沉浸式**，经 `enableEdgeToEdge` 配置，顶部栏的
   页面背景色向上延伸覆盖状态栏区域。
 
-- 状态栏/导航栏图标跟随实际外观：浅色背景使用深色图标（`SystemBarStyle.light`），深色与玻璃风格使用浅色图标（`SystemBarStyle.dark`）；二级页复用 `AppScreenActivity`，不要写死浅色模式。
+- 状态栏和导航栏图标跟随实际外观。浅色背景使用深色图标（`SystemBarStyle.light`），深色与玻璃风格使用浅色图标（`SystemBarStyle.dark`）。独立窗口由 `AppScreenActivity` 设置图标颜色，同窗口二级页沿用 `MainActivity` 的系统栏。
 
 - 顶部栏需使用 `Modifier.statusBarsPadding()`，使标题内容避开状态栏但背景色连续延伸。
 
@@ -119,6 +119,8 @@ Column(fillMaxSize)                                // 页面根
 - **明文豁免**：分享页署名与印文弹窗的字符计数是输入框附注，保留 `ShareTextEditDialog` 已调好的 `bodySmall`。弹窗正文、输入框和按钮仍遵循两档制。
 
 - **明文豁免**：首页快捷启动卡（`ui/home/HomeScreen.kt` 的 QuickLaunchCard）以封面模糊图 + 黑色压暗遮罩为背景、白色文字展示，卡片内游戏名使用 `MaterialTheme.typography.titleLarge` Bold、引擎名使用 `MaterialTheme.typography.headlineSmall` Bold，均不受两档制限制；该卡片其余文字仍遵循两档制。
+
+- **明文豁免**：工具页置顶横幅入口卡（`ui/common/BannerEntryCard.kt`）以标题为视觉重心，标题使用 `MaterialTheme.typography.titleLarge` Bold；标题下方的状态文案（发现模块数量）与摘要仍为 `bodyMedium`，其余正文仍遵循两档制。
 
 - **明文豁免**：游戏页卡片左上角的引擎类型角标（`ui/game/GameScreen.kt` 的 `GameCoverEngineBadge`，`GameCard` 与 `UniformGameCard` 共用，仅覆盖在封面上）使用 `MaterialTheme.typography.labelSmall`（11sp）——角标属封面上的小型标注，按两档制会过大；仅此一处豁免，其余正文仍遵循两档制。角标底色/文字色为**固定样式**（`theme/Color.kt` 的 `CoverBadgeBackground` / `CoverBadgeText`：半透明黑底 + 白字），**不随主题色与外观模式变化**。
 
@@ -234,6 +236,8 @@ Column(fillMaxSize)                                // 页面根
 `com.tyranor.next.ui.common.AppNavItem`（`app/src/main/java/com/tyranor/next/ui/common/AppNavItem.kt`）。
 **禁止**在页面/弹窗内手写 `Row`/`Column` 拼装此类条目，也禁止混用 Material 的 `ListItem`/`ColumnItem` 等。
 
+- **例外（一级页独立入口卡）**：设置、工具与关于应用页整页排布的独立功能入口卡不属于本节所说的列表条目，分别使用 `SettingsEntryCard`（设置 / 关于应用）、`FeatureEntryCard`（工具页常规条目）与 `BannerEntryCard`（工具页置顶横幅），不强制 `AppNavItem` 与右箭头；`FeatureEntryCard` 以右侧出血的装饰图标取代跳转箭头，「执行动作」与「进入下一级」在外观上不再区分。
+
 ### 1. 组件形态与参数
 
 - 排版固定：圆角 `AppComponentShape`（统一取「应用圆角调整」值，见 `theme/AppShapes.kt`）+ 背景取 `theme/Color.kt` 常量 `NavWhite`（页面场景默认）+ 内边距（横向 16dp / 纵向 12dp）+ 左侧图标 24dp + 右侧指示箭头 `BoldChevronRight`（统一加粗）。均由组件内部处理。
@@ -264,13 +268,13 @@ Column(fillMaxSize)                                // 页面根
 
 - 深色模式适配：左侧图标（PNG drawable）与右侧箭头在深色模式下自动染色为 `Color.White`，浅色模式保持原色不变；不可点击状态（`onClick = null`）保留 `contentAlpha` 衰减。这一适配由组件内部完成，调用方无需处理。
 
-- 设置页入口卡片（`SettingsScreen.kt` 的 `SettingsItemIcon`）左侧图标统一染 `MiuixTheme.colorScheme.primary`，跟随主题色调。
+- 设置页入口卡片（`SettingsEntryCard.kt` 的 `SettingsItemIcon`）左侧图标统一染 `MiuixTheme.colorScheme.primary`，跟随主题色调。
 
 - 颜色判断依赖全局 `AppThemeColors.isDark` 快照，切换外观模式自动重组刷新，与整体主题保持同步。
 
 ### 2. 侧边栏面板（AppSidePanel）内条目
 
-主界面的原「妙妙工具」入口现由「工具」一级页承载。设置、工具与关于应用页的独立入口卡共用 `SettingsEntryCard`，卡内使用公共 `ArrowPreference`。下文的 `AppSidePanel` 约定适用于使用该面板的宿主，表中的「妙妙工具面板」调用点为原入口记录。 [当前工具页](../../app/src/main/java/com/tyranor/next/ui/tools/ToolsScreen.kt) · [公共入口卡](../../app/src/main/java/com/tyranor/next/ui/common/SettingsEntryCard.kt)
+主界面的原「妙妙工具」入口现由「工具」一级页承载。工具页置顶的「模块管理」（引擎模块管理入口）使用 `BannerEntryCard` 横幅卡（图标旁为大标题，其下为发现模块数量与摘要，右下装饰图标出血）；其余功能入口统一使用 `FeatureEntryCard`（主题色色块图标 + 标题，右侧为同一图标的低透明度放大装饰，出血部分由卡片圆角裁切；整卡按压反馈）。这两种版式需要色块图标与出血装饰，`ArrowPreference` 行无法表达，因此与设置类入口卡分开实现。设置与关于应用页的独立入口卡共用 `SettingsEntryCard`，卡内使用公共 `ArrowPreference`。下文的 `AppSidePanel` 约定适用于使用该面板的宿主，表中的「妙妙工具面板」调用点为原入口记录。 [当前工具页](../../app/src/main/java/com/tyranor/next/ui/tools/ToolsScreen.kt) · [工具页横幅卡](../../app/src/main/java/com/tyranor/next/ui/common/BannerEntryCard.kt) · [工具页入口卡](../../app/src/main/java/com/tyranor/next/ui/common/FeatureEntryCard.kt) · [设置/关于应用入口卡](../../app/src/main/java/com/tyranor/next/ui/common/SettingsEntryCard.kt)
 
 妙妙工具侧边栏（`ui/common/AppSidePanel.kt` 的 `content` 槽）内的条目必须使用 `AppNavItem`，统一采用**与弹窗条目一致的完整形态（带图标 + 右侧指示标）**：
 
@@ -334,29 +338,30 @@ Column(fillMaxSize)                                // 页面根
 
 ## 弹窗点击反馈统一规范
 
-`AppAlertDialog` 弹窗（含 `title` / `text` / `confirmButton` / `dismissButton` 内容）内的
+`AppAlertDialog` 弹窗（含标题、正文和 `actions`）内的
 **所有按钮与组件不得使用涟漪、水波、高亮、透明度/颜色变化等点击反馈效果**。
 唯一允许的按压反馈是[界面动效与窗口规范](ui-motion.md)中的 Q 弹按压（`ui/common/motion/PressSquish.kt` 的 `pressSquish`，只改绘制图层的缩放/跟手偏移，
-松手回弹、静止时与原样一致）；`DialogTextButton`、`NoRippleButton`、`NoRippleTextButton`、`AppNavItem` 已内置。
+松手回弹、静止时与原样一致）；`NoRippleButton`、`NoRippleTextButton`、`AppNavItem` 已内置。
 
 ### 1. 组件选型
 
-- 弹窗文本按钮统一使用 `ui/common/DialogClickEffects.kt` 的 `DialogTextButton`（内部
-  `Modifier.clickable(indication = null)`）；**禁止**在弹窗内直接使用 Material3 `TextButton` /
-  `Button` / `IconButton`，也禁止使用自带按压动效的按钮组件。
+- 标准应用弹窗及书页二级弹窗的底部操作通过 `actions: List<DialogActionButton>` 声明。自绘弹窗和有确认／取消操作区的底部抽屉复用 `DialogActionButtons`。
+- 每个按钮占满操作区宽度，最小高度 46dp，间距 8dp，统一使用 `AppComponentShape`。主操作使用 `Primary`（主题实底），次要选项使用 `Secondary`（浅色强调底），删除、覆盖等使用 `Danger`（红色实底），取消与关闭使用 `Cancel`（中性底）。声明主操作在前，布局将取消类动作排在最后。
+- 按钮区只接受 `DialogActionButton`，禁止使用 `TextButton`、`NoRippleTextButton` 或另写布局。Android CI 运行 `tools/check-dialog-actions.py`。按钮无涟漪，按压反馈使用 `pressSquish`，取消类默认先播放窗口退场或书页翻回再交付动作。关闭前有条件判断或异步处理时，保留既有的回调时机。
 - 弹窗正文中的可点击组件（输入框、列表项、开关、单选等）必须禁用点击反馈：
   - 区域级：外层包 `CompositionLocalProvider(LocalIndication provides NoIndication)`（`NoIndication` 由 `ui/common` 提供）；
   - 单点级：对 `Modifier.clickable` 显式传 `indication = null`；
   - 共享条目组件：`AppNavItem` 显式传 `indication = null`。
+  - 正文链接与行内动作可用 `NoRippleTextButton`，保持原有条目样式。
 - 遮罩层点击关闭已由 `AppAlertDialog` 内置 `indication = null`，无需调用方处理。
 
 ### 2. 现有调用点（新增场景照此对齐）
 
 | 场景 | 位置 | 处理方式 |
 | --- | --- | --- |
-| Winlator / Web 端口等文本值弹窗（全局） | `ui/settings/SettingsScreen.kt` | `DialogTextButton` + 输入区包 `NoIndication` |
-| 单游戏覆盖文本弹窗（Winlator 容器、Web 端口等） | `ui/settings/PerGameSettingsScreen.kt`（`OverrideText`） | `DialogTextButton` + 输入区包 `NoIndication` |
-| 添加 PC 游戏弹窗 | `ui/game/PcGameAddDialog.kt` | `DialogTextButton` + 行内 `indication = null` |
+| Winlator / Web 端口等文本值弹窗（全局） | `ui/settings/SettingsScreen.kt` | `DialogActionButton` + 输入区包 `NoIndication` |
+| 单游戏覆盖文本弹窗（Winlator 容器、Web 端口等） | `ui/settings/PerGameSettingsScreen.kt`（`OverrideText`） | `DialogActionButton` + 输入区包 `NoIndication` |
+| 添加 PC 游戏弹窗 | `ui/game/PcGameAddDialog.kt` | `DialogActionButton` + 行内 `indication = null` |
 
 ### 3. 页内按钮（同一意图，非弹窗）
 
@@ -370,8 +375,3 @@ Column(fillMaxSize)                                // 页面根
 | 场景 | 位置 | 组件 |
 | --- | --- | --- |
 | 解包 / 封包页（授权 / 选择目录 / 解包 / 封包 / 重新扫描 / 更换目录） | `ui/archive/ArchiveUnpackActivity.kt` | `NoRippleButton` / `NoRippleTextButton` |
-
-### 4. 存量对齐
-
-其余既有弹窗（`GameScreen`、`LaunchErrorDialog`、`CoverScraperSettingsActivity` 等仍有 Material
-`TextButton`）与页内 M3 `Button` 按「改动即对齐」迁移：任何页面/弹窗被修改时，须同步替换为无点击反馈实现。

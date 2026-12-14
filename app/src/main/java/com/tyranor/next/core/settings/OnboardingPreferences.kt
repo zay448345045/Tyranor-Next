@@ -1,5 +1,7 @@
 package com.tyranor.next.core.settings
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.SharedPreferences
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -32,6 +34,7 @@ internal class OnboardingPreferences(
         if (!settings.edit().putBoolean(AppSettingsStore.KEY_ONBOARDING_COMPLETED, completed).commit()) {
             // commit 失败也已改写内存；移除未落盘标记，且保留 pending 快照以便重试。
             settings.edit().remove(AppSettingsStore.KEY_ONBOARDING_COMPLETED).apply()
+            AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "INITIALIZE_ONBOARDING", "WRITE_FAILED")
             pendingState.write(completed)
             return OnboardingWriteResult.STORAGE_UNAVAILABLE
         }
@@ -65,6 +68,7 @@ internal class OnboardingPreferences(
         }
         if (!settings.edit().putBoolean(AppSettingsStore.KEY_ONBOARDING_COMPLETED, true).commit()) {
             // 重建 Activity/onStop 不能把失败写入留下的内存 true 当成完成。
+            AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "COMPLETE_ONBOARDING", "WRITE_FAILED")
             settings.edit().putBoolean(AppSettingsStore.KEY_ONBOARDING_COMPLETED, false).apply()
             return OnboardingWriteResult.STORAGE_UNAVAILABLE
         }

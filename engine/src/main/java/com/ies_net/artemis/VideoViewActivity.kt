@@ -13,6 +13,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.LinearLayout
+import com.core.diagnostics.DiagnosticDetails
+import com.core.engine.EngineHostDiagnostic
 import com.core.engine.EnginePlayerOrientation
 import java.io.File
 import java.io.RandomAccessFile
@@ -48,6 +50,7 @@ class VideoViewActivity : Activity(), IMediaPlayer.OnCompletionListener, IMediaP
     }
 
     override fun onError(player: IMediaPlayer?, what: Int, extra: Int): Boolean {
+        EngineHostDiagnostic.ENGINE_VIDEO_PLAYBACK_FAILED.record(this, DiagnosticDetails(status = what))
         Log.e(TAG, "IJK onError what=$what extra=$extra")
         closeSources()
         setResult(RESULT_CANCELED, Intent())
@@ -60,6 +63,7 @@ class VideoViewActivity : Activity(), IMediaPlayer.OnCompletionListener, IMediaP
         super.onCreate(bundle)
         // IJK 三件套来自运行库包；缺失时直接结束，避免在播放器构造期抛 UnsatisfiedLinkError。
         if (!com.core.nativeplugin.IjkRuntime.load(this)) {
+            EngineHostDiagnostic.ENGINE_VIDEO_PREPARATION_FAILED.record(this)
             finish()
             return
         }
@@ -76,6 +80,7 @@ class VideoViewActivity : Activity(), IMediaPlayer.OnCompletionListener, IMediaP
         val path = resolvePath(rawPath, gameDir)
         Log.i(TAG, "IJK VideoViewActivity onCreate rawPath=$rawPath path=$path offset=$offset length=$length volume=$volume skip=$skip")
         if (path == null || path.trim().isEmpty()) {
+            EngineHostDiagnostic.ENGINE_VIDEO_PREPARATION_FAILED.record(this)
             setResult(RESULT_CANCELED, Intent())
             finish()
             return
@@ -94,6 +99,7 @@ class VideoViewActivity : Activity(), IMediaPlayer.OnCompletionListener, IMediaP
             openVideo(path, offset, length, volume)
             videoView?.start()
         } catch (t: Throwable) {
+            EngineHostDiagnostic.ENGINE_VIDEO_PREPARATION_FAILED.record(this, DiagnosticDetails.fromException(t))
             Log.e(TAG, "IJK openVideo failed", t)
             setResult(RESULT_CANCELED, Intent())
             finish()

@@ -6,6 +6,9 @@ import android.opengl.EGL14;
 import android.opengl.EGLContext;
 import android.util.Log;
 import androidx.annotation.Keep;
+import com.core.diagnostics.DiagnosticContext;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.engine.EngineHostDiagnostic;
 import com.core.gl.CnnPipeline;
 import com.core.gl.Anime4kRuntime;
 import com.core.gl.ArtemisGraphicsStats;
@@ -30,6 +33,7 @@ public final class Krkrsdl3Graphics implements ArtemisPerformanceOverlay.Source 
     }
 
     private final Context context;
+    private final DiagnosticContext diagnosticContext;
     private final GraphicsFilterChain chain;
     private final boolean enabled, analyzerRequested;
     private final ArtemisGraphicsStats stats = new ArtemisGraphicsStats();
@@ -47,6 +51,7 @@ public final class Krkrsdl3Graphics implements ArtemisPerformanceOverlay.Source 
 
     public Krkrsdl3Graphics(Context context, Intent intent) {
         this.context = context.getApplicationContext();
+        diagnosticContext = DiagnosticContext.fromIntent(intent);
         // Reuse the shared protocol and GLES eligibility rules. This host does
         // not ask SDL to change its selected renderer or context attributes.
         Anime4kRuntime.configureFromIntent(this.context, intent);
@@ -73,11 +78,13 @@ public final class Krkrsdl3Graphics implements ArtemisPerformanceOverlay.Source 
     public void install() {
         if (closed || !enabled || attempted) return;
         attempted = true;
-        if (!LIBRARY_AVAILABLE) { status = GraphicsStatus.MISSING_ABI; return; }
+        if (!LIBRARY_AVAILABLE) { updateStatus(GraphicsStatus.MISSING_ABI); return; }
         try {
-            if (!nativeInstall(engineLibraryPath, sdlLibraryPath) && status == GraphicsStatus.WAITING) status = GraphicsStatus.MISSING_ABI;
+            if (!nativeInstall(engineLibraryPath, sdlLibraryPath) && status == GraphicsStatus.WAITING) {
+                updateStatus(GraphicsStatus.MISSING_ABI);
+            }
         } catch (UnsatisfiedLinkError unavailable) {
-            status = GraphicsStatus.MISSING_ABI;
+            updateStatus(GraphicsStatus.MISSING_ABI);
             Log.w(TAG, "SDL3 graphics registration unavailable", unavailable);
         }
     }
@@ -117,9 +124,9 @@ public final class Krkrsdl3Graphics implements ArtemisPerformanceOverlay.Source 
                             u0, v0, u1, v1,
                             screenWidth, screenHeight)
                     : pipeline.renderTexture(texture, width, height, screenWidth, screenHeight);
-            status = pipeline.isFailed() ? GraphicsStatus.FILTER_FAILED
+            updateStatus(pipeline.isFailed() ? GraphicsStatus.FILTER_FAILED
                     : pipeline.bypassReason() != CnnPipeline.BYPASS_NONE
-                    ? GraphicsStatus.SIZE_UNAVAILABLE : GraphicsStatus.READY;
+                    ? GraphicsStatus.SIZE_UNAVAILABLE : GraphicsStatus.READY);
             if (analyzerRequested) {
                 GraphicsOutputSize.Size fit = cropMain
                         ? GraphicsOutputSize.fit(mainWidth, mainHeight, screenWidth, screenHeight) : null;
@@ -161,12 +168,20 @@ public final class Krkrsdl3Graphics implements ArtemisPerformanceOverlay.Source 
     @Keep
     private void nativeStatus(int next) {
         if (closed) return;
-        status = next;
+        updateStatus(next);
         if (analyzerRequested && next != GraphicsStatus.READY && next != GraphicsStatus.WAITING) {
             // An unverified stage must never retain a previous frame's raw-size
             // claim or GPU samples in the analyzer.
             stats.frame(0, 0, 0, 0, 0, 0);
             stats.invalidateNodes(); stats.gpu(-1);
+        }
+    }
+
+    private void updateStatus(int next) {
+        int previous = status;
+        status = next;
+        if (next != previous && GraphicsStatus.isDegraded(next)) {
+            EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(diagnosticContext, new DiagnosticDetails(next));
         }
     }
 

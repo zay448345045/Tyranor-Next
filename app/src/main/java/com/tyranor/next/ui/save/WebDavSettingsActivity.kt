@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.save
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -60,7 +62,6 @@ import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.BottomInsetSpacer
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -748,14 +749,15 @@ private fun WebDavSettingsScreen() {
                     }
                 }
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Primary,
                     enabled = available,
                     onClick = { commitEdit(field) },
-                )
-            },
-            dismissButton = { DialogTextButton(stringResource(R.string.common_cancel)) { cancelEdit() } },
+                ),
+                DialogActionButton(stringResource(R.string.common_cancel), role = DialogActionRole.Cancel) { cancelEdit() },
+            ),
         )
     }
 
@@ -779,12 +781,13 @@ private fun WebDavSettingsScreen() {
                     )
                 }
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Primary,
                     enabled = !busy && confirmation != null,
                     onClick = {
-                        if (busy || confirmation == null) return@DialogTextButton
+                        if (busy || confirmation == null) return@DialogActionButton
                         busy = true
                         scope.launch {
                             try {
@@ -807,14 +810,12 @@ private fun WebDavSettingsScreen() {
                             }
                         }
                     },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = {
+                ),
+                DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = {
                     confirmingExitSession = null
                     exitConfirmationSnapshot = null
-                })
-            },
+                }),
+            ),
         )
     }
 
@@ -823,15 +824,15 @@ private fun WebDavSettingsScreen() {
             onDismissRequest = { showResetConfirm = false },
             title = { Text(stringResource(R.string.webdav_reset_config_title), style = MaterialTheme.typography.titleMedium) },
             text = { Text(stringResource(R.string.webdav_reset_config_message), style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Danger,
                     enabled = canResetConfig,
-                    contentColor = MaterialTheme.colorScheme.error,
                     onClick = { resetStoredConfig() },
-                )
-            },
-            dismissButton = { DialogTextButton(stringResource(R.string.common_cancel)) { showResetConfirm = false } },
+                ),
+                DialogActionButton(stringResource(R.string.common_cancel), role = DialogActionRole.Cancel) { showResetConfirm = false },
+            ),
             textScrollEnabled = true,
         )
     }

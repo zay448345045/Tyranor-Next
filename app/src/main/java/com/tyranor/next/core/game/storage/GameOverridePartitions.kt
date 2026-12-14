@@ -48,6 +48,8 @@ internal object GameOverridePartitions {
     // MZ（TynMZ-0.2）专有：Effekseer 闸门与音频流式解码（与 PerGameSettingsStore.F_RPG_* 字面量锚定）
     const val KEY_RPG_EFFEKSEER_MODE = "rpg_effekseer_mode"
     const val KEY_RPG_AUDIO_STREAMING = "rpg_audio_streaming"
+    // 仅 MV v2 / MZ v2 生效：Steam 客户端兼容（与 PerGameSettingsStore.F_RPG_STEAM_COMPAT 字面量锚定）
+    const val KEY_RPG_STEAM_COMPAT = "rpg_steam_compat"
     // 输入重映射（虚拟按键 + 手柄映射）单游戏覆盖键；与 engine 侧 InputConfigStore 字面量锚定
     const val KEY_INPUT_PAD_ENABLED = "input_pad_enabled"
     const val KEY_INPUT_GAMEPAD_ENABLED = "input_gamepad_enabled"
@@ -89,6 +91,7 @@ internal object GameOverridePartitions {
     const val KEY_RENPY_VERSION = "renpy_engine_version"
     // Siglus 无独立分区：语言覆盖随 tyrano 分区持久化（与 RPG Maker 会话键同策略）
     const val KEY_SIGLUS_LANGUAGE = "siglus_language"
+    const val KEY_MINORI_SETTINGS = "minori_settings"
     // framebuffer 引擎（RealLive / AVG32 / UK2）无独立分区：文本编码覆盖随 tyrano 分区持久化
     const val KEY_FB_NLS = "fb_nls"
     // FVP 无独立分区：编码/字体开关覆盖同样随 tyrano 分区持久化
@@ -155,6 +158,7 @@ internal object GameOverridePartitions {
     const val KEY_IMPACTO_LOG_LEVEL = "impacto_log_level"
     const val KEY_IMPACTO_DEBUG_MODE = "impacto_debug_mode"
     const val KEY_SHIINARIO_SETTINGS = "shiinario_settings"
+    const val KEY_AGE_SETTINGS = "age_settings"
     const val KEY_GODOT_SETTINGS = "godot_settings"
     // EasyRPG 外置宿主配置覆盖键（与 PerGameSettingsStore.F_EASYRPG_*、EngineSettingsStore.KEY_EASYRPG_* 字面量锚定）
     const val KEY_EASYRPG_ENCODING = "easyrpg_encoding"
@@ -178,8 +182,9 @@ internal object GameOverridePartitions {
     const val KEY_YURIS_MOVIE_BACKEND = "yuris_movie_backend"
     const val KEY_YURIS_SAVE_CODEC = "yuris_save_codec"
     const val KEY_YURIS_PATCH = "yuris_patch"
-    const val KEY_YURIS_TRANSLATE = "yuris_translate"
-    const val KEY_YURIS_TRANSLATE_FILE = "yuris_translate_file"
+    const val KEY_YURIS_FONT_FILE = "yuris_font_file"
+    const val KEY_YURIS_COMPAT_MODE = "yuris_compat_mode"
+    const val KEY_YURIS_FONT_LOCK = "yuris_font_lock"
     const val KEY_YURIS_SHOW_FPS = "yuris_show_fps"
     const val KEY_YURIS_SHOW_VERSION = "yuris_show_version"
     const val KEY_YURIS_BILINEAR_SCALE = "yuris_bilinear_scale"
@@ -226,7 +231,7 @@ internal object GameOverridePartitions {
         KEY_WINLATOR_LC_ALL, KEY_WINLATOR_TZ, KEY_WINLATOR_BOX64_PRESET, KEY_WINLATOR_SAVE,
         KEY_RPG_MAKER_MOD_ENABLED, KEY_RPG_SAVE_INTEROP,
         KEY_RPG_LEGACY_RENDERER, KEY_RPG_MV_VERSION, KEY_RPG_MZ_VERSION,
-        KEY_RPG_EFFEKSEER_MODE, KEY_RPG_AUDIO_STREAMING,
+        KEY_RPG_EFFEKSEER_MODE, KEY_RPG_AUDIO_STREAMING, KEY_RPG_STEAM_COMPAT,
         KEY_INPUT_PAD_ENABLED, KEY_INPUT_GAMEPAD_ENABLED, KEY_INPUT_PROFILE_ID,
         KEY_INPUT_LEGACY_MIGRATED,
         KEY_RPG_USE_RUBY18, KEY_RPG_DEBUG, KEY_RPG_SMOOTH_SCALING, KEY_RPG_VSYNC,
@@ -251,14 +256,14 @@ internal object GameOverridePartitions {
         KEY_IMPACTO_SUBTITLES,
         KEY_IMPACTO_CLOSE_BACKLOG_AT_END, KEY_IMPACTO_DELUSION_MOUSE, KEY_IMPACTO_LOG_LEVEL,
         KEY_IMPACTO_DEBUG_MODE,
-        KEY_SHIINARIO_SETTINGS, KEY_GODOT_SETTINGS,
+        KEY_SHIINARIO_SETTINGS, KEY_AGE_SETTINGS, KEY_MINORI_SETTINGS, KEY_GODOT_SETTINGS,
         KEY_EASYRPG_ENCODING, KEY_EASYRPG_SCALING, KEY_EASYRPG_GAME_RESOLUTION,
         KEY_EASYRPG_STRETCH, KEY_EASYRPG_VSYNC, KEY_EASYRPG_FPS_LIMIT, KEY_EASYRPG_SHOW_FPS,
         KEY_EASYRPG_DISABLE_AUDIO, KEY_EASYRPG_MUSIC_VOLUME, KEY_EASYRPG_SOUND_VOLUME,
         KEY_EASYRPG_NO_RTP, KEY_EASYRPG_PATCH_MODE, KEY_EASYRPG_TEST_PLAY,
         KEY_YURIS_FPS, KEY_YURIS_BACKEND, KEY_YURIS_GPU_BACKEND, KEY_YURIS_MOVIE_BACKEND,
-        KEY_YURIS_SAVE_CODEC, KEY_YURIS_PATCH, KEY_YURIS_TRANSLATE,
-        KEY_YURIS_TRANSLATE_FILE,
+        KEY_YURIS_SAVE_CODEC, KEY_YURIS_PATCH,
+        KEY_YURIS_FONT_FILE, KEY_YURIS_COMPAT_MODE, KEY_YURIS_FONT_LOCK,
         KEY_YURIS_SHOW_FPS, KEY_YURIS_SHOW_VERSION,
         KEY_YURIS_BILINEAR_SCALE, KEY_YURIS_FONT_FALLBACK, KEY_YURIS_PREFETCH,
         KEY_YURIS_SNAPSHOT_DEFER, KEY_YURIS_DEBUG_LOG, KEY_YURIS_MOUSE_MODE, KEY_YURIS_AUDIO,

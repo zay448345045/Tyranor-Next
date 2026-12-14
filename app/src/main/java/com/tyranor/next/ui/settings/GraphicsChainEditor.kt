@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -39,6 +38,7 @@ import com.tyranor.next.theme.AppThemeColors
 import com.tyranor.next.theme.TextColor
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.NoRippleTextButton
+import com.tyranor.next.ui.common.sharedPainterResource
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -266,7 +266,7 @@ private fun GraphicsNodeAction(icon: Int, label: Int, enabled: Boolean, onClick:
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            painterResource(icon),
+            sharedPainterResource(icon),
             contentDescription = description,
             modifier = Modifier.size(22.dp),
             tint = iconTint,

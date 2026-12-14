@@ -19,5 +19,9 @@ class HttpJsonSanitizeTest {
             "https://api.example.com/v2/works/123",
             sanitizeUrlForLog("https://api.example.com/v2/works/123"),
         )
+        assertEquals(
+            "https://api.bgm.tv/search/subject/{keyword}",
+            sanitizeUrlForLog("https://api.bgm.tv/search/subject/{keyword}?type=4&responseGroup=large"),
+        )
     }
 }

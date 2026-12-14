@@ -5,6 +5,9 @@ import com.akira.tyranoemu.remote.ArtemisActivityV2;
 import com.akira.tyranoemu.remote.ArtemisActivityV6;
 import com.core.nativeplugin.NativePluginConstants;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Internal version IDs and bundled hosts. User-visible revision names belong to app resources. */
 public enum ArtemisVersion {
     V1("1", "internal.artemis", NativePluginConstants.LIB_ARTEMIS, ArtemisActivityV1.class),
@@ -31,6 +34,19 @@ public enum ArtemisVersion {
     public static ArtemisVersion legacyNext(int stage) {
         int index = stage + 1;
         return index >= 0 && index < values().length ? values()[index] : null;
+    }
+
+    /** A supplied candidate chain owns the retry order, including when it is exhausted. */
+    public static ArtemisVersion nextAfterEarlyExit(String chain, int currentIndex, int legacyStage) {
+        if (chain == null) return legacyNext(legacyStage);
+        if (currentIndex < 0) return null;
+
+        List<ArtemisVersion> candidates = new ArrayList<>();
+        for (String raw : chain.split(",")) {
+            ArtemisVersion candidate = find(raw);
+            if (candidate != null && !candidates.contains(candidate)) candidates.add(candidate);
+        }
+        return currentIndex < candidates.size() - 1 ? candidates.get(currentIndex + 1) : null;
     }
 
     public static ArtemisVersion find(String value) {

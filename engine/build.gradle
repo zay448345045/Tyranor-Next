@@ -4,8 +4,13 @@ plugins {
 
 android {
     namespace 'com.core.engine'
-    compileSdk 36
-    ndkVersion '28.0.13004108'
+    compileSdk {
+        version = release(libs.versions.androidCompileSdk.get().toInteger()) {
+            it.minorApiLevel = libs.versions.androidCompileSdkMinor.get().toInteger()
+        }
+    }
+    buildToolsVersion = libs.versions.androidBuildTools.get()
+    ndkVersion = libs.versions.androidNdk.get()
 
     defaultConfig {
         minSdk 26
@@ -32,7 +37,7 @@ android {
     externalNativeBuild {
         cmake {
             path file('src/main/cpp/CMakeLists.txt')
-            version '3.22.1'
+            version '4.1.2'
         }
     }
 
@@ -82,6 +87,9 @@ dependencies {
  *   回归「插件改写 info.title 后存档被判成他作」的读档失效。
  * - `rpg-mz-runtime.harness.js`：MZ v2（`TynMZ-0.2`）会话的注入链与运行时补丁，
  *   覆盖 Effekseer 闸门、`_stretchHeight`、存档桥、超宽纹理降采样与就绪探针。
+ * - `rpg-steam-compat.harness.js`：可选的 Steam 客户端兼容层（`__steam_compat.js`），
+ *   覆盖 greenworks 替身、require 别名、Boot 阶段 `isNwjs`/`isLocalMode` 门控与 load 恢复点。
+ * - `tyrano-centering.harness.js`：Tyrano 居中规则、相机兼容范围及延时布局。
  */
 def skipJsHarness = providers.gradleProperty('skipJsHarness').isPresent()
 
@@ -124,9 +132,20 @@ registerNodeHarness(
     'rpg-mz-runtime.harness.js',
     'Runs the RPG Maker MZ runtime JS harness (requires Node.js).'
 )
+registerNodeHarness(
+    'jsSteamCompatHarness',
+    'rpg-steam-compat.harness.js',
+    'Runs the RPG Maker Steam client compatibility JS harness (requires Node.js).'
+)
+registerNodeHarness(
+    'jsTyranoCenteringHarness',
+    'tyrano-centering.harness.js',
+    'Runs the Tyrano centering JS harness (requires Node.js).'
+)
 
 tasks.named('check') {
-    dependsOn 'jsHarness', 'jsSaveIdentityHarness', 'jsMzRuntimeHarness'
+    dependsOn 'jsHarness', 'jsSaveIdentityHarness', 'jsMzRuntimeHarness', 'jsSteamCompatHarness',
+        'jsTyranoCenteringHarness'
 }
 
 // Each filter family owns its registration and assets; no optional filter IDs in shared code.
@@ -144,14 +163,13 @@ androidComponents {
 // Provenance follows the descriptors: absent optional contributions have no required hashes.
 def verifyGraphicsResources = tasks.register('verifyGraphicsResources', VerifyGraphicsResources) {
     group = 'verification'
-    description = 'Verifies pinned local graphics assets, licenses and the unmodified bundled runtime.'
+    description = 'Verifies pinned local graphics assets and licenses.'
     manifestsDirectory.set(layout.projectDirectory.dir('patches'))
     descriptorsDirectory.set(layout.projectDirectory.dir('src/main/graphicsfilters'))
     engineDirectory.set(layout.projectDirectory)
     artifacts.from(fileTree('src/main/assets') { include '**/*.glsl', '**/LICENSE*' })
     // Retained GLSL sources and pinned licenses must be inputs for verifyFile() membership and cache invalidation.
     artifacts.from(fileTree('patches') { include '**/*.patch', '**/previous-exports.txt', '**/*.glsl', '**/LICENSE*' })
-    artifacts.from(file('src/main/jniLibs/arm64-v8a/libsiglus.so'))
 }
 tasks.named('preBuild') { dependsOn verifyGraphicsResources }
 tasks.named('check') { dependsOn verifyGraphicsResources }

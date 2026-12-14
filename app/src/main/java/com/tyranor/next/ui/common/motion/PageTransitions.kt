@@ -96,7 +96,8 @@ object PageTransitions {
      */
     // Seed tokens from the monotonic process start, so restored intents cannot claim a
     // new process's first push merely because both counters started at one.
-    private val popLevels = PagePopLevels<Activity>(SystemClock.elapsedRealtimeNanos())
+    // 所有者类型放宽到 Any：同窗口二级页栈的层用 entry id 作所有者（不是 Activity），配对语义不变。
+    private val popLevels = PagePopLevels<Any>(SystemClock.elapsedRealtimeNanos())
 
     internal fun registerPop(unfold: () -> Unit) {
         popLevels.register(unfold)
@@ -113,8 +114,16 @@ object PageTransitions {
     }
 
     /** 栈顶的实际接收页面开始退出时收回下一层；直接打开的二级页不会误消费别人的层。 */
-    fun notifyPopStarted(activity: Activity) {
-        popLevels.pop(activity)
+    fun notifyPopStarted(owner: Any) {
+        popLevels.pop(owner)
+    }
+
+    /**
+     * 同窗口的层被销毁（宿主结束 / 组合移除）且还没配对收回：丢掉它的登记，不让账本跟着进程一直留着。
+     * 只按身份对象精确移除，不影响 Activity 路径的层。
+     */
+    internal fun forgetWindowPage(owner: Any) {
+        popLevels.forget(owner)
     }
 
     /** 新页第一帧已经画出（窗口侧推即将开始）：此刻才让被盖住的下层页面开始压暗 / 翻折，与侧推同一个起点。 */
@@ -127,6 +136,16 @@ object PageTransitions {
     /** 推入转场的 ActivityOptions。 */
     fun pushOptions(activity: Activity): Bundle? =
         ActivityOptions.makeCustomAnimation(activity, PushEnter, PushExit).toBundle()
+
+    /**
+     * 同窗口二级页推入的记账：与 [startPush] 完全同一笔（标记「正在推入」+ 新开一层收回登记），
+     * 只是把这一层直接绑到栈里的层，而不是写进 Intent 等新 Activity 领取。
+     * 必须在下层生命周期降为 STARTED（即下层的 `onPause`）之前调用，否则下层消费不到这次推入。
+     */
+    internal fun beginWindowPush(owner: Any) {
+        val token = markPush() ?: return
+        popLevels.bind(token, owner)
+    }
 
     /** 以侧推转场启动页面；启动失败时撤销压暗标记，不让随后无关的 onPause 误压暗。 */
     fun startPush(activity: Activity, intent: Intent) {
@@ -200,6 +219,11 @@ internal class PagePopLevels<O : Any>(initialToken: Long = 0L) {
         if (level.owner !== owner) return
         levels.removeAt(levels.lastIndex)
         for (callback in level.callbacks.toList()) callback()
+    }
+
+    /** 移除绑定到该身份对象的所有级别（对象已不可能再来收回）：不干扰其他所有者。 */
+    fun forget(owner: O) {
+        levels.removeAll { it.owner === owner }
     }
 }
 
@@ -428,9 +452,12 @@ class PageEnter internal constructor(initial: Float = 0f) {
      * `Animatable.animateTo` 在那里会直接抛 IllegalStateException，把整个进程崩掉（返回时整个 App 重启）。
      */
     internal var scope: CoroutineScope? = null
+    internal var exitRequested = false
+        private set
 
     /** 在页面组合的作用域里补间到 [target]；系统关闭动画时保持完全就位，避免退出前闪出最大翻折。 */
     internal fun playTo(target: Float, durationMillis: Int) {
+        if (target == 0f) exitRequested = true
         scope?.launch {
             if (durationMillis <= 0) {
                 progress.snapTo(1f)
@@ -443,6 +470,23 @@ class PageEnter internal constructor(initial: Float = 0f) {
 
 /** 新页入场时的最大后倾角度（度）。 */
 private const val PageEnterDegrees = 14f
+
+/**
+ * 本页的入场翻折进度，由宿主提供：Activity 宿主提供 [AppScreenActivity.pageEnter]（见 `AppScreenScaffold`），
+ * 同窗口二级页栈提供该层的 [PageEnter]。读取方：页面外壳（入场倒放 / 首次进入判定）与
+ * `rememberStagedCompose`（分帧组合）；两处取到的都是同一个对象。
+ */
+val LocalPageEnter = staticCompositionLocalOf<PageEnter?> { null }
+
+/**
+ * 「本页此刻还完全在侧推视口外」的判据，由宿主提供：只有同窗口二级页栈在推入交接里提供
+ * （`PageStackHost` → 该层正在推入的 `PageSlide.pushHandoffOpen`），其余宿主（独立 Activity 有自己的窗口入场、
+ * 恢复、关闭系统动画、无宿主）一律为 null。
+ *
+ * `rememberStagedCompose` 把首屏末尾几组挪到离屏交接的下一帧。
+ * 传入 lambda 让仍在等待的首屏项单独订阅交接关闭，关闭时在位移开始前立即补齐。
+ */
+val LocalPagePushHandoff = staticCompositionLocalOf<(() -> Boolean)?> { null }
 
 /** 挂在二级页面内容上：随 [enter] 进度翻折 / 褪色；进度满（就位）时没有任何效果。「普通」档不加。 */
 internal fun Modifier.pageEnterFold(enter: PageEnter?): Modifier =
@@ -587,7 +631,9 @@ fun ProvideMotionEnvironment(content: @Composable () -> Unit) {
         // 提示条槽位（页面根）：与主题揭开宿主叠放，提示条只在自己的矩形内拦截触摸
         val rotation = remember { ScreenRotationState() }
         Box(Modifier.blockRotationTouches(rotation), propagateMinConstraints = true) {
-            ScreenRotationHost(rotation) { ThemeRevealHost(content) }
+            // 窗口根部的一份：记录触摸圆心，并绘制系统换肤 / 独立 Activity 的整窗揭开。
+            // 同窗口二级页栈会为基座与每一层各再挂一份（带层身份），手动换肤画在发起切换的那一层里。
+            ScreenRotationHost(rotation) { ThemeRevealHost(content = content) }
             NoticeHost(Modifier.matchParentSize().handoffRotationNotice(rotation))
         }
     }

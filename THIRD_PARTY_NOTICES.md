@@ -2,6 +2,10 @@
 
 本文件记录代码/资产级第三方声明；引擎运行库与静态依赖的完整许可文本见 [README](README.md) 许可证表及各 `engine/*/licenses/` 目录。
 
+## Artemis / artemis-compat
+
+随包的 `libartemis-clean.so` 从 artemis-compat `f5b0c73` 构建，适用 GPL-3.0。构建来源、许可与内置组件声明见 [Artemis 许可目录](engine/src/main/assets/licenses/artemis/)。
+
 ## FVP / rfvp
 
 随包的 `librfvp.so` 以 rfvp fork `1f0c279` 的干净源码构建，适用 MPL-2.0。[固定源码与校验值](engine/src/main/assets/licenses/fvp/upstream-source.txt) · [许可文本](engine/src/main/assets/licenses/fvp/MPL-2.0.txt)

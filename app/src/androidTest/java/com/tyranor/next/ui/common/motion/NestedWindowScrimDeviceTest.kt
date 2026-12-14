@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.common.motion
 
+import com.tyranor.next.ui.common.DialogActionRole
+import com.tyranor.next.ui.common.DialogActionButton
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
@@ -42,7 +44,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppBottomSheet
 import com.tyranor.next.ui.common.AppSidePanel
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.MotionDeviceAcceptance
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -281,23 +282,27 @@ class NestedWindowScrimDeviceTest {
                                             Text("Child dialog", Modifier.testTag("scrim-child"))
                                         },
                                         text = { Text("Cancel this confirmation") },
-                                        dismissButton = {
-                                            DialogTextButton("Cancel", Modifier.testTag("scrim-cancel")
-                                                .then(screenCenter(childCancelButton))) {
+                                        actions = listOf(
+                                            DialogActionButton("Confirm", DialogActionRole.Primary, enabled = false) {},
+                                            DialogActionButton(
+                                                "Cancel",
+                                                DialogActionRole.Cancel,
+                                                modifier = Modifier.testTag("scrim-cancel").then(screenCenter(childCancelButton)),
+                                            ) {
                                                 childActions.intValue++
                                                 childVisible.value = false
-                                            }
-                                        },
-                                        confirmButton = { Text("Confirm") },
+                                            },
+                                        ),
                                     )
                                 }
                             },
-                            openButton = {
-                                DialogTextButton("Open child", Modifier.testTag("scrim-open")
-                                    .then(screenCenter(parentButton))) {
-                                    parentActions.intValue++
-                                    childVisible.value = true
-                                }
+                            openButton = DialogActionButton(
+                                "Open child",
+                                DialogActionRole.Primary,
+                                modifier = Modifier.testTag("scrim-open").then(screenCenter(parentButton)),
+                            ) {
+                                parentActions.intValue++
+                                childVisible.value = true
                             },
                         )
                     }
@@ -403,7 +408,7 @@ class NestedWindowScrimDeviceTest {
         onDismissRequest: () -> Unit,
         title: @Composable () -> Unit,
         content: @Composable () -> Unit,
-        openButton: @Composable () -> Unit,
+        openButton: DialogActionButton,
     ) {
         when (kind) {
             ParentKind.Dialog -> if (visible) {
@@ -411,15 +416,14 @@ class NestedWindowScrimDeviceTest {
                     onDismissRequest = onDismissRequest,
                     title = title,
                     text = content,
-                    dismissButton = { Text("Parent stays open") },
-                    confirmButton = openButton,
+                    actions = listOf(openButton),
                 )
             }
             ParentKind.Sheet -> if (visible) {
                 AppBottomSheet(onDismissRequest = onDismissRequest) {
                     title()
                     content()
-                    openButton()
+                    DialogActionButton(action = openButton)
                 }
             }
             // Keep the host composed after open=false: enhanced external close owns its
@@ -427,7 +431,7 @@ class NestedWindowScrimDeviceTest {
             ParentKind.SidePanel -> AppSidePanel(open = visible, onDismiss = onDismissRequest) {
                 title()
                 content()
-                openButton()
+                DialogActionButton(action = openButton)
             }
         }
     }

@@ -7,6 +7,9 @@ import android.opengl.EGL14;
 import android.opengl.EGLContext;
 import android.view.Surface;
 import androidx.annotation.Keep;
+import com.core.diagnostics.DiagnosticContext;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.engine.EngineHostDiagnostic;
 import com.core.engine.LaunchContract;
 
 /** Optional host-owned producer for fixed official libraries. No clean-engine callbacks. */
@@ -28,6 +31,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
     private static final ArtemisOfficialOutputSize singleOutputSize = new ArtemisOfficialOutputSize();
     private static int singlePipelineConstructionFailures;
     private static Context context;
+    private static volatile DiagnosticContext diagnosticContext = new DiagnosticContext();
     private static GraphicsFilterChain chain;
     private static volatile boolean requested, analyzer, singleMode;
     private static volatile int state = GraphicsStatus.WAITING;
@@ -48,6 +52,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
         Intent intent = activity.getIntent();
         String library = intent == null ? null : intent.getStringExtra(LaunchContract.ENGINE_LIB_NAME);
         context = activity.getApplicationContext();
+        diagnosticContext = DiagnosticContext.fromIntent(intent);
         chain = intent == null ? null : GraphicsFilterChain.parse(intent.getStringExtra(LaunchContract.GRAPHICS_FILTER_CHAIN));
         requested = library != null && ArtemisLibraryIdentity.supports("lib" + library + ".so")
                 && chain != null && chain.hasActive()
@@ -74,7 +79,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
     public static boolean verifyLibrary(String path, String buildId) {
         if (!requested) return false;
         boolean verified = ArtemisLibraryIdentity.matches(path, buildId);
-        if (!verified) state = GraphicsStatus.NATIVE_FAILED;
+        if (!verified) updateStatus(GraphicsStatus.NATIVE_FAILED);
         return verified;
     }
     /** Render-thread call; GLES preparation never needs an Activity-thread callback. */
@@ -89,7 +94,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
             // Construction can reject a new consumer before connect owns this reference.
             // Once handed over, claim/cancel/release remains entirely the proxy's job.
             if (!handedToProxy) screen.release();
-            state = GraphicsStatus.NATIVE_FAILED;
+            updateStatus(GraphicsStatus.NATIVE_FAILED);
             android.util.Log.w(TAG, "Surface proxy unavailable; keeping direct output", failure);
             // Keep the instance until native confirms its output has disconnected.
             // A timed-out connect job may still be running on the GLES thread.
@@ -145,7 +150,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
         // path nor publish a bogus size.
         EGLContext current = EGL14.eglGetCurrentContext();
         if (current == null || EGL14.EGL_NO_CONTEXT.equals(current)) {
-            state = GraphicsStatus.preserveFailure(state, GraphicsStatus.GLES3_UNAVAILABLE);
+            updateStatus(GraphicsStatus.GLES3_UNAVAILABLE);
             if (analyzer) singleStats.presented();
             return 0;
         }
@@ -169,7 +174,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
                     // path, but a later native status report could otherwise leave the status
                     // showing READY/WAITING while every frame is presented unfiltered, and
                     // the analyzer's held-timing display keys off a non-failure status.
-                    state = GraphicsStatus.preserveFailure(state, GraphicsStatus.FILTER_FAILED);
+                    updateStatus(GraphicsStatus.FILTER_FAILED);
                     return 0;
                 }
                 if (singlePipeline == null || sw != singleStageWidth || sh != singleStageHeight
@@ -195,7 +200,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
                 int nextState = singlePipeline.isFailed() ? GraphicsStatus.FILTER_FAILED
                         : singlePipeline.bypassReason() != CnnPipeline.BYPASS_NONE
                         ? GraphicsStatus.SIZE_UNAVAILABLE : GraphicsStatus.READY;
-                state = GraphicsStatus.preserveFailure(state, nextState);
+                updateStatus(nextState);
                 if (analyzer) {
                     GraphicsOutputSize.Size fit = GraphicsOutputSize.fit(sw, sh, screenW, screenH);
                     singleStats.frame(sw, sh, singlePipeline.outputWidth(), singlePipeline.outputHeight(),
@@ -223,7 +228,7 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
                 } else {
                     android.util.Log.w(TAG, "Single-context stage filter failed", failure);
                 }
-                state = GraphicsStatus.preserveFailure(state, GraphicsStatus.FILTER_FAILED);
+                updateStatus(GraphicsStatus.FILTER_FAILED);
                 if (analyzer) singleStats.presented();
                 return 0;
             }
@@ -272,7 +277,15 @@ public final class ArtemisOfficialBridge implements ArtemisPerformanceOverlay.So
         singleMode = false;
         return current == null ? ArtemisOfficialDisconnect.DETACHED : current.disconnect();
     }
-    public static synchronized void nativeStatus(int status) { state = GraphicsStatus.preserveFailure(state, status); }
+    public static synchronized void nativeStatus(int status) { updateStatus(status); }
+
+    private static void updateStatus(int status) {
+        int previous = state;
+        state = GraphicsStatus.preserveFailure(previous, status);
+        if (requested && status != previous && GraphicsStatus.isDegraded(status)) {
+            EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(diagnosticContext, new DiagnosticDetails(status));
+        }
+    }
     /** Called only after native successfully binds official direct output. */
     public static synchronized void directRestored() {
         ArtemisOfficialSurfaceProxy current = proxy;

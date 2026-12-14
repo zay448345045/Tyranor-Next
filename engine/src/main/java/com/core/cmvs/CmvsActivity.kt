@@ -8,12 +8,17 @@ import android.os.Bundle
 import android.os.Process
 import android.text.InputFilter
 import android.text.InputType
+import android.util.AtomicFile
 import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.annotation.Keep
+import com.core.diagnostics.DiagnosticContext
+import com.core.diagnostics.DiagnosticTermination
+import com.core.diagnostics.Diagnostics
 import com.core.engine.DoubleBackExit
+import com.core.engine.EngineHostDiagnostic
 import com.core.engine.EnginePlayerOrientation
 import com.core.engine.EngineSurfaceStartupController
 import com.core.engine.LaunchContract
@@ -40,6 +45,9 @@ class CmvsActivity : NativeActivity() {
     }
 
     @Volatile private var startupAllowed = false
+    private var loaderFailed = false
+    private var userRequestedExit = false
+    private var diagnosticContext = DiagnosticContext()
     @Volatile private var choosingFont = false
     private var startupController: EngineSurfaceStartupController? = null
     @Volatile private var startupSurfaceHolder: SurfaceHolder? = null
@@ -54,15 +62,45 @@ class CmvsActivity : NativeActivity() {
     @Keep
     fun shouldStartCmvsNative(): Boolean = startupAllowed
 
+    /** Called from ANativeActivity_onCreate, including rejected launch handshakes. */
+    @Keep
+    fun recordCmvsLoaderFailure(stage: Int): Boolean {
+        val diagnostic = when (stage) {
+            1 -> EngineHostDiagnostic.ENGINE_CMVS_HANDSHAKE_FAILED
+            2 -> EngineHostDiagnostic.ENGINE_CMVS_LIBRARY_LOAD_FAILED
+            3 -> EngineHostDiagnostic.ENGINE_CMVS_ENTRYPOINT_MISSING
+            else -> return false
+        }
+        loaderFailed = true
+        diagnostic.record(diagnosticContext)
+        val token = intent?.getStringExtra(LaunchContract.CMVS_LAUNCH_TOKEN)?.let {
+            runCatching { UUID.fromString(it).toString() }.getOrNull()?.takeIf { parsed -> parsed == it }
+        } ?: return false
+        // Keep the existing launcher/UI error code, but associate the failure with this dispatch.
+        val target = AtomicFile(File(filesDir, "launch-error.txt"))
+        val stream = try { target.startWrite() } catch (_: Exception) { return false }
+        return try {
+            val code = if (stage == 1) "preflight" else "library"
+            stream.write("code=$code\ntoken=$token\nreported=1\n".toByteArray(StandardCharsets.UTF_8))
+            target.finishWrite(stream)
+            true
+        } catch (_: Exception) {
+            target.failWrite(stream)
+            false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState)
         val launchConfig = File(filesDir, "launch.cfg")
         val expectedToken = intent?.getStringExtra(LaunchContract.CMVS_LAUNCH_TOKEN).orEmpty()
         val actualToken = readLaunchToken()
+        diagnosticContext = DiagnosticContext.fromIntent(intent)
         startupAllowed = launchConfig.isFile &&
             expectedToken.isNotEmpty() &&
             expectedToken == actualToken &&
             resolveCmvsEngineLibraryPath() != null
+        if (startupAllowed) Diagnostics.bindHost(diagnosticContext)
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (startupAllowed) {
@@ -120,7 +158,7 @@ class CmvsActivity : NativeActivity() {
 
     private fun readLaunchToken(): String? {
         val config = File(filesDir, "launch.cfg")
-        if (!config.isFile || config.length() > 65537L) return null
+        if (!config.isFile || config.length() > LaunchContract.CMVS_LAUNCH_CONFIG_MAX_BYTES) return null
         return try {
             config.readLines(StandardCharsets.UTF_8)
                 .firstOrNull { it.startsWith("token=") }
@@ -133,7 +171,10 @@ class CmvsActivity : NativeActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN) {
-                if (DoubleBackExit.shouldExit(this)) finish() else toastBackAgain()
+                if (DoubleBackExit.shouldExit(this)) {
+                    userRequestedExit = true
+                    finish()
+                } else toastBackAgain()
             }
             return true
         }
@@ -141,7 +182,10 @@ class CmvsActivity : NativeActivity() {
     }
 
     override fun onBackPressed() {
-        if (DoubleBackExit.shouldExit(this)) super.onBackPressed() else toastBackAgain()
+        if (DoubleBackExit.shouldExit(this)) {
+            userRequestedExit = true
+            super.onBackPressed()
+        } else toastBackAgain()
     }
 
     private fun toastBackAgain() {
@@ -154,6 +198,7 @@ class CmvsActivity : NativeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        EngineHostDiagnostic.recordAdmission(intent, rejected = true)
         android.widget.Toast.makeText(
             this,
             getString(R.string.engine_another_game_running),
@@ -330,6 +375,11 @@ class CmvsActivity : NativeActivity() {
             startupSurfaceHolder = null
             super.onDestroy()
         } finally {
+            if (loaderFailed || !startupAllowed) {
+                Diagnostics.recordTermination(diagnosticContext, DiagnosticTermination.STARTUP_FAILED)
+            } else if (userRequestedExit) {
+                Diagnostics.recordTermination(diagnosticContext, DiagnosticTermination.NORMAL)
+            }
             Process.killProcess(Process.myPid())
         }
     }

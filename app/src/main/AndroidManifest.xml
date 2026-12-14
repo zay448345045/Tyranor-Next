@@ -29,6 +29,10 @@
         <package android:name="com.tyranor.next.shiinario" />
         <!-- YU-RIS 外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
         <package android:name="com.tyranor.next.yuris" />
+        <!-- AGE（OpenMaidEngine）外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
+        <package android:name="com.tyranor.next.age" />
+        <!-- Minori（ReMinori）外置宿主 APK（安装探测 + 显式组件启动；Android 11+ 不声明则看不到该包） -->
+        <package android:name="com.tyranor.next.minori" />
         <!-- 外置主机模拟器跳转目标（安装探测 + 显式组件启动） -->
         <package android:name="org.ppsspp.ppsspp" />
         <package android:name="dev.eden.eden_emulator" />
@@ -108,6 +112,10 @@
             android:exported="false"
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
+            android:name=".ui.patch.GamePatchActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
             android:name=".ui.settings.EngineSettingsActivity"
             android:exported="false"
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
@@ -117,6 +125,10 @@
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity
             android:name=".ui.settings.AboutAppActivity"
+            android:exported="false"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
+        <activity
+            android:name=".ui.settings.DiagnosticsActivity"
             android:exported="false"
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden" />
         <activity

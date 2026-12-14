@@ -574,6 +574,127 @@ class SaveSyncServiceTest {
     }
 
     @Test
+    fun syncAllCancellationReportsCompletedFailuresOnce() = runBlocking {
+        val harness = Harness(temp)
+        val games = listOf("first-failure", "second-failure", "cancelled").map { harness.addGame(it) }
+        for (game in games) {
+            harness.identify(game)
+            harness.setActive(game, game.title)
+        }
+        val cancellation = CancellationException("cancelled after completed failures")
+        harness.world.onExport = { game ->
+            if (game == games.last()) throw cancellation
+            throw SaveSyncException(SaveSyncError.LOCAL_IO)
+        }
+
+        val thrown = runCatching { harness.service.syncAll(SaveSyncDirection.UPLOAD) }.exceptionOrNull()
+
+        assertTrue(thrown is CancellationException)
+        assertTrue(causeChainContains(checkNotNull(thrown), cancellation))
+        assertEquals(listOf(SyncDiagnostic("SYNC_ALL", SaveSyncError.LOCAL_IO, null, 2)), harness.diagnostics)
+        assertEquals(0, harness.world.exportCount())
+    }
+
+    @Test
+    fun cancellingSyncJobKeepsEarlierFailureAndReleasesLocks() = runBlocking {
+        val harness = Harness(temp)
+        val games = listOf("first-failure", "cancelled-job", "not-reached").map { harness.addGame(it) }
+        games.forEach { game -> harness.identify(game); harness.setActive(game, game.title) }
+        val operation = async(start = CoroutineStart.LAZY) { harness.service.syncAll(SaveSyncDirection.UPLOAD) }
+        harness.world.onExport = { game ->
+            if (game == games.first()) throw SaveSyncException(SaveSyncError.LOCAL_IO)
+            operation.cancel()
+        }
+        operation.start()
+        operation.join()
+
+        assertTrue(operation.isCancelled)
+        assertEquals(listOf(SyncDiagnostic("SYNC_ALL", SaveSyncError.LOCAL_IO, null, 1)), harness.diagnostics)
+        harness.world.onExport = null
+        harness.diagnostics.clear()
+        val recovered = withTimeout(5_000) { harness.service.syncAll(SaveSyncDirection.UPLOAD) }
+        assertTrue(recovered.failures.isEmpty())
+        assertTrue(harness.diagnostics.isEmpty())
+    }
+
+    @Test
+    fun syncAllCancellationWithoutEarlierFailuresDoesNotReportFailure() = runBlocking {
+        val harness = Harness(temp)
+        val game = harness.addGame("cancelled-first")
+        harness.identify(game)
+        val cancellation = CancellationException("cancelled by caller")
+        harness.transport.listFailure = cancellation
+
+        val thrown = runCatching { harness.service.syncAll(SaveSyncDirection.PULL) }.exceptionOrNull()
+
+        assertTrue(thrown is CancellationException)
+        assertTrue(causeChainContains(checkNotNull(thrown), cancellation))
+        assertTrue(harness.diagnostics.isEmpty())
+    }
+
+    @Test
+    fun syncAllCompletionReportsFailureGroupsOnceAndIgnoresExpectedStops() = runBlocking {
+        val harness = Harness(temp)
+        val codes = listOf(SaveSyncError.LOCAL_IO, SaveSyncError.LOCAL_IO,
+            SaveSyncError.DISABLED, SaveSyncError.NOT_CONFIGURED, SaveSyncError.GAME_RUNNING)
+        val games = codes.indices.map { harness.addGame("result-$it") }
+        for (game in games) {
+            harness.identify(game)
+            harness.setActive(game, game.title)
+        }
+        harness.world.onExport = { game -> throw SaveSyncException(codes[games.indexOf(game)]) }
+
+        val report = harness.service.syncAll(SaveSyncDirection.UPLOAD)
+
+        assertEquals(codes, report.failures.map { it.error })
+        assertEquals(listOf(SyncDiagnostic("SYNC_ALL", SaveSyncError.LOCAL_IO, null, 2)), harness.diagnostics)
+        harness.diagnostics.clear()
+        harness.world.onExport = null
+        val success = harness.service.syncAll(SaveSyncDirection.UPLOAD)
+        assertEquals(games.size, success.uploaded)
+        assertTrue(success.failures.isEmpty())
+        assertTrue(harness.diagnostics.isEmpty())
+    }
+
+    @Test
+    fun syncAllExceptionKeepsEarlierFailuresAndOriginalStatus() = runBlocking {
+        val harness = Harness(temp)
+        val game = harness.addGame("failed-before-close")
+        harness.identify(game)
+        harness.setActive(game, "current")
+        harness.world.onExport = { throw SaveSyncException(SaveSyncError.LOCAL_IO) }
+        val failure = SaveSyncException(SaveSyncError.SERVER, status = 503)
+        harness.transport.closeFailure = failure
+
+        val thrown = runCatching { harness.service.syncAll(SaveSyncDirection.UPLOAD) }.exceptionOrNull()
+
+        assertTrue(causeChainContains(checkNotNull(thrown), failure))
+        assertEquals(listOf(
+            SyncDiagnostic("SYNC_ALL", SaveSyncError.SERVER, 503, null),
+            SyncDiagnostic("SYNC_ALL", SaveSyncError.LOCAL_IO, null, 1),
+        ), harness.diagnostics)
+    }
+
+    @Test
+    fun syncAllExpectedStopStillReportsOnlyEarlierRealFailures() = runBlocking {
+        val harness = Harness(temp)
+        val game = harness.addGame("failed-before-stop")
+        harness.identify(game)
+        harness.setActive(game, "current")
+        harness.world.onExport = { throw SaveSyncException(SaveSyncError.LOCAL_IO) }
+        for (code in listOf(SaveSyncError.DISABLED, SaveSyncError.NOT_CONFIGURED, SaveSyncError.GAME_RUNNING)) {
+            harness.diagnostics.clear()
+            val stop = SaveSyncException(code)
+            harness.transport.closeFailure = stop
+
+            val thrown = runCatching { harness.service.syncAll(SaveSyncDirection.UPLOAD) }.exceptionOrNull()
+
+            assertTrue(causeChainContains(checkNotNull(thrown), stop))
+            assertEquals(listOf(SyncDiagnostic("SYNC_ALL", SaveSyncError.LOCAL_IO, null, 1)), harness.diagnostics)
+        }
+    }
+
+    @Test
     fun pruningFailureRetriesWithoutUploadingTheSamePublicationAgain() = runBlocking {
         val harness = Harness(temp)
         val game = harness.addGame("prune-retry")
@@ -3874,6 +3995,8 @@ class SaveSyncServiceTest {
         }
     }
 
+    private data class SyncDiagnostic(val stage: String, val code: SaveSyncError, val status: Int?, val count: Int?)
+
     private class Harness(private val temp: TemporaryFolder, remoteLimit: Int = 10) {
         val root: File = temp.newFolder("save-sync")
         private val cache: File = temp.newFolder("cache")
@@ -3888,7 +4011,10 @@ class SaveSyncServiceTest {
         )
         val transport = FakeTransport()
         val world = FakeEnvironment(cache, config, transport)
-        val service = SaveSyncService(root, world)
+        val diagnostics = java.util.Collections.synchronizedList(mutableListOf<SyncDiagnostic>())
+        val service = SaveSyncService(root, world) { stage, code, status, count ->
+            diagnostics += SyncDiagnostic(stage, code, status, count)
+        }
         val snapshots = SaveSnapshotStore(File(root, "versions"))
         val states = SaveSyncStateStore(File(root, "checkpoints"))
         val journal = SaveActivationJournal(File(root, "pending"))
@@ -4227,6 +4353,8 @@ class SaveSyncServiceTest {
         @Volatile
         var listFailure: Throwable? = null
         @Volatile
+        var closeFailure: Throwable? = null
+        @Volatile
         private var uploadFailure: Throwable? = null
         @Volatile
         var onDelete: (() -> Unit)? = null
@@ -4346,6 +4474,7 @@ class SaveSyncServiceTest {
 
         override fun close() {
             synchronized(lock) { closed = true }
+            closeFailure?.let { throw it }
         }
 
         fun seed(game: RemoteSaveGame, version: RemoteSaveVersion, source: File? = null) {

@@ -1,5 +1,9 @@
 package com.tyranor.runtime.systemnnn;
 
+import com.core.diagnostics.DiagnosticContext;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.engine.EngineHostDiagnostic;
+
 import android.os.Handler;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -346,10 +350,13 @@ final class GameRunner {
 
     private final GameSavePaths.Owner saveOwner;
 
+    private final DiagnosticContext diagnosticContext;
+
     GameRunner(Context context,File folder,File legacySource,GameSavePaths paths,File legacyFiles,SharedPreferences preferences,
                SharedPreferences userPreferences,PlayerSettings initial,boolean launchFullscreen,boolean analyzeExecutable,boolean debugMode,
-               Listener listener) {
+               DiagnosticContext diagnosticContext,Listener listener) {
         this.context=context;
+        this.diagnosticContext=diagnosticContext;
         this.legacySource=legacySource;
         this.launchFullscreen=launchFullscreen;
         this.analyzeExecutable=analyzeExecutable;
@@ -1983,7 +1990,11 @@ final class GameRunner {
         }catch(FileNotFoundException e){
             if(!quick)ui.notice(text(R.string.engine_systemnnn_host_slot_missing));
         }catch(Exception e){
-            if(handle!=previous)broken(e);else noticeFailure(R.string.engine_systemnnn_host_load_failed,e);
+            if(handle!=previous)broken(e);
+            else {
+                EngineHostDiagnostic.ENGINE_SAVE_READ_FAILED.record(diagnosticContext,DiagnosticDetails.fromException(e));
+                noticeFailure(R.string.engine_systemnnn_host_load_failed,e);
+            }
         }finally{
             if(!success&&!failed){
                 if(done==null&&menuOpen)menu(false);else schedule();
@@ -2094,6 +2105,7 @@ final class GameRunner {
     }
     private void saveFailed(Throwable error){
         if(error instanceof CompletionException&&error.getCause()!=null)error=error.getCause();
+        EngineHostDiagnostic.ENGINE_SAVE_WRITE_FAILED.record(diagnosticContext,DiagnosticDetails.fromException(error));
         Log.w("SystemNNN","Unable to save progress",error);
         if(!closing)ui.notice(text(R.string.engine_systemnnn_host_save_failed));
     }
@@ -2589,6 +2601,7 @@ final class GameRunner {
             catch(IOException|RuntimeException e){
                 saved.completeExceptionally(new ProgressWriteFailure(state,gallery,e));
                 tasks.post(()->{if(handle==owner&&galleryWritten==revision)galleryWritten=-1;});
+                EngineHostDiagnostic.ENGINE_SAVE_WRITE_FAILED.record(diagnosticContext,DiagnosticDetails.fromException(e));
                 Log.w("SystemNNN","Global progress save failed",e);
                 if(!closing)ui.notice(text(R.string.engine_systemnnn_host_global_progress_failed));
                 return;

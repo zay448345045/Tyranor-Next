@@ -59,6 +59,7 @@ on:
       - "settings.gradle.kts"
       - "gradle.properties"
       - "gradlew"
+      - "tools/install-android-build-sdk.sh"
 
 permissions:
   contents: read
@@ -83,21 +84,9 @@ jobs:
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           packages: platform-tools
-      - name: Install build SDK
-        run: |
-          packages=("platforms;android-36" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.0.13004108")
-          # Keep the macOS SDK installation aligned with main CI; partial NDK downloads
-          # can fail while unzipping and need cleanup before retrying.
-          for attempt in 1 2 3; do
-            if sdkmanager --channel=3 "${packages[@]}"; then
-              exit 0
-            fi
-            echo "::warning::sdkmanager install failed (attempt ${attempt}/3); clearing partial downloads before retry"
-            rm -rf "${ANDROID_HOME}/.temp" "${ANDROID_HOME}/.downloadIntermediates" "${ANDROID_HOME}/ndk/28.0.13004108"
-            sleep $((attempt * 15))
-          done
-          echo "::error::Failed to install Android SDK packages after 3 attempts"
-          exit 1
+      - name: Install Android SDK packages
+        run: bash tools/install-android-build-sdk.sh
+
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
       - name: Run full app JVM regression with native filesystem aliases
         run: ./gradlew :app:testDebugUnitTest --no-daemon

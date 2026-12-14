@@ -19,7 +19,6 @@ import com.tyranor.next.theme.shelfBookDeleteStyle
 import com.tyranor.next.theme.shelfBookLaunchStyle
 import com.tyranor.next.theme.shelfBookPaperSurface
 import com.tyranor.next.ui.common.AppDialogSpec
-import androidx.compose.foundation.layout.Arrangement
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -191,12 +190,9 @@ class ShelfBookLayoutTest {
             onDismissRequest = {},
             title = {},
             text = {},
-            confirmButton = {},
-            dismissButton = null,
-            buttonArrangement = Arrangement.End,
+            actions = emptyList(),
             textScrollEnabled = false,
             dismissEnabled = false,
-            showButtonRow = false,
         )
         pages.closeBook { closed++ }
         assertEquals(1, closed)
@@ -852,6 +848,7 @@ class ShelfBookLayoutTest {
             setOf(
                 GameDetailDestination.SaveManagement,
                 GameDetailDestination.OnlinePatch,
+                GameDetailDestination.GamePatch,
                 GameDetailDestination.EngineSettings,
             ),
             GameDetailDestination.entries.toSet(),
@@ -870,12 +867,9 @@ class ShelfBookLayoutTest {
                 },
                 title = {},
                 text = {},
-                confirmButton = {},
-                dismissButton = null,
-                buttonArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                actions = emptyList(),
                 textScrollEnabled = false,
                 dismissEnabled = true,
-                showButtonRow = false,
             ),
         )
         pages.push(leaf)

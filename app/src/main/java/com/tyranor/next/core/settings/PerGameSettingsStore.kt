@@ -1,5 +1,7 @@
 package com.tyranor.next.core.settings
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import com.core.engine.EnginePrefs
 import com.tyranor.next.core.game.storage.GameOverridePartitions
@@ -78,6 +80,8 @@ object PerGameSettingsStore {
     // MZ（TynMZ-0.2）专有；只对 MZ 会话显示与消费
     const val F_RPG_EFFEKSEER_MODE = "rpg_effekseer_mode"
     const val F_RPG_AUDIO_STREAMING = "rpg_audio_streaming"
+    // 仅 MV v2 / MZ v2 生效：Steam 客户端兼容（与 EngineSettingsStore.KEY_RPG_STEAM_COMPAT 字面量锚定）
+    const val F_RPG_STEAM_COMPAT = "rpg_steam_compat"
 
     // 输入重映射（虚拟按键 + 手柄映射）单游戏覆盖键（与 engine InputConfigStore 字面量锚定）
     const val F_INPUT_PAD_ENABLED = "input_pad_enabled"
@@ -159,6 +163,7 @@ object PerGameSettingsStore {
     const val F_XSYS4_FONT_MINCHO_PATH = "xsys4_font_mincho_path"
     const val F_XSYS4_JOYPAD = "xsys4_joypad"
     const val F_XSYS4_MSGSKIP_DELAY = "xsys4_msgskip_delay"
+    internal const val XSYS4_ADVANCED_KEY = "xsys4_advanced"
 
     // Winlator 外置启动（null=跟随全局；字符串 "" = 显式不下发该参数）
     const val F_WINLATOR_MODE = "winlator_mode"
@@ -237,8 +242,12 @@ object PerGameSettingsStore {
     const val F_YURIS_MOVIE_BACKEND = "yuris_movie_backend"
     const val F_YURIS_SAVE_CODEC = "yuris_save_codec"
     const val F_YURIS_PATCH = "yuris_patch"
-    const val F_YURIS_TRANSLATE = "yuris_translate"
-    const val F_YURIS_TRANSLATE_FILE = "yuris_translate_file"
+    const val F_YURIS_FONT_FILE = "yuris_font_file"
+    const val F_YURIS_COMPAT_MODE = "yuris_compat_mode"
+    const val F_YURIS_FONT_LOCK = "yuris_font_lock"
+    // 旧版单游戏翻译键（翻译功能已移除）：保存时清理，避免覆盖 blob 永久残留。
+    private const val LEGACY_F_YURIS_TRANSLATE = "yuris_translate"
+    private const val LEGACY_F_YURIS_TRANSLATE_FILE = "yuris_translate_file"
     const val F_YURIS_SHOW_FPS = "yuris_show_fps"
     const val F_YURIS_SHOW_VERSION = "yuris_show_version"
     const val F_YURIS_BILINEAR_SCALE = "yuris_bilinear_scale"
@@ -274,8 +283,41 @@ object PerGameSettingsStore {
     fun load(context: Context, gameId: String): JSONObject {
         if (gameId.isBlank()) return JSONObject()
         val row = GameOverridesRepository.loadRowBlocking(context, gameId) ?: return JSONObject()
-        return runCatching { GameOverridePartitions.assemble(row) }.getOrDefault(JSONObject())
+        return runCatching { GameOverridePartitions.assemble(row) }.getOrElse { failure ->
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "READ_GAME_OVERRIDE", error = failure, warning = true)
+            JSONObject()
+        }
     }
+
+    /*
+     * 快照取值：`load` 每次都会 `runBlocking` 走一次 Room + 分区 JSON 重组，逐字段调用会
+     * 把同一行的读取重复几十次。调用方可用一次 `load` 得到快照，再逐字段经下面这组纯函数取值：
+     * 语义与对应的 `getStr`/`getBool`/`getGraphicsOverride`/`getWinlatorMode`/`loadOnsOverride`
+     * 逐字段一致（同样的「缺键 = 跟随全局」判定），只是不再重复读库。写入路径与公开读取 API 不变。
+     *
+     * 快照只供读取：下面几个函数不会修改传入的 JSON，调用方也不得回写它（写路径一律走 `set*`）。
+     */
+
+    /** 从 [load] 快照取字符串覆盖；null=未覆盖（跟随全局）。等价 [getStr]，不重复读库。 */
+    fun strFrom(snapshot: JSONObject, key: String): String? = overrideStr(snapshot, key)
+
+    /** 从 [load] 快照取布尔覆盖；null=未覆盖（跟随全局）。等价 [getBool]，不重复读库。 */
+    fun boolFrom(snapshot: JSONObject, key: String): Boolean? = overrideBool(snapshot, key)
+
+    /** 从 [load] 快照取图形设置覆盖。等价 [getGraphicsOverride]，不重复读库。 */
+    fun graphicsOverrideFrom(snapshot: JSONObject, family: GraphicsFamily): GraphicsOverride =
+        GraphicsSettingsCodec.readOverride(snapshot, family)
+
+    /** 从 [load] 快照推断单游戏运行模式。等价 [getWinlatorMode]，不重复读库。 */
+    fun winlatorModeFrom(snapshot: JSONObject): String = inferWinlatorMode(snapshot)
+
+    /**
+     * 从 [load] 快照取 ONS 覆盖子对象（缺失=null）。等价 [loadOnsOverride]，不重复读库。
+     * 返回的是快照内部的子对象：调用方只能读取，要修改请先自行复制（写入走 [setOnsOverride]）。
+     */
+    fun onsOverrideFrom(snapshot: JSONObject): JSONObject? =
+        if (snapshot.has(ONS_KEY)) snapshot.optJSONObject(ONS_KEY) else null
 
     fun toGodotOverride(blob: JSONObject?): GodotSettings =
         GodotSettings.fromJson(blob?.optJSONObject(GameOverridePartitions.KEY_GODOT_SETTINGS))
@@ -294,6 +336,26 @@ object PerGameSettingsStore {
         val values = settings.toJson()
         update(context, gameId) {
             put(GameOverridePartitions.KEY_SHIINARIO_SETTINGS, values.takeIf { it.length() > 0 })
+        }
+    }
+
+    fun toMinoriOverride(blob: JSONObject?): MinoriSettings =
+        MinoriSettings.fromJson(blob?.optJSONObject(GameOverridePartitions.KEY_MINORI_SETTINGS))
+
+    fun setMinoriOverride(context: Context, gameId: String, settings: MinoriSettings) {
+        val values = settings.toJson()
+        update(context, gameId) {
+            put(GameOverridePartitions.KEY_MINORI_SETTINGS, values.takeIf { it.length() > 0 })
+        }
+    }
+
+    fun toAgeOverride(blob: JSONObject?): AgeSettings =
+        AgeSettings.fromJson(blob?.optJSONObject(GameOverridePartitions.KEY_AGE_SETTINGS))
+
+    fun setAgeOverride(context: Context, gameId: String, settings: AgeSettings) {
+        val values = settings.toJson()
+        update(context, gameId) {
+            put(GameOverridePartitions.KEY_AGE_SETTINGS, values.takeIf { it.length() > 0 })
         }
     }
 
@@ -323,8 +385,10 @@ object PerGameSettingsStore {
         GameOverridesRepository.RuntimeSettingsWriteResult.ModuleDisabled -> RuntimeModuleSettingsSaveResult.ModuleDisabled
         GameOverridesRepository.RuntimeSettingsWriteResult.DescriptorChanged -> RuntimeModuleSettingsSaveResult.DescriptorChanged
         GameOverridesRepository.RuntimeSettingsWriteResult.InvalidValues -> RuntimeModuleSettingsSaveResult.InvalidValues
-        is GameOverridesRepository.RuntimeSettingsWriteResult.StorageFailure ->
+        is GameOverridesRepository.RuntimeSettingsWriteResult.StorageFailure -> {
+            AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "WRITE_RUNTIME_OVERRIDE")
             RuntimeModuleSettingsSaveResult.StorageFailure(result.detail)
+        }
     }
 
     suspend fun clearRuntimeModuleSettings(
@@ -337,24 +401,25 @@ object PerGameSettingsStore {
     )
 
     fun getGraphicsOverride(context: Context, gameId: String, family: GraphicsFamily): GraphicsOverride =
-        GraphicsSettingsCodec.readOverride(load(context, gameId), family)
+        graphicsOverrideFrom(load(context, gameId), family)
 
     /** Keeps the version marker even for full inheritance, and preserves every unrelated/legacy key. */
     fun setGraphicsOverride(context: Context, gameId: String, family: GraphicsFamily, value: GraphicsOverride) {
         update(context, gameId) { put(family.overrideKey, GraphicsSettingsCodec.encode(value)) }
     }
 
-    /** 字符串字段覆盖值；null=未覆盖（跟随全局），""=覆盖为空串（如内置字体）。JSON null 与缺键同义。 */
-    fun getStr(context: Context, gameId: String, key: String): String? {
-        val j = load(context, gameId)
-        return overrideStr(j, key)
+    internal fun xs4AdvancedFrom(snapshot: JSONObject): Xs4AdvancedSettings =
+        Xs4AdvancedSettings.decode(snapshot.optJSONObject(XSYS4_ADVANCED_KEY))
+
+    internal fun setXs4Advanced(context: Context, gameId: String, settings: Xs4AdvancedSettings) {
+        update(context, gameId) { put(XSYS4_ADVANCED_KEY, settings.encode()) }
     }
 
+    /** 字符串字段覆盖值；null=未覆盖（跟随全局），""=覆盖为空串（如内置字体）。JSON null 与缺键同义。 */
+    fun getStr(context: Context, gameId: String, key: String): String? = strFrom(load(context, gameId), key)
+
     /** 布尔字段覆盖值；null=未覆盖（跟随全局）。JSON null 与缺键同义。 */
-    fun getBool(context: Context, gameId: String, key: String): Boolean? {
-        val j = load(context, gameId)
-        return overrideBool(j, key)
-    }
+    fun getBool(context: Context, gameId: String, key: String): Boolean? = boolFrom(load(context, gameId), key)
 
     /** 设置字符串覆盖；value=null 表示移除该覆盖（跟随全局）。 */
     fun setStr(context: Context, gameId: String, key: String, value: String?) {
@@ -367,10 +432,8 @@ object PerGameSettingsStore {
     }
 
     /** 读取 ONS 覆盖子对象（缺失字段=跟随全局）。 */
-    fun loadOnsOverride(context: Context, gameId: String): JSONObject? {
-        val j = load(context, gameId)
-        return if (j.has(ONS_KEY)) j.optJSONObject(ONS_KEY) else null
-    }
+    fun loadOnsOverride(context: Context, gameId: String): JSONObject? =
+        onsOverrideFrom(load(context, gameId))
 
     /** ONS 覆盖 JSON → 类型化模型（缺失字段=跟随全局，供 [EffectiveEngineSettings.mergeOns] 使用）。 */
     fun toOnsOverride(json: JSONObject?): OnsOverride? {
@@ -574,10 +637,18 @@ object PerGameSettingsStore {
         return override.takeIf { it != EasyRpgOverride() }
     }
 
+    /** 清理旧版单游戏翻译覆盖键（翻译功能已移除）。 */
+    fun clearLegacyYurisTranslate(context: Context, gameId: String) {
+        update(context, gameId) {
+            remove(LEGACY_F_YURIS_TRANSLATE)
+            remove(LEGACY_F_YURIS_TRANSLATE_FILE)
+        }
+    }
+
     /**
      * YU-RIS 外置宿主覆盖快照 → 类型化模型（缺失键 / null = 跟随全局，
      * 供 [EffectiveEngineSettings.mergeYuris] 使用）。枚举字段去空白并小写；
-     * 翻译两项不跟随全局，只在这里取到；全部缺失时返回 null 表示「无覆盖」。
+     * 全部缺失时返回 null 表示「无覆盖」。
      */
     fun toYurisOverride(json: JSONObject?): YurisOverride? {
         if (json == null) return null
@@ -594,8 +665,9 @@ object PerGameSettingsStore {
             movieBackend = strLowerOrNull(F_YURIS_MOVIE_BACKEND),
             saveCodec = strLowerOrNull(F_YURIS_SAVE_CODEC),
             patch = strLowerOrNull(F_YURIS_PATCH),
-            translate = boolOrNull(F_YURIS_TRANSLATE),
-            translateFile = rawStrOrNull(F_YURIS_TRANSLATE_FILE),
+            fontFile = rawStrOrNull(F_YURIS_FONT_FILE),
+            compatMode = strLowerOrNull(F_YURIS_COMPAT_MODE),
+            fontLock = boolOrNull(F_YURIS_FONT_LOCK),
             showFps = boolOrNull(F_YURIS_SHOW_FPS),
             showVersion = boolOrNull(F_YURIS_SHOW_VERSION),
             bilinearScale = boolOrNull(F_YURIS_BILINEAR_SCALE),

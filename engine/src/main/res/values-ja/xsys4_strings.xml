@@ -1,0 +1,5 @@
+<resources>
+    <string name="engine_xsys4_audit_title">AIN 互換性チェック</string>
+    <string name="engine_xsys4_audit_empty">このチェックでは未対応の命令やスクリプト呼び出しは検出されませんでした。</string>
+    <string name="engine_xsys4_audit_truncated">表示上限を超えたため、残りの出力は省略されました。</string>
+</resources>

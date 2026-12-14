@@ -12,6 +12,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
@@ -21,6 +22,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.core.engine.EngineSessionRegistry;
@@ -32,6 +34,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.Test;
@@ -67,6 +70,7 @@ public final class SenaHostDeviceTest {
         String sessionId = UUID.randomUUID().toString();
         String gameUri = "sena-test://" + sessionId;
         Intent intent = new Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(LaunchContract.GAMES_TITLE, "SoftPAL startup test")
                 .putExtra(LaunchContract.PATH, sample.getPath())
                 .putExtra(LaunchContract.ROOT_URI, gameUri)
                 .putExtra(LaunchContract.PLAYTIME_SESSION_ID, sessionId)
@@ -91,8 +95,14 @@ public final class SenaHostDeviceTest {
             assertEquals("Host never recorded a successful native create", sample.getPath(), registered);
             hostPid = hostPid(app);
             assertTrue("Host process must be a separate :sena process", hostPid > 0 && hostPid != Process.myPid());
-            report("HOST_LOG\n" + shell(automation,
-                    "logcat -d -v brief -s SenaHost:V -s sena:V"));
+            String startup = SenaDeviceAcceptance.awaitStartupReveal(automation, hostPid);
+            int attached = startup.indexOf("attach parent host=SenaActivity");
+            int created = startup.indexOf("create ok");
+            int drawn = startup.indexOf("first game frame drawn");
+            int revealed = startup.indexOf("revealed host=SenaActivity");
+            assertTrue("Expected overlay, engine, game frame and reveal in order:\n" + startup,
+                    attached >= 0 && attached < created && created < drawn && drawn < revealed);
+            report("STARTUP_LOG\n" + startup);
 
             long frameDeadline = SystemClock.elapsedRealtime() + 60_000;
             boolean rendered = false;
@@ -154,6 +164,65 @@ public final class SenaHostDeviceTest {
                 // failure-only cleanup
             }
         }
+    }
+
+    @Test public void invalidLaunchShowsStartupFailureAndCanExit() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context app = instrumentation.getTargetContext();
+        SenaDeviceAcceptance.requireSample(app);
+        assertEquals("An existing :sena host must finish before testing", 0, hostPid(app));
+        UiAutomation automation = instrumentation.getUiAutomation();
+        String sessionId = UUID.randomUUID().toString();
+        String gameUri = "sena-test://" + sessionId;
+        app.startActivity(new Intent(app, SenaActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(LaunchContract.UI_LANGUAGE_TAG, "en")
+                .putExtra(LaunchContract.PLAYTIME_SESSION_ID, sessionId)
+                .putExtra(LaunchContract.ROOT_URI, gameUri));
+
+        int pid = 0;
+        try {
+            long deadline = SystemClock.elapsedRealtime() + 15_000;
+            while (pid == 0 && SystemClock.elapsedRealtime() < deadline) {
+                pid = hostPid(app);
+                if (pid == 0) SystemClock.sleep(50);
+            }
+            assertTrue("Failure must stay in the private host", pid > 0 && pid != Process.myPid());
+            String startup = SenaDeviceAcceptance.awaitStartupLog(automation, pid, "fail host=SenaActivity");
+            assertTrue(startup.contains("attach parent host=SenaActivity"));
+            assertFalse(startup.contains("create ok"));
+            assertFalse(startup.contains("revealed host=SenaActivity"));
+            report("STARTUP_FAILURE_LOG\n" + startup);
+            Configuration english = new Configuration(app.getResources().getConfiguration());
+            english.setLocale(Locale.ENGLISH);
+            String failureText = app.createConfigurationContext(english)
+                    .getString(com.core.engine.R.string.sena_host_invalid_launch);
+            awaitVisibleText(automation, failureText);
+            assertFalse("Failure must close the playtime segment before the user exits",
+                    closedPlaytimeRecords(app, sessionId, gameUri).isEmpty());
+
+            shell(automation, "input keyevent KEYCODE_BACK");
+            SystemClock.sleep(700);
+            assertTrue("The first BACK must keep the failure screen open", isHostAlive(app, pid));
+            shell(automation, "input keyevent KEYCODE_BACK");
+            long exitDeadline = SystemClock.elapsedRealtime() + 15_000;
+            while (isHostAlive(app, pid) && SystemClock.elapsedRealtime() < exitDeadline) {
+                SystemClock.sleep(50);
+            }
+            assertFalse("The failure screen must close after the second BACK", isHostAlive(app, pid));
+        } finally {
+            if (isHostAlive(app, pid)) Process.killProcess(pid);
+        }
+    }
+
+    private static void awaitVisibleText(UiAutomation automation, String text) {
+        long deadline = SystemClock.elapsedRealtime() + 5_000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            if (root != null && root.findAccessibilityNodeInfosByText(text).stream()
+                    .anyMatch(AccessibilityNodeInfo::isVisibleToUser)) return;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Missing visible SoftPAL startup error: " + text);
     }
 
     private static Set<String> closedPlaytimeRecords(Context app, String sessionId, String gameUri) {

@@ -1,8 +1,10 @@
 package com.tyranor.next.theme
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import com.tyranor.next.core.settings.AppearanceStyle
 import kotlin.math.abs
 
 val EthornellCoverColor = Color(0xFF526F95)
@@ -46,13 +48,86 @@ val AccentTagText = Color.White
 /** 未读/更新提醒红点：固定亮红，不随主题色与深浅色变化。 */
 val NoticeDotRed = Color(0xFFFF2D2D)
 
-// ===== 应用内提示胶囊：浅/深胶囊配对色，按实际背景风格选择 =====
-val NoticeLightCapsuleBackground = Color(0xFFF2F2F4)
-val NoticeLightCapsuleContent = Color(0xFF17171A)
+// ===== 应用内提示胶囊：跟随当前外观主题与深浅色组件材质 =====
+/** 默认浅色提示胶囊失败图标色。 */
 val NoticeLightCapsuleFailure = Color(0xFFD93025)
-val NoticeDarkCapsuleBackground = Color(0xFF1C1C1F)
-val NoticeDarkCapsuleContent = Color(0xFFF5F5F7)
-val NoticeDarkCapsuleFailure = Color(0xFFFF7B72)
+
+/** 深色 / 复古玻璃提示胶囊失败图标色，兼顾半透玻璃叠加亮底按压光晕时的对比度。 */
+val NoticeDarkCapsuleFailure = Color(0xFFFF8A80)
+
+/** 默认浅色提示胶囊按住时的内发光色（10% 中性黑）。 */
+val NoticeLightCapsuleGlow = Color(0x1A000000)
+
+/** 默认深色提示胶囊按住时的内发光色（15% 中性白）。 */
+val NoticeDarkCapsuleGlow = Color(0x26FFFFFF)
+
+/** 复古玻璃提示胶囊按住时的内发光色（克制柔白，保证极限亮背景下文字与图标清晰可读）。 */
+val NoticeGlassCapsuleGlow = Color(0x16FFFFFF)
+
+/** 白雾玻璃提示胶囊按住时的内发光色（柔白提亮亮面，避免压暗半透白纱）。 */
+val NoticeMilkCapsuleGlow = Color(0x38FFFFFF)
+
+/**
+ * 顶部提示胶囊（灵动岛）的材质与配色快照。
+ * [shadow] 为 null 时不绘制高斯投影；[border] 为 null 时不绘制 0.5dp 发丝描边。
+ */
+@Immutable
+data class NoticeCapsuleStyle(
+    val container: Color,
+    val content: Color,
+    val failure: Color,
+    val glow: Color,
+    val shadow: Color?,
+    val border: Color?,
+)
+
+/**
+ * 按外观主题与深浅色解析顶部提示胶囊的组件材质：
+ * - 复古玻璃：80% 深色半透玻璃面 + 浅色正文 + 0.5dp 玻璃描边 + 高斯投影（无视 [isDark]）；
+ * - 白雾玻璃：70% 白纱亮面 + 深色正文 + 高对比深红错误色，无描边无投影（无视 [isDark]）；
+ * - 默认深/浅色：与页面卡片 [NavWhite] / [TextColor] 同材质；API < 28 无高斯投影时补 0.5dp 中性发丝边。
+ */
+fun noticeCapsuleStyle(
+    style: AppearanceStyle,
+    isDark: Boolean,
+    supportsBlurShadow: Boolean = true,
+): NoticeCapsuleStyle = when (style) {
+    AppearanceStyle.RETRO_GLASS -> NoticeCapsuleStyle(
+        container = GlassSurface,
+        content = GlassText,
+        failure = NoticeDarkCapsuleFailure,
+        glow = NoticeGlassCapsuleGlow,
+        shadow = if (supportsBlurShadow) GlassOpticalBlack else null,
+        border = GlassBorder,
+    )
+    AppearanceStyle.MILK_GLASS -> NoticeCapsuleStyle(
+        container = MilkSurface,
+        content = MilkText,
+        failure = DangerFill,
+        glow = NoticeMilkCapsuleGlow,
+        shadow = null,
+        border = null,
+    )
+    AppearanceStyle.DEFAULT -> if (isDark) {
+        NoticeCapsuleStyle(
+            container = LighterDark,
+            content = TextColorDark,
+            failure = NoticeDarkCapsuleFailure,
+            glow = NoticeDarkCapsuleGlow,
+            shadow = if (supportsBlurShadow) GlassOpticalBlack else null,
+            border = if (supportsBlurShadow) null else GlassOpticalWhite.copy(alpha = GlassEdgeStrokeAlpha),
+        )
+    } else {
+        NoticeCapsuleStyle(
+            container = WhiteLight,
+            content = TextColorLight,
+            failure = NoticeLightCapsuleFailure,
+            glow = NoticeLightCapsuleGlow,
+            shadow = if (supportsBlurShadow) GlassOpticalBlack else null,
+            border = if (supportsBlurShadow) null else GlassOpticalBlack.copy(alpha = GlassEdgeStrokeAlpha),
+        )
+    }
+}
 
 /** 分类栏透镜的中性边缘渐变；不随主题强调色变化。 */
 val TabLensRimMiddle = Color(0x14000000)

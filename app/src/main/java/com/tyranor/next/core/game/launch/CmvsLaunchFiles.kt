@@ -4,11 +4,10 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
+import com.core.engine.LaunchContract
 import com.tyranor.next.core.game.model.CmvsPaths
 import com.tyranor.next.core.game.model.ScanGame
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
 /**
@@ -60,16 +59,17 @@ object CmvsLaunchFiles {
             append("face=").append(fontFace).append('\n')
             if (profileId != null) append("profile=").append(profileId).append('\n')
             append(TOKEN_PREFIX).append(token).append('\n')
-        }
+        }.toByteArray(StandardCharsets.UTF_8)
+        if (config.size > LaunchContract.CMVS_LAUNCH_CONFIG_MAX_BYTES) return false
         val target = CmvsPaths.launchConfig(filesDir)
         val temporary = File(filesDir, "launch.cfg.tmp")
         return try {
-            temporary.writeText(config, Charsets.UTF_8)
+            temporary.writeBytes(config)
             val installed = temporary.renameTo(target) || run {
                 target.delete()
                 temporary.renameTo(target)
             }
-            if (!installed || !target.isFile || target.length() != config.toByteArray(StandardCharsets.UTF_8).size.toLong()) {
+            if (!installed || !target.isFile || target.length() != config.size.toLong()) {
                 Log.e("CmvsLaunch", "write: atomic rename failed target=$target")
                 return false
             }
@@ -99,7 +99,7 @@ object CmvsLaunchFiles {
 
 /** Launch-time validation that does not require the native engine. */
 object CmvsPreflight {
-    private const val MAX_KEY_CFG_BYTES = 65537
+    private const val MAX_KEY_CFG_BYTES = 65536
 
     fun check(
         context: Context,
@@ -133,16 +133,25 @@ object CmvsPreflight {
     }
 
     private fun hasValidKeyConfig(gameDirectory: File): Boolean {
-        val keyConfig = File(gameDirectory, "key.cfg")
+        val exact = File(gameDirectory, "key.cfg")
+        val keyConfig = if (exact.exists()) exact else {
+            gameDirectory.listFiles()
+                ?.filter { file ->
+                    file.name.all { it.code <= 0x7f } && file.name.equals(exact.name, ignoreCase = true)
+                }
+                ?.minByOrNull { it.name }
+                ?: return false
+        }
         if (!keyConfig.isFile || keyConfig.length() > MAX_KEY_CFG_BYTES) return false
         return try {
-            val bytes = keyConfig.readBytes()
-            if (bytes.size > MAX_KEY_CFG_BYTES) return false
-            StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-            true
+            keyConfig.inputStream().buffered().use { input ->
+                repeat(MAX_KEY_CFG_BYTES + 1) { offset ->
+                    val byte = input.read()
+                    if (byte == -1) return true
+                    if (byte > 0x7f || offset == MAX_KEY_CFG_BYTES) return false
+                }
+            }
+            false
         } catch (_: Exception) {
             false
         }

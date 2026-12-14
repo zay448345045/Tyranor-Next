@@ -59,7 +59,11 @@ class RpgSaveSyncState(private val storeDir: File, private val manualStoreDir: F
         data object Missing : LoadResult
 
         /** 清单读取并解析成功。 */
-        data class Loaded(val slots: Map<String, SlotState>) : LoadResult
+        data class Loaded(
+            val slots: Map<String, SlotState>,
+            /** 记录清单时的生效存档目录（旧清单为 null）；用于识别「独立存档目录被切换」。 */
+            val directoryKey: String? = null,
+        ) : LoadResult
 
         /**
          * 清单存在但读取/解析失败。**不能**当作空清单继续同步——清单里记录的「已删除」
@@ -82,6 +86,13 @@ class RpgSaveSyncState(private val storeDir: File, private val manualStoreDir: F
             // 形状校验：缺 slots 或任一槽位条目不是对象/缺必需字段，都是损坏清单——
             // 静默跳过会丢掉该槽位的「已删除」历史，导致已删存档被当新存档导入
             val slots = root.optJSONObject(KEY_SLOTS) ?: return@runCatching LoadResult.Unreadable
+            val directoryKey = if (!root.has(KEY_DIRECTORY)) {
+                null
+            } else {
+                val raw = root.get(KEY_DIRECTORY)
+                if (raw !is String || raw.isEmpty()) return@runCatching LoadResult.Unreadable
+                raw
+            }
             LoadResult.Loaded(
                 buildMap {
                     slots.keys().forEach { slot ->
@@ -113,6 +124,7 @@ class RpgSaveSyncState(private val storeDir: File, private val manualStoreDir: F
                         )
                     }
                 },
+                directoryKey = directoryKey,
             )
         }.getOrElse {
             // 半截 JSON/损坏内容：如实上报，绝不能兜底成「首次同步」
@@ -123,10 +135,12 @@ class RpgSaveSyncState(private val storeDir: File, private val manualStoreDir: F
     /**
      * 原子写入清单。
      *
+     * @param directoryKey 当前生效存档目录标识；非 null 时写入 `dir` 字段，供下一轮识别目录切换。
      * @return 是否已成功提交；false 表示写入/替换失败，此时**保留旧清单**（绝不截断重写，
      *   否则半截 JSON 会被 [load] 当作空清单，使已删除的存档被当新存档复活），由调用方报告失败。
      */
-    fun save(gameKey: String, slots: Map<String, SlotState>): Boolean = synchronized(INTEROP_LOCK) {
+    fun save(gameKey: String, slots: Map<String, SlotState>, directoryKey: String? = null): Boolean =
+        synchronized(INTEROP_LOCK) {
         runCatching {
             val file = fileFor(gameKey)
             val dir = file.parentFile ?: return@runCatching false
@@ -143,6 +157,7 @@ class RpgSaveSyncState(private val storeDir: File, private val manualStoreDir: F
                 )
             }
             val root = JSONObject().put(KEY_SLOTS, encoded)
+            if (directoryKey != null) root.put(KEY_DIRECTORY, directoryKey)
             val json = root.toString()
             val tmp = File(dir, file.name + ".tmp." + System.nanoTime())
             try {
@@ -522,13 +537,21 @@ class RpgSaveSyncState(private val storeDir: File, private val manualStoreDir: F
 
     companion object {
         /**
-         * 存档互通全局互斥：[RpgSaveSync.sync] 与清单读写共用同一把锁，串行化可能并发的
-         * 同步入口（启动前 / 前台兜底 / 存档页手动）与删除游戏时的清单清理。可重入，
-         * 故 sync 持锁期间调用 load/save 不会死锁。
+         * 存档互通全局互斥：[RpgSaveSync.sync]、清单读写、手动选择标记，以及存档管理的导入/删除
+         * 与格式转化共用同一把锁，串行化可能并发的同步入口（启动前 / 前台兜底 / 存档页手动）与
+         * 会搬动标准侧文件的转化。可重入，故 sync 持锁期间调用 load/save 不会死锁。
+         * 锁序固定为 `perGameLock / importLock → INTEROP_LOCK`，不得反向获取。
          */
         internal val INTEROP_LOCK = Any()
 
+        /**
+         * 在存档互通全局互斥内执行 [block]；供 save 域的入口（如格式转化）使用，
+         * 避免调用方直接持有 [INTEROP_LOCK] 而把锁归属散到别处。
+         */
+        internal inline fun <T> withInteropLock(block: () -> T): T = synchronized(INTEROP_LOCK) { block() }
+
         private const val KEY_SLOTS = "slots"
+        private const val KEY_DIRECTORY = "dir"
         private const val KEY_STANDARD = "std"
         private const val KEY_TYRANOR = "tyr"
         private const val KEY_STANDARD_EXISTS = "std_x"

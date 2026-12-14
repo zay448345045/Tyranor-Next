@@ -1,9 +1,11 @@
 package com.tyranor.next.core.engine.external
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
-import com.tyranor.next.core.net.httpJson
+import com.tyranor.next.core.net.httpJsonResult
 import com.tyranor.next.core.net.optNonBlankString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -55,11 +57,19 @@ object ExternalEngineUpdateChecker {
         val cached = cache.computeIfAbsent(source) { CachedRelease() }
         return cached.lock.withLock {
             if (SystemClock.elapsedRealtime() >= cached.refreshAfter) {
-                val release = httpJson(
+                val response = httpJsonResult(
                     "https://api.github.com/repos/${source.repository}/releases/latest",
                     headers = mapOf("Accept" to "application/vnd.github+json"),
                 )
-                if (release != null) cached.version = versionFromRelease(source, release)
+                val release = response.json.takeIf { response.status in 200..299 }
+                if (release != null) {
+                    cached.version = versionFromRelease(source, release)
+                } else if (response.status != 404) {
+                    AppDiagnostics.record(
+                        AppDiagnosticOperation.UPDATE, "EXTERNAL_RELEASE",
+                        status = response.status, warning = cached.version != null,
+                    )
+                }
                 val delay = if (release == null) RETRY_DELAY_MS else RELEASE_CACHE_MS
                 cached.refreshAfter = SystemClock.elapsedRealtime() + delay
             }

@@ -53,6 +53,7 @@ internal fun RpgSaveFormatDialog(
             Text(stringResource(R.string.save_format_convert_title), style = MaterialTheme.typography.titleMedium)
         },
         text = {
+            exitHandle.capture()
             // 选项依次弹入
             ProvideEntrance {
             Column(
@@ -90,8 +91,6 @@ internal fun RpgSaveFormatDialog(
             }
             }
         },
-        // 选项已用 AppNavItem 承载，confirmButton 槽位必填故传空（只在此捕获弹窗退场控制器，不产生可见内容）
-        confirmButton = { exitHandle.capture() },
     )
 }
 
@@ -126,7 +125,7 @@ suspend fun ComponentActivity.awaitRpgSaveFormatChoice(
 }
 
 /**
- * 便捷入口：把待转化检测结果转成弹窗参数；`standardCount` 为可转化标准存档数。
+ * 便捷入口：把待转化检测结果转成弹窗参数；`standardCount` 为可转化**存档位数**（同槽位副本不重复计）。
  * 与 [RpgSaveFormat.Detection] 解耦，避免 UI 直接依赖 core 的检测类型。
  */
 internal fun RpgSaveFormat.Detection.dialogArgs(): Pair<Int, Int> =
@@ -136,6 +135,10 @@ internal fun RpgSaveFormat.Detection.dialogArgs(): Pair<Int, Int> =
  * 转化结果文案：非空结果不代表全部成功——[RpgSaveFormat.ConvertResult.failed] > 0 时必须
  * 如实报告，避免把「部分失败」显示为成功（`op == null` 表示转化过程整体抛错；
  * [EngineLauncher.RpgSaveOpResult.Busy] 表示游戏仍在运行，未触碰存档）。
+ *
+ * 没有转化产物时（`converted == 0 && failed == 0`）区分两种情况：全部槽位目标已存在
+ * （`skipped > 0`，源文件已移入 `original/`）用 [skippedFormat] 如实说明；仅检测后源文件消失
+ * 才显示 [nothingToConvertMessage]。不能落到失败文案：那只表示「没有需要转化的东西」，不是转化失败。
  */
 internal fun rpgConvertResultMessage(
     op: EngineLauncher.RpgSaveOpResult<RpgSaveFormat.ConvertResult>?,
@@ -143,13 +146,17 @@ internal fun rpgConvertResultMessage(
     withFailuresFormat: String,
     failedMessage: String,
     busyMessage: String,
+    skippedFormat: String,
+    nothingToConvertMessage: String,
 ): String = when (op) {
     null -> failedMessage
     EngineLauncher.RpgSaveOpResult.Busy -> busyMessage
     EngineLauncher.RpgSaveOpResult.SaveDirUnavailable -> failedMessage
     is EngineLauncher.RpgSaveOpResult.Done -> when {
-        op.value.failed == 0 -> convertedFormat.format(op.value.converted)
+        op.value.failed == 0 && op.value.converted > 0 -> convertedFormat.format(op.value.converted)
         op.value.converted > 0 -> withFailuresFormat.format(op.value.converted, op.value.failed)
-        else -> failedMessage
+        op.value.failed > 0 -> failedMessage
+        op.value.skipped > 0 -> skippedFormat.format(op.value.skipped)
+        else -> nothingToConvertMessage
     }
 }

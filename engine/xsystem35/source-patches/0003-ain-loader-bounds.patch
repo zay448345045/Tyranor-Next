@@ -1,0 +1,309 @@
+From 70d7af18870296baba207c610cd91f862a1296d9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=A4=A4=E5=A4=9C?= <zhouniaolan@qq.com>
+Date: Tue, 8 Dec 2026 15:21:50 +0800
+Subject: [PATCH] Bound the .ain loader by the file size
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+s39ain_init() reads the container layout from the file itself: the DLL count,
+the per-DLL function count, each function's argument count, and the sizes of
+the FUNC/VARI/MSGI tables. Every one of those numbers was used to walk a single
+malloc(len + 4) buffer with raw pointers and strlen(), with no check that the
+cursor stayed inside it. A truncated or damaged .ain therefore walked off the
+end, and the garbage it read got stored into the structures below and later
+used as pointers.
+
+Keep every step inside the buffer instead: a small reader tracks the offset and
+fails the load with the offset that went wrong. The 4-byte trailer that the
+loader has always allocated (and never initialised) is now zeroed, and images
+too short to hold the header are rejected up front.
+
+Legal files take exactly the same path as before - verified against three real
+images (463 B test fixture, 501 KB 妻みぐい, 6.5 KB 鬼畜王), all of which parse
+to the same end offset as the old walker, and against on-device runs of those
+three samples plus a UTF-8 scenario.
+---
+ src/s39ain.c | 184 ++++++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 147 insertions(+), 37 deletions(-)
+
+diff --git a/src/s39ain.c b/src/s39ain.c
+index 0a550ce..835befb 100644
+--- a/src/s39ain.c
++++ b/src/s39ain.c
+@@ -34,6 +34,70 @@
+ #include "xsystem35.h"
+ #include "modules.h"
+ 
++/*
++ * Bounds-checked cursor over the decoded .ain image.
++ *
++ * The container describes its own layout (dll count, function counts, argument
++ * counts, name tables), and every one of those numbers is taken from the file.
++ * Walking the image with raw pointers therefore trusts them: a truncated or
++ * damaged file sends the cursor past the buffer, and the reads that follow
++ * return heap garbage that then gets stored into the structures below and used
++ * as pointers. Keep every step inside the buffer instead, and fail the load
++ * with the offset that went wrong.
++ */
++struct ain_reader {
++	const char *buf;
++	long len;
++	long pos;
++};
++
++static bool ain_error(struct ain_reader *r, const char *path, const char *what) {
++	WARNING("%s: %s at offset %ld (size %ld)", path, what, r->pos, r->len);
++	return false;
++}
++
++/* Is there room for `n` more bytes at the cursor? */
++static bool ain_room(struct ain_reader *r, long n, const char *path, const char *what) {
++	if (n < 0 || r->pos > r->len - n)
++		return ain_error(r, path, what);
++	return true;
++}
++
++/* Reads a NUL-terminated string and advances past it. */
++static const char *ain_string(struct ain_reader *r, const char *path) {
++	const char *start = r->buf + r->pos;
++	const char *nul = memchr(start, '\0', r->len - r->pos);
++	if (nul == NULL) {
++		ain_error(r, path, "unterminated string");
++		return NULL;
++	}
++	r->pos = (long)(nul - r->buf) + 1;
++	return start;
++}
++
++static bool ain_dword(struct ain_reader *r, int *out, const char *path, const char *what) {
++	if (!ain_room(r, 4, path, what))
++		return false;
++	*out = LittleEndian_getDW((const unsigned char *)r->buf + r->pos, 0);
++	r->pos += 4;
++	return true;
++}
++
++static bool ain_word(struct ain_reader *r, int *out, const char *path, const char *what) {
++	if (!ain_room(r, 2, path, what))
++		return false;
++	*out = LittleEndian_getW((const unsigned char *)r->buf + r->pos, 0);
++	r->pos += 2;
++	return true;
++}
++
++/* Releases the image and leaves the structure in a state s39ain_reset() accepts. */
++static bool ain_discard(char *buf, S39AIN *ain) {
++	free(buf);
++	memset(ain, 0, sizeof *ain);
++	return false;
++}
++
+ /*
+   system39.ain の読み込み
+ */
+@@ -41,7 +105,7 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 	FILE *fp;
+ 	long len;
+ 	char *buf;
+-	unsigned char *p;
++	struct ain_reader r;
+ 	int i;
+ 	
+ 	if (NULL == (fp =  fopen(path_to_ain, "rb"))) {
+@@ -52,7 +116,17 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 	fseek(fp, 0, SEEK_END);
+ 	len = ftell(fp);
+ 	fseek(fp, 0, SEEK_SET);
++	/* Smallest possible image is "AIN?" + 4 decoded header bytes + "HEL0". */
++	if (len < 16) {
++		WARNING("%s: file is too short (%ld bytes)", path_to_ain, len);
++		fclose(fp);
++		return false;
++	}
+ 	buf = malloc(len + 4); /* +4 : VARI/MSGI... 拡張のため */
++	if (buf == NULL)
++		NOMEMERR();
++	/* The trailer is part of the addressable image, so make its contents defined. */
++	memset(buf + len, 0, 4);
+ 	if (fread(buf, len, 1, fp) != 1) {
+ 		WARNING("%s: %s", path_to_ain, strerror(errno));
+ 		free(buf);
+@@ -61,9 +135,8 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 	}
+ 	fclose(fp);
+ 	
+-	p = buf;
+ 	/* first check */
+-	if (0 != strncmp(p, "AIN", 3)) {
++	if (0 != strncmp(buf, "AIN", 3)) {
+ 		WARNING("%s is not ain file", path_to_ain);
+ 		free(buf);
+ 		return false;
+@@ -71,7 +144,7 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 	
+ 	/* decode .ain file (thanx to Tajiri) */
+ 	i = len -4;
+-	p = buf +4;
++	unsigned char *p = (unsigned char *)buf + 4;
+ 	for (; i > 0; i--) {
+ 		unsigned char b = (*p) >> 6;
+ 		unsigned char c = (*p) << 2;
+@@ -79,87 +152,124 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 		p++;
+ 	}
+ 	
+-	p = buf +8;
+-	if (0 != strncmp(p, "HEL0", 4)) {
++	if (0 != strncmp(buf + 8, "HEL0", 4)) {
+ 		WARNING("%s is illigal ain file", path_to_ain);
+ 		free(buf);
+ 		return false;
+ 	}
+-	p += 8;
+-	ain->dllnum = LittleEndian_getDW(p, 0);
++	r.buf = buf;
++	r.len = len + 4;
++	r.pos = 16;
++	if (!ain_dword(&r, &ain->dllnum, path_to_ain, "dll count"))
++		return ain_discard(buf, ain);
++	/* Each DLL entry is at least an empty name plus a function count. */
++	if (!ain_room(&r, (long)ain->dllnum * 5, path_to_ain, "dll table"))
++		return ain_discard(buf, ain);
+ 	ain->dll = calloc(ain->dllnum, sizeof(S39AIN_DLLINF));
++	if (ain->dll == NULL && ain->dllnum > 0)
++		NOMEMERR();
+ 	
+-	p += 4;
+ 	for (i = 0; i < ain->dllnum; i++) {
+ 		int fn, j;
+ 		
+-		ain->dll[i].name = p;
+-		p += strlen(p) + 1;
++		ain->dll[i].name = (char *)ain_string(&r, path_to_ain);
++		if (ain->dll[i].name == NULL)
++			return ain_discard(buf, ain);
+ 		
+-		fn = LittleEndian_getDW(p, 0); /* number of function in DLL */
+-		p += 4;
++		if (!ain_dword(&r, &fn, path_to_ain, "function count")) /* number of function in DLL */
++			return ain_discard(buf, ain);
++		if (!ain_room(&r, (long)fn * 5, path_to_ain, "function table"))
++			return ain_discard(buf, ain);
+ 		
+ 		ain->dll[i].function_num = fn;
+ 		ain->dll[i].function = malloc(sizeof(S39AIN_DLLFN) * fn);
++		if (ain->dll[i].function == NULL && fn > 0)
++			NOMEMERR();
+ 		for (j = 0; j < fn; j++) {
+ 			int argc, k;
+ 			
+-			ain->dll[i].function[j].name = p;
+-			p += strlen(p) + 1;
++			ain->dll[i].function[j].name = (char *)ain_string(&r, path_to_ain);
++			if (ain->dll[i].function[j].name == NULL)
++				return ain_discard(buf, ain);
+ 			
+-			argc = LittleEndian_getDW(p, 0); /* number of argument */
+-			p += 4;
++			if (!ain_dword(&r, &argc, path_to_ain, "argument count")) /* number of argument */
++				return ain_discard(buf, ain);
++			if (!ain_room(&r, (long)argc * 4, path_to_ain, "argument table"))
++				return ain_discard(buf, ain);
+ 			
+ 			ain->dll[i].function[j].argc = argc;
+ 			ain->dll[i].function[j].argv = malloc(sizeof(int) * argc);
++			if (ain->dll[i].function[j].argv == NULL && argc > 0)
++				NOMEMERR();
+ 			for (k = 0; k < argc; k++) {
+-				ain->dll[i].function[j].argv[k] = LittleEndian_getDW(p, 0);
+-				p += 4;
++				if (!ain_dword(&r, &ain->dll[i].function[j].argv[k], path_to_ain, "argument"))
++					return ain_discard(buf, ain);
+ 			}
+ 			ain->dll[i].function[j].entrypoint = NULL;
+ 		}
+ 	}
+ 	
+ 	/* check FUNC */
+-	if (0 == strncmp(p, "FUNC", 4)) {
+-		ain->fncnum = LittleEndian_getDW(p, 8);
++	if (r.len - r.pos >= 4 && 0 == strncmp(buf + r.pos, "FUNC", 4)) {
++		r.pos += 8;
++		if (!ain_dword(&r, &ain->fncnum, path_to_ain, "FUNC count"))
++			return ain_discard(buf, ain);
++		/* Each entry is a name plus page(u16) and index(u32). */
++		if (!ain_room(&r, (long)ain->fncnum * 7, path_to_ain, "FUNC table"))
++			return ain_discard(buf, ain);
+ 		
+ 		ain->fnc = malloc(sizeof(S39AIN_FUNCNAME) * ain->fncnum);
+-		p += 12;
++		if (ain->fnc == NULL && ain->fncnum > 0)
++			NOMEMERR();
+ 		
+ 		for (i = 0; i < ain->fncnum; i++) {
+-			ain->fnc[i].name = p;
+-			p += strlen(p) + 1;
+-			ain->fnc[i].page  = LittleEndian_getW(p, 0);
+-			ain->fnc[i].index = LittleEndian_getDW(p, 2);
+-			p += 6;
++			ain->fnc[i].name = (char *)ain_string(&r, path_to_ain);
++			if (ain->fnc[i].name == NULL)
++				return ain_discard(buf, ain);
++			if (!ain_word(&r, &ain->fnc[i].page, path_to_ain, "FUNC page"))
++				return ain_discard(buf, ain);
++			if (!ain_dword(&r, &ain->fnc[i].index, path_to_ain, "FUNC index"))
++				return ain_discard(buf, ain);
+ 		}
+ 	}
+ 	
+ 	/* check VARI */
+-	if (0 == strncmp(p, "VARI", 4)) {
+-		ain->varnum = LittleEndian_getDW(p, 8);
++	if (r.len - r.pos >= 4 && 0 == strncmp(buf + r.pos, "VARI", 4)) {
++		r.pos += 8;
++		if (!ain_dword(&r, &ain->varnum, path_to_ain, "VARI count"))
++			return ain_discard(buf, ain);
++		/* Each entry is at least an empty name. */
++		if (!ain_room(&r, ain->varnum, path_to_ain, "VARI table"))
++			return ain_discard(buf, ain);
+ 
+ 		ain->var = malloc(sizeof(char *) * ain->varnum);
+-		p += 12;
++		if (ain->var == NULL && ain->varnum > 0)
++			NOMEMERR();
+ 
+ 		for (i = 0; i < ain->varnum; i++) {
+-			ain->var[i] = p;
+-			p += strlen(p) + 1;
++			ain->var[i] = (char *)ain_string(&r, path_to_ain);
++			if (ain->var[i] == NULL)
++				return ain_discard(buf, ain);
+ 		}
+ 		v_set_names(ain->varnum, ain->var);
+ 	}
+ 	
+ 	/* check MSGI */
+-	if (0 == strncmp(p, "MSGI", 4)) {
+-		ain->msgnum = LittleEndian_getDW(p, 8);
++	if (r.len - r.pos >= 4 && 0 == strncmp(buf + r.pos, "MSGI", 4)) {
++		r.pos += 8;
++		if (!ain_dword(&r, &ain->msgnum, path_to_ain, "MSGI count"))
++			return ain_discard(buf, ain);
++		if (!ain_room(&r, ain->msgnum, path_to_ain, "MSGI table"))
++			return ain_discard(buf, ain);
+ 		
+ 		ain->msg = malloc(sizeof(char *) * ain->msgnum);
+-		p += 12;
++		if (ain->msg == NULL && ain->msgnum > 0)
++			NOMEMERR();
+ 		
+ 		for (i = 0; i < ain->msgnum; i++) {
+-			ain->msg[i] = p;
+-			p += strlen(p) + 1;
++			ain->msg[i] = (char *)ain_string(&r, path_to_ain);
++			if (ain->msg[i] == NULL)
++				return ain_discard(buf, ain);
+ 		}
+ 	}
+ 

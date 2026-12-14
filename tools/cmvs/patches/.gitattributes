@@ -1,0 +1,9 @@
+# 补丁文件必须保持 LF：verify_provenance.py 对补丁做 read_bytes() 哈希比对，
+# 工作区若经 core.autocrlf 转成 CRLF，sha256 校验必然失败。
+# 构建侧不受影响：build_android.sh 用 patch -p1，它会自行剥掉 CR。
+*.patch text eol=lf
+# 旧检出的 CRLF 补丁按 docs/standards/build-and-release.md#行尾属性与旧检出恢复 处理：
+# 先查 git status 并备份暂存/未暂存/未跟踪内容，只有确认路径干净才原地 restore。
+# 有本地改动时不要在**原工作区**做 rm 后 checkout（会丢掉未暂存内容，也会删掉未跟踪补丁），
+# 改在干净 worktree 迁移；路径确认干净时，文档里的「逐文件 rm -- <文件> 再 git checkout -- <文件>」
+# 是允许的强制重写方式，两者不冲突。

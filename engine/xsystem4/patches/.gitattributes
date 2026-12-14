@@ -1,0 +1,3 @@
+# 补丁文件必须保持 LF：宿主补丁在仓库外干净检出（LF）上应用，
+# 工作区若经 core.autocrlf 转成 CRLF，git apply 会因上下文不匹配而失败。
+*.patch text eol=lf

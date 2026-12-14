@@ -9,10 +9,8 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.layout.Layout
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -35,7 +32,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -113,18 +109,15 @@ internal val AppDialogContentVerticalPadding = 16.dp
 
 /**
  * [AppAlertDialog] 的一次调用（标题 / 正文 / 按钮与关闭语义），交给 [AppDialogHost] 摆放时使用。
- * 宿主按与弹窗相同的约定提供 [LocalDialogExit] / [LocalDialogBodyExit]，并在自己的关闭动画结束后交付 [onDismissRequest]。
+ * 宿主按与弹窗相同的约定提供 [LocalDialogBodyExit]，并在自己的关闭动画结束后交付 [onDismissRequest]。
  */
 internal class AppDialogSpec(
     val onDismissRequest: () -> Unit,
     val title: @Composable () -> Unit,
     val text: @Composable () -> Unit,
-    val confirmButton: @Composable () -> Unit,
-    val dismissButton: (@Composable () -> Unit)?,
-    val buttonArrangement: Arrangement.Horizontal,
+    val actions: List<DialogActionButton>,
     val textScrollEnabled: Boolean,
     dismissEnabled: Boolean,
-    val showButtonRow: Boolean,
     private val dismissEnabledNow: (() -> Boolean)? = null,
     val topOverhang: (@Composable () -> Unit)? = null,
     val topOverhangHeight: Dp = 0.dp,
@@ -168,9 +161,7 @@ internal fun AppAlertDialog(
     onDismissRequest: () -> Unit,
     title: @Composable () -> Unit,
     text: @Composable () -> Unit,
-    confirmButton: @Composable () -> Unit,
-    dismissButton: (@Composable () -> Unit)? = null,
-    buttonArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp, Alignment.End),
+    actions: List<DialogActionButton> = emptyList(),
     // Opt in only for plain text bodies; wrapping a self-scrolling list would pass infinite height constraints.
     textScrollEnabled: Boolean = false,
     dismissEnabled: Boolean = true,
@@ -181,8 +172,6 @@ internal fun AppAlertDialog(
      */
     topOverhang: (@Composable () -> Unit)? = null,
     topOverhangHeight: Dp = 0.dp,
-    /** 是否展示底部按钮行；纯条目式弹窗可从遮罩/返回键关闭，不显示额外按钮。 */
-    showButtonRow: Boolean = true,
     /**
      * 应用锁生效时的强制关闭路径：必须真正把弹窗从组合里移除。
      * 默认直接走 [onDismissRequest]；若业务回调里有「运行中只能重建 / 不允许关闭」之类的守卫
@@ -212,12 +201,9 @@ internal fun AppAlertDialog(
                 onDismissRequest = onDismissRequest,
                 title = title,
                 text = text,
-                confirmButton = confirmButton,
-                dismissButton = dismissButton,
-                buttonArrangement = buttonArrangement,
+                actions = actions,
                 textScrollEnabled = textScrollEnabled,
                 dismissEnabled = dismissEnabled,
-                showButtonRow = showButtonRow,
                 dismissEnabledNow = dismissEnabledNow,
                 topOverhang = topOverhang,
                 topOverhangHeight = topOverhangHeight,
@@ -593,7 +579,7 @@ internal fun AppAlertDialog(
                                             .staggeredEntrance(1, distance = 14.dp, stepMillis = 45L)
                                             // Measure the title/actions first so long text cannot consume
                                             // their space in landscape or with a large system font.
-                                            .then(if (showButtonRow || textScrollEnabled) Modifier.weight(1f, fill = false) else Modifier)
+                                            .then(if (actions.isNotEmpty() || textScrollEnabled) Modifier.weight(1f, fill = false) else Modifier)
                                             .heightIn(max = textMaxHeight)
                                             .then(
                                                 if (textScrollEnabled) {
@@ -604,51 +590,16 @@ internal fun AppAlertDialog(
                                             )
                                             .padding(top = 14.dp),
                                     ) {
-                                        if (showButtonRow) {
-                                            CompositionLocalProvider(LocalDialogBodyExit provides exitController) { text() }
-                                        } else {
-                                            CompositionLocalProvider(
-                                                LocalDialogExit provides exitController,
-                                                LocalDialogBodyExit provides exitController,
-                                            ) { text() }
-                                        }
+                                        CompositionLocalProvider(LocalDialogBodyExit provides exitController) { text() }
                                     }
-                                    if (showButtonRow) {
-                                        val splitEnds = buttonArrangement == Arrangement.SpaceBetween && dismissButton != null
-                                        val actionRowModifier = Modifier
-                                            .fillMaxWidth()
+                                    DialogActionButtons(
+                                        actions = actions,
+                                        modifier = Modifier
+                                            .limitDialogActionsHeight()
                                             .staggeredEntrance(2, distance = 14.dp, stepMillis = 45L)
-                                            .padding(top = 14.dp)
-                                        if (splitEnds) {
-                                            SplitEndsActionRow(
-                                                modifier = actionRowModifier,
-                                                leading = {
-                                                    CompositionLocalProvider(LocalDialogExit provides exitController) {
-                                                        dismissButton()
-                                                    }
-                                                },
-                                                trailing = {
-                                                    CompositionLocalProvider(LocalDialogExit provides null) {
-                                                        confirmButton()
-                                                    }
-                                                },
-                                            )
-                                        } else {
-                                            FlowRow(
-                                                modifier = actionRowModifier,
-                                                horizontalArrangement = buttonArrangement,
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                itemVerticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                CompositionLocalProvider(LocalDialogExit provides exitController) {
-                                                    dismissButton?.invoke()
-                                                }
-                                                CompositionLocalProvider(LocalDialogExit provides if (dismissButton == null) exitController else null) {
-                                                    confirmButton()
-                                                }
-                                            }
-                                        }
-                                    }
+                                            .padding(top = 14.dp),
+                                        exit = exitController,
+                                    )
                                 }
                             }
                             }
@@ -718,84 +669,8 @@ private const val DialogEnterScaleDelta = 0.06f
 /** 弹窗按钮的「先退场再执行」入口（见 [AppAlertDialog] 的 exitController）。 */
 internal class DialogExitController(val closeThen: (action: () -> Unit) -> Unit)
 
-/** 当前按钮所在弹窗的退场控制器；为 null 时按钮直接执行动作。 */
-internal val LocalDialogExit = staticCompositionLocalOf<DialogExitController?> { null }
-
-/**
- * 两端对齐且支持窄屏/大字号自动折行的按钮行：
- * 单行可容纳时左端 [leading] 左对齐、右端 [trailing] 右对齐；
- * 超宽时整组折行右对齐，消除 `FlowRow + Spacer(weight)` 折行时产生的空行占位间距。
- */
-@Composable
-internal fun SplitEndsActionRow(
-    modifier: Modifier = Modifier,
-    horizontalSpacing: Dp = 8.dp,
-    verticalSpacing: Dp = 4.dp,
-    leading: @Composable () -> Unit,
-    trailing: @Composable () -> Unit,
-) {
-    Layout(
-        modifier = modifier.fillMaxWidth(),
-        content = {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(verticalSpacing),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                leading()
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(verticalSpacing),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                trailing()
-            }
-        },
-    ) { measurables, constraints ->
-        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-        val leadingPlaceable = measurables[0].measure(childConstraints)
-        val trailingPlaceable = measurables[1].measure(childConstraints)
-        val hGap = horizontalSpacing.roundToPx()
-        val vGap = verticalSpacing.roundToPx()
-        val maxWidth = if (constraints.hasBoundedWidth) {
-            constraints.maxWidth
-        } else {
-            leadingPlaceable.width + hGap + trailingPlaceable.width
-        }
-        val singleRow = leadingPlaceable.width == 0 ||
-            trailingPlaceable.width == 0 ||
-            leadingPlaceable.width + hGap + trailingPlaceable.width <= maxWidth
-        if (singleRow) {
-            val rowHeight = maxOf(leadingPlaceable.height, trailingPlaceable.height)
-            layout(maxWidth, rowHeight) {
-                if (leadingPlaceable.width > 0) {
-                    leadingPlaceable.placeRelative(0, (rowHeight - leadingPlaceable.height) / 2)
-                }
-                if (trailingPlaceable.width > 0) {
-                    trailingPlaceable.placeRelative(
-                        (maxWidth - trailingPlaceable.width).coerceAtLeast(0),
-                        (rowHeight - trailingPlaceable.height) / 2,
-                    )
-                }
-            }
-        } else {
-            val totalHeight = leadingPlaceable.height + vGap + trailingPlaceable.height
-            layout(maxWidth, totalHeight) {
-                leadingPlaceable.placeRelative((maxWidth - leadingPlaceable.width).coerceAtLeast(0), 0)
-                trailingPlaceable.placeRelative(
-                    (maxWidth - trailingPlaceable.width).coerceAtLeast(0),
-                    leadingPlaceable.height + vGap,
-                )
-            }
-        }
-    }
-}
-
 /**
  * 弹窗正文内「点一下就关闭弹窗」的条目所用的退场控制器（正文槽恒有，不论是否带按钮行）。
- * 与 [LocalDialogExit] 分开：正文里的 [com.tyranor.next.ui.common.DialogTextButton] 等
- * 仍按各自语义决定是否先退场，不会被连带改成先退场再执行。
  */
 internal val LocalDialogBodyExit = staticCompositionLocalOf<DialogExitController?> { null }
 

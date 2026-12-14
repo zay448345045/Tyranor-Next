@@ -13,7 +13,7 @@
 #
 # 步骤（幂等可重跑；依赖以 staging 前缀 stamp 判定是否跳过）
 #   1) 源码：`--src` 指向本地 xsystem4 checkout（只读复用，克隆一份到构建目录）；缺省 clone fork；
-#      两种情况都检出目标 commit（`--ref`，缺省固定基线），并拉取 libsys4 / libsndfile(xsystem4 分支) 固定 commit；
+#      两种情况都检出目标 commit（`--ref`，缺省固定基线），在固定基线上应用宿主补丁，再拉取固定依赖；
 #   2) 依赖下载：§2.2 全表 + cglm；SHA1/SHA256 校验，失败即退出；SDL2 仅取头文件；
 #      `libSDL2x.so` 必须与 `engine/xsystem35/BUILD.md` 记录的入库产物 SHA-256 一致；
 #   3) staging 构建：ogg / vorbis / freetype / libjpeg-turbo / libwebp / libpng / libdeflate /
@@ -37,6 +37,7 @@
 #   --ndk <path>           NDK 根目录（默认 <sdk>/ndk/28.0.13004108）
 #   --jobs <n>             并行构建任务数（默认交给 ninja / cmake 决定）
 #   --clean                清空 <build-dir> 下的 build/、staging/、third_party/（保留 downloads/ 与 src/）
+#   --allow-unsynced-fork  跳过「fork master 是否已包含固定基线」的校验（仅本地验证用；产物不可作为发版来源）
 #   -h, --help             显示本帮助
 #
 # 示例
@@ -56,10 +57,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 XSYS4_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${XSYS4_DIR}/../.." && pwd)"
 HOST_CMAKE_DIR="${XSYS4_DIR}/android-host/cmake"
+PATCH_DIR="${XSYS4_DIR}/patches"
+# 与固定基线配套的补丁，按文件名顺序应用：0001 为 Android 宿主选项，
+# 0002 起为引擎修复（见 patches/README.md）。nullglob 让空目录可控地报错。
+shopt -s nullglob
+XS4_PATCHES=("${PATCH_DIR}"/*.patch)
+shopt -u nullglob
 
 # ---- 固定基线（与 BUILD.md §1 一致） ---------------------------------------
+# 构建来源为本账号 fork（ADR 0002）；fork master 当前就是该 commit，默认构建无需先同步。
+# 上游 nunuhara/xsystem4 为同一历史内容，不含源码改动。
 FORK_URL="https://github.com/Weiss-UltimateSavior/xsystem4"
-FORK_COMMIT="46f7c253d63d7b513516f42af027419314cbf047"
+# 来源可得性校验用的临时引用：从 FORK_URL 单独取，不依赖源码克隆的 origin
+FORK_VERIFY_REF="refs/tyn-verify/fork-master"
+FORK_COMMIT="4caecfd7a524e3edc6412b962b4c28ebdaabf929"
 LIBSYS4_URL="https://github.com/Weiss-UltimateSavior/libsys4"
 LIBSYS4_COMMIT="e2bf438d0156a2ca70fc6018fddf7c870794a2ca"
 LIBSNDFILE_URL="https://github.com/Weiss-UltimateSavior/libsndfile"
@@ -89,6 +100,7 @@ CMAKE_BIN=""
 NDK_DIR=""
 JOBS=""
 CLEAN=0
+ALLOW_UNSYNCED_FORK=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -103,6 +115,7 @@ while [ $# -gt 0 ]; do
         --ndk)          NDK_DIR="${2:?--ndk 需要参数}"; shift 2 ;;
         --jobs)         JOBS="${2:?--jobs 需要参数}"; shift 2 ;;
         --clean)        CLEAN=1; shift ;;
+        --allow-unsynced-fork) ALLOW_UNSYNCED_FORK=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)
             echo "error: 未知参数：$1" >&2
@@ -210,6 +223,12 @@ fi
 [ -n "${FLEX_BIN}" ] || FLEX_BIN="$(command -v flex 2>/dev/null || true)"
 [ -n "${FLEX_BIN}" ] || die "找不到 flex。请运行：brew install bison flex"
 
+# CMake 在 Windows 上无法执行 MSYS 风格路径（/c/...），find_bison/flex 命中的是 bash 视角路径。
+# 有 cygpath 时转成 CMake 可用的盘符形式（cygpath -m：D:/a/b）；其它平台原样返回。
+to_cmake_path() {
+    cygpath -m "$1" 2>/dev/null || echo "$1"
+}
+
 for tool in curl tar git awk sed; do
     command -v "${tool}" >/dev/null 2>&1 || die "缺少工具：${tool}"
 done
@@ -222,6 +241,37 @@ SDL2X_SO="${REPO_ROOT}/engine/src/main/jniLibs/arm64-v8a/libSDL2x.so"
 
 mkdir -p "${BUILD_DIR}"
 BUILD_DIR="$(cd "${BUILD_DIR}" && pwd)"
+
+# 构建目录独占：同一 --build-dir 的两次运行会共用 <build-dir>/src 的克隆，
+# 后一次会在前一次编译期间还原/重打源码补丁。来源校验通过也不代表产物来自
+# 那个 commit，所以整个构建期持有目录锁。
+BUILD_LOCK="${BUILD_DIR}/.build.lock"
+BUILD_LOCK_HELD=0
+release_build_lock() {
+    if [ "${BUILD_LOCK_HELD}" -eq 1 ]; then
+        rm -rf -- "${BUILD_LOCK}"
+        BUILD_LOCK_HELD=0
+    fi
+}
+# 清理只挂 EXIT；INT/TERM 必须真正退出，否则信号只释放锁却继续跑后续构建步骤。
+trap release_build_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! mkdir "${BUILD_LOCK}" 2>/dev/null; then
+    lock_owner=""
+    [ -f "${BUILD_LOCK}/pid" ] && lock_owner="$(cat "${BUILD_LOCK}/pid" 2>/dev/null || true)"
+    # 区分「上一轮异常退出的残留」与「真的有构建在跑」：pid 已不存在时按残留处理。
+    if [ -n "${lock_owner}" ] && ! kill -0 "${lock_owner}" 2>/dev/null; then
+        die "构建目录有一把残留锁（PID ${lock_owner} 已不存在，上次构建异常退出）：${BUILD_DIR}
+确认没有构建在运行后删除 ${BUILD_LOCK} 再重试。"
+    fi
+    die "构建目录正在被另一个构建使用（PID ${lock_owner:-未知}）：${BUILD_DIR}
+并发运行会重置共享源码树，使来源校验结果与实际编译的源码不对应。
+请等待该构建结束，或换一个 --build-dir。若确认没有构建在运行（上次异常退出），
+删除 ${BUILD_LOCK} 后重试。"
+fi
+printf '%s\n' "$$" > "${BUILD_LOCK}/pid"
+BUILD_LOCK_HELD=1
 
 # 解析路径（目标可尚未存在）：先解析最近的已存在祖先，再拼接剩余段
 resolve_path() {
@@ -294,7 +344,15 @@ if [ -n "${SRC_DIR}" ]; then
         git clone -q --no-hardlinks "${SRC_DIR}" "${XS4_SRC}"
     else
         existing_origin="$(git -C "${XS4_SRC}" remote get-url origin 2>/dev/null || echo none)"
-        [ "${existing_origin}" = "${SRC_DIR}" ] \
+        # Windows 上 git 会把本地克隆的 origin 规范化成盘符路径（D:/...），与 MSYS 风格的 --src
+        # 比较（cd+pwd 得 /d/...）永远不等；有 cygpath 时两侧先转回 POSIX 再比较。
+        to_posix() {
+            case "$1" in
+                [A-Za-z]:[\\/]*) cygpath -u "$1" 2>/dev/null || echo "$1" ;;
+                *) echo "$1" ;;
+            esac
+        }
+        [ "$(to_posix "${existing_origin}")" = "$(to_posix "${SRC_DIR}")" ] \
             || die "已有克隆 ${XS4_SRC} 的 origin 为 ${existing_origin}，与 --src ${SRC_DIR} 不一致（脚本不会静默沿用旧克隆）。请改用其它 --build-dir，或删除 ${XS4_SRC} 后重跑"
     fi
 else
@@ -304,11 +362,31 @@ else
         git clone -q "${FORK_URL}" "${XS4_SRC}"
     fi
 fi
+# 构建目录可复用。若工作树带着本仓补丁（可能来自上一基线），先反向还原；
+# 再拒绝其它未提交源码改动。不按 HEAD 是否等于当前 FORK_COMMIT 设限，
+# 否则跨基线复用旧构建目录（如 4caecfd -> 89d4269a）会把补丁误判成源码改动。
+# 反向应用必须按逆序进行，否则多补丁叠加（如同改 src/text.c）会还原失败。
+if ! git -C "${XS4_SRC}" diff --quiet --ignore-submodules=all HEAD; then
+    for ((i = ${#XS4_PATCHES[@]} - 1; i >= 0; i--)); do
+        p="${XS4_PATCHES[i]}"
+        if git -C "${XS4_SRC}" apply --reverse --check "${p}" 2>/dev/null; then
+            git -C "${XS4_SRC}" apply --reverse "${p}"
+        fi
+    done
+fi
+git -C "${XS4_SRC}" diff --quiet --ignore-submodules=all HEAD ||
+    die "构建克隆含源码改动，请改用新的 --build-dir：${XS4_SRC}"
 # 解析目标 commit：--ref 可给短哈希 / 分支 / tag，在克隆内解析成完整 40 位；
 # 克隆里没有的对象先 fetch（默认 clone 的 origin 是 fork）。
 if ! XS4_TARGET="$(git -C "${XS4_SRC}" rev-parse --verify --quiet "${XS4_REF}^{commit}")"; then
     log "fetch origin（解析 --ref ${XS4_REF}）"
     git -C "${XS4_SRC}" fetch -q origin || die "git fetch 失败，无法解析 --ref ${XS4_REF}"
+    # fork 的 master 可能尚未同步到目标 commit；GitHub 允许按 SHA 取可达对象，
+    # 再按 SHA 显式 fetch 一次，避免默认 refspec 不含该提交时直接失败。
+    if ! XS4_TARGET="$(git -C "${XS4_SRC}" rev-parse --verify --quiet "${XS4_REF}^{commit}")"; then
+        log "按 SHA fetch：${XS4_REF}"
+        git -C "${XS4_SRC}" fetch -q origin "${XS4_REF}" 2>/dev/null || true
+    fi
     XS4_TARGET="$(git -C "${XS4_SRC}" rev-parse --verify --quiet "${XS4_REF}^{commit}")" \
         || die "无法解析 --ref：${XS4_REF}"
 fi
@@ -317,6 +395,47 @@ if [ "$(git -C "${XS4_SRC}" rev-parse HEAD 2>/dev/null || echo none)" != "${XS4_
 fi
 [ "$(git -C "${XS4_SRC}" rev-parse HEAD)" = "${XS4_TARGET}" ] || die "xsystem4 checkout 不在目标 commit ${XS4_TARGET}"
 log "xsystem4 目标 commit：${XS4_TARGET}（--ref ${XS4_REF}）"
+
+# ---- 来源可得性校验（ADR 0002）---------------------------------------------
+# ADR 0002 用「源码放在本账号 fork」换取「预构建 .so 入库」的合规性。但 GitHub 的 fork
+# network 允许按 SHA 取到父仓库的对象，所以 fork master 没同步时构建照样成功、哈希照样对——
+# 唯一缺失的东西（fork 的持久可得性）没有任何断言会发现。上游一旦删库或改写历史，记录的这个
+# commit 就取不到了。因此这里显式校验：固定基线必须已被 fork master 包含。
+# 校验引用必须从 FORK_URL 单独取：用 --src 时 SRC_DIR 的 origin 指向调用方的本地目录，
+# 拿它比等于拿本地 master 自证，门禁就失效了。
+# 本地取巧（例如验证一个尚未同步的基线）用 --allow-unsynced-fork 放行。
+if [ "${XS4_TARGET}" = "${FORK_COMMIT}" ]; then
+    if [ "${ALLOW_UNSYNCED_FORK}" -eq 1 ]; then
+        echo "warning: --allow-unsynced-fork：跳过 fork 同步校验，产物不能作为发版来源。" >&2
+    else
+# 从 FORK_URL 取到独立的校验引用（不带 --no-tags 之外的花样，也不写 origin/*）
+        if ! git -C "${XS4_SRC}" fetch -q --no-tags "${FORK_URL}" "+refs/heads/master:${FORK_VERIFY_REF}"; then
+            die "无法从 ${FORK_URL} 取得 master，无法确认源码在 fork 上可得（ADR 0002）。
+请检查网络与该 fork 是否仍公开可访问；只在本地验证时加 --allow-unsynced-fork。"
+        fi
+        git -C "${XS4_SRC}" rev-parse --verify -q "${FORK_VERIFY_REF}" >/dev/null || die \
+            "取到 ${FORK_URL} 的 master 后仍解析不到 ${FORK_VERIFY_REF}，拒绝在来源不明的情况下继续。"
+        if ! git -C "${XS4_SRC}" merge-base --is-ancestor "${XS4_TARGET}" "${FORK_VERIFY_REF}"; then
+            die "fork master 尚未包含 ${XS4_TARGET}：该 commit 在 fork 上不可持久获得（ADR 0002）。
+请先把 fork master 同步到该 commit（git push <fork> ${XS4_TARGET}:master），
+或只在本地验证时加 --allow-unsynced-fork。"
+        fi
+        log "来源可得性校验通过：${FORK_VERIFY_REF} 包含 ${XS4_TARGET}"
+    fi
+fi
+
+if [ "${XS4_TARGET}" = "${FORK_COMMIT}" ]; then
+    [ ${#XS4_PATCHES[@]} -gt 0 ] || die "补丁目录为空：${PATCH_DIR}"
+    for p in "${XS4_PATCHES[@]}"; do
+        log "应用补丁：$(basename "${p}")"
+        git -C "${XS4_SRC}" apply "${p}" || die "补丁应用失败：${p}"
+    done
+else
+    # --ref 指向非固定基线时不打宿主补丁：产物会缺 Android 宿主选项，但体积与哈希都正常，
+    # 看不出来。显式说一声，别让「换个 ref 复用同一 build-dir」静默产出错库
+    echo "warning: 目标 ${XS4_TARGET} 不是固定基线 ${FORK_COMMIT}，未应用 ${#XS4_PATCHES[@]} 个补丁；" >&2
+    echo "         该产物不含 Android 宿主选项与引擎修复，不能入库。" >&2
+fi
 
 # libsys4 子模块：不依赖 git submodule update，不改 .gitmodules（方案 §5.4-0）
 LIBSYS4_DIR="${XS4_SRC}/subprojects/libsys4"
@@ -587,8 +706,8 @@ log "cmake 配置：xsystem4 @ ${XS4_TARGET}"
     -DFETCHCONTENT_SOURCE_DIR_CGLM="${CGLM_SRC}" \
     -DCGLM_SHARED=OFF \
     -DCGLM_STATIC=ON \
-    -DBISON_EXECUTABLE="${BISON_BIN}" \
-    -DFLEX_EXECUTABLE="${FLEX_BIN}" \
+    -DBISON_EXECUTABLE="$(to_cmake_path "${BISON_BIN}")" \
+    -DFLEX_EXECUTABLE="$(to_cmake_path "${FLEX_BIN}")" \
     -DXSYS4_SDL2_INCLUDE_DIR="${SDL2_INC_DIR}" \
     -DXSYS4_SDL2_LIBRARY="${SDL2X_SO}" \
     -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--build-id=none"

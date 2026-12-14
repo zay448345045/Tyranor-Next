@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.archive
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -151,7 +153,13 @@ class ArchiveViewModel : ViewModel() {
         }
     }
 
-    private fun launchOp(appContext: Context, label: String, determinate: Boolean, block: suspend () -> Unit): Boolean {
+    private fun launchOp(
+        appContext: Context,
+        label: String,
+        determinate: Boolean,
+        stage: String,
+        block: suspend () -> Unit,
+    ): Boolean {
         if (working) return false
         val busyMessage = appContext.getString(R.string.archive_busy)
         // 门闸在派发前取：拒绝时调用方能就地善后自己的产物（如 finishSave 的
@@ -186,8 +194,12 @@ class ArchiveViewModel : ViewModel() {
                 } catch (cancelled: ArchiveCancelledException) {
                     message = cancelledMessage
                 } catch (missing: ArchiveNativeMissingException) {
+                    AppDiagnostics.record(AppDiagnosticOperation.XP3, stage, "NATIVE_MISSING")
                     message = nativeMissingMessage
                 } catch (conflict: ArchiveConflictException) {
+                    if (conflict.kind == ArchiveConflictKind.ROLLBACK_INCOMPLETE) {
+                        AppDiagnostics.record(AppDiagnosticOperation.XP3, stage, conflict.kind.name)
+                    }
                     // 同名产物拒绝：core 只给类型与主体，本地化文案在此统一格式化。
                     // 不进结果弹窗，就地 toast + 状态栏提示。
                     val text = conflictMessage(appContext, conflict)
@@ -199,6 +211,7 @@ class ArchiveViewModel : ViewModel() {
                 } catch (error: Exception) {
                     // 错误协议收口：泛化失败不再把 core 技术消息拼上屏（AGENTS.md core→ui
                     // 协议），本地化兜底 + 日志留痕。
+                    AppDiagnostics.record(AppDiagnosticOperation.XP3, stage, error = error)
                     Log.w(TAG, "archive op failed: $label", error)
                     message = failedMessage
                 } finally {
@@ -269,7 +282,7 @@ class ArchiveViewModel : ViewModel() {
         val uri = sourceTreeUri ?: return
         val scanning = appContext.getString(R.string.archive_scanning)
         val noArchives = appContext.getString(R.string.archive_no_archives)
-        launchOp(appContext, scanning, determinate = false) {
+        launchOp(appContext, scanning, determinate = false, stage = "SCAN") {
             val found = withContext(Dispatchers.IO) { ArchiveScanner.scan(appContext, uri, isCancelled) }
             archives = found
             if (found.isEmpty()) message = noArchives
@@ -292,7 +305,7 @@ class ArchiveViewModel : ViewModel() {
         entries = emptyList()
         entriesListed = false
         val archive = selectedArchive ?: return
-        launchOp(appContext, archive.fileName, determinate = false) {
+        launchOp(appContext, archive.fileName, determinate = false, stage = "LIST") {
             listSelectedInternal(appContext)
         }
     }
@@ -340,7 +353,7 @@ class ArchiveViewModel : ViewModel() {
         val doneFormat = appContext.getString(R.string.archive_extract_created)
         val doneSkippedFormat = appContext.getString(R.string.archive_done_extract_skipped)
         val baseName = baseNameWithoutExtension(archive.fileName)
-        launchOp(appContext, archive.fileName, determinate = true) {
+        launchOp(appContext, archive.fileName, determinate = true, stage = "EXTRACT") {
             // 包内重名预检放 IO：敌意大索引的全量小写化不卡主线程。大小写折叠后同名
             // （含仅大小写不同）即拒绝——/sdcard 等大小写不敏感文件系统上后写会覆盖
             // 先写，静默丢数据。
@@ -415,6 +428,9 @@ class ArchiveViewModel : ViewModel() {
             }
             val extracted = result.first.first
             val skipped = result.first.second
+            if (skipped > 0) {
+                AppDiagnostics.record(AppDiagnosticOperation.XP3, "EXTRACT", "PARTIAL_RESULTS", count = skipped, warning = true)
+            }
             val folderName = result.second
             message = if (skipped > 0) {
                 doneSkippedFormat.format(extracted, skipped)
@@ -472,7 +488,7 @@ class ArchiveViewModel : ViewModel() {
         val level = packLevel
         val dirName = packDirName
         val doneFormat = appContext.getString(R.string.archive_pack_done)
-        launchOp(appContext, dirName, determinate = true) {
+        launchOp(appContext, dirName, determinate = true, stage = "PACK") {
             // SAF 专有 provider 下 stageInputDir 的整棵输入拷贝必须随操作回收
             var stagedDir: File? = null
             try {
@@ -559,7 +575,7 @@ class ArchiveViewModel : ViewModel() {
             return
         }
         val doneFormat = appContext.getString(R.string.archive_pack_done)
-        val accepted = launchOp(appContext, suggestedName.ifBlank { packed.name }, determinate = false) {
+        val accepted = launchOp(appContext, suggestedName.ifBlank { packed.name }, determinate = false, stage = "EXPORT") {
             // 门闸已受理才清待保存状态：拒绝路径要靠它们善后。
             pendingSaveFile = null
             pendingSaveName = ""

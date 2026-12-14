@@ -18,6 +18,7 @@
 - [Artemis 自动引擎识别优化计划方案](Artemis自动引擎识别优化计划方案.md)
 - [Artemis「添加基础补丁 / 添加Windows环境补丁」逆向分析](Artemis基础补丁与Windows环境补丁逆向分析.md)
 - [Artemis Ogg 音频兼容修复（Issue #111）](Artemis-Ogg音频兼容修复.md)
+- [Artemis 自研内核宿主功能与构建核对](Artemis自研内核宿主核对.md)
 - [BGI 存档读取修复实施计划](BGI宿主存档读取修复实施计划.md)
 - [CMVS（cmvs-rs）引擎接入方案](CMVS-cmvs-rs引擎接入方案.md)
 - [Ethornell / BGI（ethornell-rs）Android 化与内置引擎接入计划](Ethornell-BGI-Android化移植计划方案.md)
@@ -33,6 +34,7 @@
 - [Ren’Py 8.5.3 外置模块接入分析](renpy-8.5.3-module-analysis.md)
 - Ren’Py 8.6 运行时的接入边界见 [SPEC 第 4 节](../SPEC.md)
 - [外置 APK 引擎模块接入方案](外置APK引擎模块接入方案.md)
+- [Minori 宿主启动协议](Minori宿主启动协议.md)
 - [外置 Ren'Py 模块配置接入引擎设置清单计划](外置RenPy模块配置接入引擎设置清单计划.md)
 - [外置 RPGM 模块配置接入引擎设置清单计划](外置RPGM模块配置接入引擎设置清单计划.md)
 - [外置 Ruffle 模块接入方案（SWF / Flash）](外置Ruffle模块接入方案.md)
@@ -46,6 +48,8 @@
 
 ## 架构与 UI
 
+- [应用与引擎错误日志可行性报告](应用与引擎错误日志可行性报告.md)
+- [应用与引擎错误日志实施方案](应用与引擎错误日志实施方案.md)
 - [设置页 Miuix 化改造实施方案](miuix-settings-migration-plan.md)
 - [三层架构目录归类优化方案](三层架构目录归类优化方案.md)
 - [TyranorNext App 内三语言文本切换支持计划方案](三语言文本切换支持计划方案.md)
@@ -70,10 +74,15 @@
 
 ## 工具与构建
 
+- [Android SDK 工具链升级实施计划](Android-SDK工具链升级实施计划.md)
+- [Android SDK 与构建依赖升级计划](Android-SDK与构建依赖升级计划.md)
+
 - [RPG Maker MV/MZ 游戏修改器实施方案](RPGMaker修改器实施方案.md)
 - [RPG Maker MZ 运行时移植实施方案（TynMZ-0.2）](RPGMaker-MZ-移植实施方案.md)
 - [RPG Maker MZ 移植评估（TynMV-0.2 → MZ 可行性）](RPGMaker-MZ-移植评估.md)
 - [RPG Maker MZ 移植方案审阅意见（评估 + 实施两文档的代码核对）](RPGMaker-MZ-移植方案审阅意见.md)
+- [RPG Maker 作品的 Steam 所有权校验兼容性分析（EOTDT 样本，含「Steam 客户端兼容」开关的实施状态）](EOTDT-Steam验证兼容性分析报告.md)
+- [同上摘要](EOTDT-Steam验证兼容性分析摘要.md)
 - [XP3 拆封包功能方案（解包 / 封包独立工具页）](XP3拆封包功能方案.md)
 - [Native Plugin Release Hardening Plan](native-plugin-release-hardening-plan.md)
 

@@ -521,6 +521,509 @@ class RpgSaveSyncTest {
     }
 
     @Test
+    fun copySuffixedStandardSavesAreImportedOnce() {
+        // 复现用户场景：标准目录里只剩 file1_1/file1_2 这类 `_N` 副本，也必须被识别并导入
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1_1.rpgsave", "COPY", 1_000)
+        standard.writeAt("file1_2.rpgsave", "COPY", 1_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("COPY", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        // 同步后必须留下 PC/JoiPlay 能读的规范名
+        assertEquals("COPY", standard.resolve("file1.rpgsave").readText())
+        // 同目录副本不是「两个标准目录分叉」：原样保留，不自动隔离
+        assertTrue(standard.resolve("file1_1.rpgsave").isFile)
+        assertTrue(standard.resolve("file1_2.rpgsave").isFile)
+    }
+
+    @Test
+    fun standardCopyOnlyGetsCanonicalNameAfterTyranorWins() {
+        // 标准侧只剩副本时，Tyranor 侧较新内容覆盖副本后仍要补出规范名，否则 PC/JoiPlay 读不到
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1_1.rpgsave", "PC-OLD", 1_000)
+        tyranor.writeAt(mvName("file1.rpgsave"), "PHONE-NEW", 9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.toStandard)
+        assertEquals("PHONE-NEW", standard.resolve("file1.rpgsave").readText())
+        assertEquals("PHONE-NEW", standard.resolve("file1_1.rpgsave").readText())
+        assertEquals("PC-OLD", standard.resolve("deleted/file1.rpgsave").readText())
+    }
+
+    @Test
+    fun canonicalStandardNameWinsOverCopyDuringSync() {
+        // 规范名是 PC/JoiPlay 实际读写的名字；副本可能只是恢复出来的旧留底
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "CANONICAL", 1_000)
+        standard.writeAt("file1_1.rpgsave", "COPY", 9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("CANONICAL", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertTrue(standard.resolve("file1.rpgsave").isFile)
+        assertTrue(standard.resolve("file1_1.rpgsave").isFile)
+    }
+
+    @Test
+    fun newestCopyWinsWhenOnlyCopiesExist() {
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1_1.rpgsave", "OLD", 1_000)
+        standard.writeAt("file1_2.rpgsave", "NEW", 9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("NEW", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertTrue(standard.resolve("file1_1.rpgsave").isFile)
+        assertTrue(standard.resolve("file1_2.rpgsave").isFile)
+    }
+
+    @Test
+    fun newestCopyWinsAcrossStandardDirsWhenNoCanonicalExists() {
+        // 两个标准目录都只有副本时，代表与转化层用同一比较器取较新者，不能按目录顺序取旧副本
+        val lower = temporaryFolder.newFolder("save")
+        val alt = temporaryFolder.newFolder("save_alt")
+        val tyranor = temporaryFolder.newFolder("savedata")
+        lower.writeAt("file1_1.rpgsave", "OLD", 1_000)
+        alt.writeAt("file1_2.rpgsave", "NEW", 9_000)
+
+        val result = RpgSaveSync.sync(listOf(lower, alt), tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("NEW", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertEquals("NEW", lower.resolve("file1.rpgsave").readText())
+        assertTrue(lower.resolve("file1_1.rpgsave").isFile)
+        assertTrue(alt.resolve("file1_2.rpgsave").isFile)
+    }
+
+    @Test
+    fun canonicalInSecondaryDirBeatsCopyInPreferredDir() {
+        // 规范名是 PC/JoiPlay 唯一能读到的名字：即使它出现在次选目录，也不能被首选目录里的
+        // 副本顶掉、更不能被当作跨目录冲突隔离进 deleted/
+        val lower = temporaryFolder.newFolder("save")
+        val alt = temporaryFolder.newFolder("save_alt")
+        val tyranor = temporaryFolder.newFolder("savedata")
+        lower.writeAt("file1_1.rpgsave", "COPY", 9_000)
+        alt.writeAt("file1.rpgsave", "CANONICAL", 1_000)
+
+        val result = RpgSaveSync.sync(listOf(lower, alt), tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("CANONICAL", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        // 首选目录也必须出现规范名，否则 PC/JoiPlay 按固定名读不到
+        assertEquals("CANONICAL", lower.resolve("file1.rpgsave").readText())
+        assertTrue(lower.resolve("file1_1.rpgsave").isFile)
+        assertTrue(alt.resolve("file1.rpgsave").isFile)
+    }
+
+    @Test
+    fun restoredCopyKeepsTyranorBackupBeforeOverwrite() {
+        // 从 original/ 恢复出来的副本 mtime 会被复制操作刷新成「较新」：覆盖手机侧进度前必须留底
+        val (standard, tyranor) = dirs()
+        val state = store()
+        standard.writeAt("file1.rpgsave", "PHONE-OLD", 1_000)
+        assertEquals(1, RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g").imported)
+
+        standard.resolve("file1.rpgsave").delete()
+        standard.writeAt("file1_1.rpgsave", "RESTORED", 9_000)
+        val target = tyranor.resolve(mvName("file1.rpgsave"))
+        target.setLastModified(5_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(1, result.toTyranor)
+        assertEquals("RESTORED", target.readText())
+        val backup = File(tyranor, RpgSaveFormat.ORIGINAL_DIR).listFiles().orEmpty()
+            .firstOrNull { it.isFile && it.readText() == "PHONE-OLD" }
+        assertTrue("覆盖副本前必须留底 Tyranor 侧旧进度", backup != null)
+    }
+
+    @Test
+    fun canonicalStandardNameFillCountsAsChange() {
+        // 两侧内容已一致、标准侧只有副本：本轮实际新建了规范名，不能显示「无变化」
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1_1.rpgsave", "SAME", 1_000)
+        tyranor.writeAt(mvName("file1.rpgsave"), "SAME", 1_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.skipped)
+        assertEquals(1, result.canonicalized)
+        assertEquals(1, result.changed)
+        assertTrue(standard.resolve("file1.rpgsave").isFile)
+    }
+
+    @Test
+    fun canonicalFillDoesNotCreateMissingPreferredDir() {
+        // 首选目录不存在时不要新建：否则会凭空多出一个 save/，并在 Linux 上改变「就地更新」语义
+        val root = temporaryFolder.newFolder("no-create")
+        val missing = File(root, "missing_save")
+        val existing = File(root, "SaveDir").apply {
+            mkdirs()
+            writeAt("file1.rpgsave", "SAME", 1_000)
+        }
+        val tyranor = File(root, "savedata").apply { mkdirs() }
+        tyranor.writeAt(mvName("file1.rpgsave"), "SAME", 1_000)
+
+        val result = RpgSaveSync.sync(
+            listOf(missing, existing),
+            tyranor,
+            EngineType.RPG_MV,
+            store(),
+            "g",
+        )
+
+        assertEquals(1, result.skipped)
+        assertEquals(0, result.canonicalized)
+        assertFalse(missing.exists())
+        assertEquals("SAME", existing.resolve("file1.rpgsave").readText())
+    }
+
+    @Test
+    fun copyRepresentativeWithMissingPreferredDirFillsCanonicalBesideRepresentative() {
+        // 首选目录不存在时规范名写回代表所在目录，且计入 canonicalized
+        val root = temporaryFolder.newFolder("copy-no-create")
+        val missing = File(root, "missing_save")
+        val existing = File(root, "SaveDir").apply {
+            mkdirs()
+            writeAt("file1_1.rpgsave", "SAME", 1_000)
+        }
+        val tyranor = File(root, "savedata").apply { mkdirs() }
+        tyranor.writeAt(mvName("file1.rpgsave"), "SAME", 1_000)
+
+        val result = RpgSaveSync.sync(
+            listOf(missing, existing),
+            tyranor,
+            EngineType.RPG_MV,
+            store(),
+            "g",
+        )
+
+        assertEquals(1, result.skipped)
+        assertEquals(1, result.canonicalized)
+        assertFalse(missing.exists())
+        assertEquals("SAME", existing.resolve("file1.rpgsave").readText())
+    }
+
+    @Test
+    fun olderCopyRepresentativeKeepsBackupWhenTyranorWins() {
+        // 标准侧只剩较旧副本、Tyranor 较新：副本不能无留底被刷成 Tyranor 内容
+        val (standard, tyranor) = dirs()
+        val state = store()
+        standard.writeAt("file1_1.rpgsave", "PC-COPY", 1_000)
+        assertEquals(1, RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g").imported)
+        // 去掉首轮补写的规范名，只留副本，模拟「副本存在但规范名缺失」
+        assertTrue(standard.resolve("file1.rpgsave").delete())
+
+        tyranor.resolve(mvName("file1.rpgsave")).writeText("PHONE-NEW")
+        tyranor.resolve(mvName("file1.rpgsave")).setLastModified(9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(1, result.toStandard)
+        assertEquals("PHONE-NEW", standard.resolve("file1_1.rpgsave").readText())
+        assertEquals("PC-COPY", standard.resolve("deleted/file1.rpgsave").readText())
+    }
+
+    @Test
+    fun switchingTyranorDirectoryDoesNotDeleteStandardSaves() {
+        // 独立存档开关切换后清单里的「Tyranor 已删除」不能套用到新目录，否则标准侧整槽被归置
+        val root = temporaryFolder.newFolder("dir-switch")
+        val standard = File(root, "save").apply { mkdirs() }
+        standard.writeAt("file1.rpgsave", "PC", 5_000)
+        val dirA = File(root, "savedata_a").apply { mkdirs() }
+        val dirB = File(root, "savedata_b").apply { mkdirs() }
+        val state = store()
+
+        assertEquals(1, RpgSaveSync.sync(standard, dirA, EngineType.RPG_MV, state, "g").imported)
+        val switched = RpgSaveSync.sync(standard, dirB, EngineType.RPG_MV, state, "g")
+
+        assertEquals(0, switched.movedToDeleted)
+        assertEquals(1, switched.imported)
+        assertTrue(standard.resolve("file1.rpgsave").isFile)
+        assertTrue(dirB.resolve(mvName("file1.rpgsave")).isFile)
+    }
+
+    @Test
+    fun legacyManifestWithoutDirectoryIsResetInsteadOfDeleting() {
+        // 升级前的清单没有 dir：不能拿它的「Tyranor 已删除」去归置标准侧，按首次同步导入
+        val root = temporaryFolder.newFolder("legacy-manifest")
+        val standard = File(root, "save").apply { mkdirs() }
+        standard.writeAt("file1.rpgsave", "PC", 1_000)
+        val tyranor = File(root, "savedata").apply { mkdirs() }
+        val state = RpgSaveSyncState(File(root, "state").apply { mkdirs() })
+        assertTrue(
+            state.save(
+                "g",
+                mapOf(
+                    "file1" to RpgSaveSyncState.SlotState(
+                        standardMtime = 1_000,
+                        tyranorMtime = 1_000,
+                        standardExists = true,
+                        tyranorExists = true,
+                    ),
+                ),
+            ),
+        )
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertTrue(standard.resolve("file1.rpgsave").isFile)
+        assertTrue(tyranor.resolve(mvName("file1.rpgsave")).isFile)
+    }
+
+    @Test
+    fun zeroByteStandardIsNotUsedToOverwriteTyranor() {
+        // 标准档被截成 0 字节且 mtime 更新：不能拿它覆盖手机侧唯一可用档
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "PC", 1_000)
+        val state = store()
+        assertEquals(1, RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g").imported)
+
+        standard.resolve("file1.rpgsave").writeBytes(ByteArray(0))
+        standard.resolve("file1.rpgsave").setLastModified(9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(0, result.failed)
+        assertEquals(1, result.exported)
+        assertEquals("PC", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertEquals("PC", standard.resolve("file1.rpgsave").readText())
+    }
+
+    @Test
+    fun zeroByteTyranorIsNotUsedToOverwriteStandard() {
+        // 手机侧目标被截成 0 字节且 mtime 更新：标准侧可用档不能被它覆盖或归置
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "PC", 1_000)
+        val state = store()
+        assertEquals(1, RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g").imported)
+
+        tyranor.resolve(mvName("file1.rpgsave")).writeBytes(ByteArray(0))
+        tyranor.resolve(mvName("file1.rpgsave")).setLastModified(9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(0, result.failed)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals(1, result.imported)
+        assertEquals("PC", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertEquals("PC", standard.resolve("file1.rpgsave").readText())
+    }
+
+    @Test
+    fun zeroByteCanonicalIsReplacedFromValidCopy() {
+        // 规范名被截成 0 字节、同槽位副本可用：代表回退到副本，并把坏规范名重建出来
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "", 9_000)
+        standard.writeAt("file1_1.rpgsave", "COPY", 1_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals("COPY", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertEquals("COPY", standard.resolve("file1.rpgsave").readText())
+        // 坏规范名必须先进 original/，不能直接删除
+        assertTrue(standard.resolve("original/file1.rpgsave").isFile)
+    }
+
+    @Test
+    fun oversizedStandardDoesNotOverwriteTyranor() {
+        // 标准档超过引擎 8 MiB 上限、手机档可用：不能用超限档覆盖手机档
+        val (standard, tyranor) = dirs()
+        standard.resolve("file1.rpgsave").writeBytes(ByteArray(8 * 1024 * 1024 + 1))
+        standard.resolve("file1.rpgsave").setLastModified(9_000)
+        tyranor.writeAt(mvName("file1.rpgsave"), "PHONE", 1_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(0, result.failed)
+        assertEquals(1, result.exported)
+        assertEquals("PHONE", standard.resolve("file1.rpgsave").readText())
+        assertEquals("PHONE", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        // 超限标准档 PC 侧仍可能读取，覆盖前必须留底
+        assertEquals(
+            8L * 1024 * 1024 + 1,
+            standard.resolve("deleted/file1.rpgsave").length(),
+        )
+    }
+
+    @Test
+    fun fallbackCandidateUsesNewestValidCopyAcrossDirs() {
+        // 规范名为空、两个目录各有可用副本：回退也必须按跨目录比较器取较新者
+        val root = temporaryFolder.newFolder("fallback-sort")
+        val lower = File(root, "save").apply { mkdirs() }
+        val alt = File(root, "save_alt").apply { mkdirs() }
+        val tyranor = File(root, "savedata").apply { mkdirs() }
+        lower.writeAt("file1.rpgsave", "", 9_000)
+        lower.writeAt("file1_1.rpgsave", "OLD", 1_000)
+        alt.writeAt("file1_2.rpgsave", "NEW", 9_000)
+
+        val result = RpgSaveSync.sync(listOf(lower, alt), tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals("NEW", tyranor.resolve(mvName("file1.rpgsave")).readText())
+    }
+
+    @Test
+    fun invalidDirectoryFieldTypeAbortsSync() {
+        val (standard, tyranor) = dirs()
+        val stateDir = temporaryFolder.newFolder("state-dir-type")
+        val state = RpgSaveSyncState(stateDir)
+        standard.writeAt("file1.rpgsave", "PC", 1_000)
+        assertTrue(RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g").imported == 1)
+        overwriteManifest(
+            stateDir,
+            """{"slots":{"file1":{"std":1000,"tyr":1000}},"dir":42}""",
+        )
+        standard.resolve("file1.rpgsave").writeText("PC2")
+        standard.resolve("file1.rpgsave").setLastModified(5_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(1, result.failed)
+        assertEquals("PC2", standard.resolve("file1.rpgsave").readText())
+    }
+
+    @Test
+    fun bothSidesInvalidCountsFailureAndKeepsFiles() {
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "", 1_000)
+        tyranor.writeAt(mvName("file1.rpgsave"), "", 1_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.failed)
+        assertEquals(0, result.imported)
+        assertEquals(0, result.exported)
+        assertTrue(standard.resolve("file1.rpgsave").isFile)
+        assertTrue(tyranor.resolve(mvName("file1.rpgsave")).isFile)
+    }
+
+    @Test
+    fun preferTyranorWithInvalidTyranorFileFailsWithoutArchivingStandard() {
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "PC", 1_000)
+        tyranor.writeAt(mvName("file1.rpgsave"), "", 9_000)
+
+        val result = RpgSaveSync.sync(
+            listOf(standard),
+            tyranor,
+            EngineType.RPG_MV,
+            store(),
+            "g",
+            preferTyranor = true,
+        )
+
+        assertEquals(1, result.failed)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("PC", standard.resolve("file1.rpgsave").readText())
+    }
+
+    @Test
+    fun invalidLegacyTargetDoesNotCauseHashedTargetToLoseBackup() {
+        // 同槽位 0 字节 legacy + 有效哈希目标：导入标准档时两者都要留底，不能无备份覆盖哈希档
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "PC", 1_000)
+        tyranor.resolve("RPG File1.bin").writeBytes(ByteArray(0))
+        tyranor.resolve(mvName("file1.rpgsave")).writeText("PHONE")
+        tyranor.resolve(mvName("file1.rpgsave")).setLastModified(9_000)
+
+        val result = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals("PC", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        val backups = tyranor.resolve(RpgSaveFormat.ORIGINAL_DIR).listFiles().orEmpty()
+        assertTrue(backups.any { it.isFile && it.readText() == "PHONE" })
+        assertFalse(tyranor.resolve("RPG File1.bin").exists())
+    }
+
+    @Test
+    fun emptyPreferredCanonicalDoesNotQuarantineUsableSecondaryCanonical() {
+        // save/file1 为空、次选目录 file1 可用：不能把唯一可用档隔离进 deleted/
+        val root = temporaryFolder.newFolder("empty-preferred")
+        val preferred = File(root, "save").apply { mkdirs() }
+        val secondary = File(root, "save_alt").apply { mkdirs() }
+        val tyranor = File(root, "savedata").apply { mkdirs() }
+        preferred.writeAt("file1.rpgsave", "", 9_000)
+        secondary.writeAt("file1.rpgsave", "PC", 1_000)
+
+        val result = RpgSaveSync.sync(listOf(preferred, secondary), tyranor, EngineType.RPG_MV, store(), "g")
+
+        assertEquals(1, result.imported)
+        assertEquals(0, result.movedToDeleted)
+        assertEquals("PC", tyranor.resolve(mvName("file1.rpgsave")).readText())
+        assertEquals("PC", preferred.resolve("file1.rpgsave").readText())
+        assertFalse(secondary.resolve("deleted/file1.rpgsave").exists())
+        // 空规范名应先留底再重建
+        assertTrue(preferred.resolve("original/file1.rpgsave").isFile)
+    }
+
+    @Test
+    fun preferTyranorBackupOfCopyUsesCanonicalName() {
+        // 标准侧只剩副本时，手动选择版本仍按规范名留底，恢复回活动目录后能被重新识别
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1_1.rpgsave", "COPY", 1_000)
+        tyranor.writeAt(mvName("file1.rpgsave"), "SELECTED", 1_000)
+
+        val result = RpgSaveSync.sync(
+            standard,
+            tyranor,
+            EngineType.RPG_MV,
+            store(),
+            "g",
+            preferTyranor = true,
+        )
+
+        assertEquals(1, result.toStandard)
+        assertEquals("COPY", standard.resolve("deleted/file1.rpgsave").readText())
+        assertFalse(standard.resolve("deleted/file1_1.rpgsave").exists())
+        assertEquals("SELECTED", standard.resolve("file1_1.rpgsave").readText())
+    }
+
+    @Test
+    fun tyranorDeletionMovesEveryCopyOfSlotToDeleted() {
+        // 用户删掉 Tyranor 存档后，标准侧同槽位的所有副本都必须归入 deleted/：
+        // 只移走被选中那一份会把残留副本当成「新 PC 存档」在下一轮导入，复活已删槽位
+        val (standard, tyranor) = dirs()
+        standard.writeAt("file1.rpgsave", "CANONICAL", 1_000)
+        standard.writeAt("file1_1.rpgsave", "COPY", 9_000)
+        val state = store()
+        assertEquals(1, RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g").imported)
+
+        val target = tyranor.resolve(mvName("file1.rpgsave"))
+        assertTrue(target.isFile)
+        target.delete()
+
+        val deleted = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+
+        assertEquals(2, deleted.movedToDeleted)
+        assertEquals(0, deleted.imported)
+        assertFalse(standard.resolve("file1.rpgsave").exists())
+        assertFalse(standard.resolve("file1_1.rpgsave").exists())
+        assertTrue(standard.resolve("deleted/file1.rpgsave").isFile)
+        assertTrue(standard.resolve("deleted/file1_1.rpgsave").isFile)
+        assertFalse(target.exists())
+
+        // 再同步一轮不得把已删槽位导入回来
+        val next = RpgSaveSync.sync(standard, tyranor, EngineType.RPG_MV, state, "g")
+        assertEquals(0, next.imported)
+        assertEquals(0, next.changed)
+        assertFalse(target.exists())
+    }
+
+    @Test
     fun corruptManifestAbortsSyncWithoutImporting() {
         // 清单损坏不能当成「首次同步」继续：已删除记录丢失后会把已删存档当新存档导入。
         // 读取失败必须中止本轮同步（不做任何文件改动、如实报失败）。

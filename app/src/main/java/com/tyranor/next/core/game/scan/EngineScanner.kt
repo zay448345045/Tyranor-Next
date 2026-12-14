@@ -1,5 +1,8 @@
 package com.tyranor.next.core.game.scan
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
+import com.core.xsys4.Xs4Entry
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
@@ -89,6 +92,7 @@ object EngineScanner {
         // MAGES. 识别规则同样在开始时从已安装的宿主读取一次。
         ImpactoGameCatalog.refresh(context)
         val shiinaRioCatalog = ShiinaRioGameCatalog.load(context)
+        val ageCatalog = AgeGameCatalog.load(context)
         // 多个存储卷可以并行扫描，但限制为 2，避免同时向 DocumentsProvider 发起过多查询。
         val gate = Semaphore(2)
         val all = coroutineScope {
@@ -96,7 +100,9 @@ object EngineScanner {
                 async {
                     gate.withPermit {
                         runInterruptible {
-                            scanRootInternal(context.applicationContext, root, maxDepth, runtimeModules, shiinaRioCatalog)
+                            scanRootInternal(
+                                context.applicationContext, root, maxDepth, runtimeModules, shiinaRioCatalog, ageCatalog,
+                            )
                         }
                     }
                 }
@@ -306,6 +312,7 @@ object EngineScanner {
         return runInterruptible(Dispatchers.IO) {
             ImpactoGameCatalog.refresh(context)
             val shiinaRioCatalog = ShiinaRioGameCatalog.load(context)
+            val ageCatalog = AgeGameCatalog.load(context)
             val existing = GameLibraryFacade.loadGames(context)
             val known = existing.mapTo(HashSet()) { it.uri }
             val seen = HashSet<String>()
@@ -314,17 +321,15 @@ object EngineScanner {
             GameLibraryFacade.loadRoots(context).forEach { root ->
                 val beforeCount = found.size
                 val rootUri = Uri.parse(root)
-                val safSession = SafScanSession(context.applicationContext, rootUri, shiinaRioCatalog)
+                val safSession = SafScanSession(context.applicationContext, rootUri, shiinaRioCatalog, ageCatalog)
                 val safRoot = safSession.root()
                 safRoot?.let { rootNode ->
                     scanRootIncremental(context, safSession, rootNode, 0, maxDepth, known, found, runtimeModules)
                 }
                 // 只有 SAF 不可用时才走真实路径兜底；正常的“没有新游戏”不再重复扫描整棵目录树。
-                if (found.size == beforeCount && (safRoot == null || safSession.queryFailed)) {
-                    GamePathUtils.safUriToPath(root)?.let { path ->
-                        scanRootIncrementalFile(
-                            context, FileScanSession(shiinaRioCatalog), File(path), 0, maxDepth, known, found, runtimeModules,
-                        )
+                if (safRoot == null || safSession.queryFailed) {
+                    recoverRootScan(rootUri, found.size > beforeCount, shiinaRioCatalog, ageCatalog) { file, fileSession ->
+                        scanRootIncrementalFile(context, fileSession, file, 0, maxDepth, known, found, runtimeModules)
                     }
                 }
             }
@@ -386,7 +391,8 @@ object EngineScanner {
         return runInterruptible(Dispatchers.IO) {
             ImpactoGameCatalog.refresh(context)
             scanRootInternal(
-                context.applicationContext, rootUriStr, maxDepth, runtimeModules, ShiinaRioGameCatalog.load(context),
+                context.applicationContext, rootUriStr, maxDepth, runtimeModules,
+                ShiinaRioGameCatalog.load(context), AgeGameCatalog.load(context),
             )
         }
     }
@@ -397,23 +403,50 @@ object EngineScanner {
         maxDepth: Int,
         runtimeModules: RuntimeModuleIndex,
         shiinaRioCatalog: ShiinaRioGameCatalog,
+        ageCatalog: AgeGameCatalog = AgeGameCatalog.BUILTIN,
     ): List<ScanGame> {
         val rootUri = Uri.parse(rootUriStr)
         val results = mutableListOf<ScanGame>()
-        val safSession = SafScanSession(context, rootUri, shiinaRioCatalog)
+        val safSession = SafScanSession(context, rootUri, shiinaRioCatalog, ageCatalog)
         val safRoot = safSession.root()
         safRoot?.let { root ->
             traverseDirectories(context, safSession, root, 0, maxDepth, results, runtimeModules)
         }
         // SAF 成功但未发现游戏是正常结果，不重复用 File API 扫一遍。
         // 查询异常/权限失效时仍保留 SD 卡真实路径兼容兜底。
-        if (results.isEmpty() && (safRoot == null || safSession.queryFailed)) {
-            GamePathUtils.safUriToPath(rootUriStr)?.let { path ->
-                traverseFileDirectories(context, FileScanSession(shiinaRioCatalog), File(path), 0, maxDepth, results, runtimeModules)
+        if (safRoot == null || safSession.queryFailed) {
+            recoverRootScan(rootUri, results.isNotEmpty(), shiinaRioCatalog, ageCatalog) { file, fileSession ->
+                traverseFileDirectories(context, fileSession, file, 0, maxDepth, results, runtimeModules)
             }
         }
         val seen = HashSet<String>()
         return results.filter { seen.add(it.uri) }
+    }
+
+    private inline fun recoverRootScan(
+        rootUri: Uri,
+        hasSafResults: Boolean,
+        shiinaRioCatalog: ShiinaRioGameCatalog,
+        ageCatalog: AgeGameCatalog,
+        scanFiles: (File, FileScanSession) -> Unit,
+    ) {
+        if (hasSafResults) {
+            AppDiagnostics.record(AppDiagnosticOperation.GAME_SCAN, "SAF", "PARTIAL_RESULTS", warning = true)
+            return
+        }
+        val path = GamePathUtils.safUriToPath(rootUri.toString())
+        if (path == null) {
+            AppDiagnostics.record(AppDiagnosticOperation.GAME_SCAN, "SAF", "ROOT_UNAVAILABLE")
+            return
+        }
+        val file = File(path)
+        val session = FileScanSession(shiinaRioCatalog, ageCatalog)
+        scanFiles(file, session)
+        if (!file.isDirectory || session.queryFailed) {
+            AppDiagnostics.record(AppDiagnosticOperation.GAME_SCAN, "FILE", "DIRECTORY_UNAVAILABLE")
+        } else if (rootUri.scheme == "content") {
+            AppDiagnostics.record(AppDiagnosticOperation.GAME_SCAN, "SAF", "FILE_FALLBACK", warning = true)
+        }
     }
 
     private fun traverseDirectories(
@@ -473,6 +506,7 @@ object EngineScanner {
         private val context: Context,
         private val treeUri: Uri,
         val shiinaRioCatalog: ShiinaRioGameCatalog = ShiinaRioGameCatalog.EMPTY,
+        val ageCatalog: AgeGameCatalog = AgeGameCatalog.BUILTIN,
     ) {
         private val resolver = context.contentResolver
         private val childrenCache = HashMap<String, List<SafNode>>()
@@ -528,6 +562,7 @@ object EngineScanner {
                     }
                 }
             }.onFailure { error ->
+                if (error is java.util.concurrent.CancellationException) throw error
                 queryFailed = true
                 Log.w(TAG, "Unable to query SAF directory ${dir.uri}", error)
             }.getOrDefault(emptyList())
@@ -553,6 +588,17 @@ object EngineScanner {
 
         fun detectSeenArchive(node: SafNode): EngineType? =
             SeenArchiveProbe.detect(node.size) { resolver.openInputStream(node.uri) }
+
+        /** 提供方未给出大小时，最多读到 [limit] 字节确认实际长度。 */
+        fun readableLength(node: SafNode, limit: Long): Long? = try {
+            resolver.openInputStream(node.uri)?.use { MinoriPazProbe.countUpTo(it, limit) }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
 
         /** Bounded content evidence for the engine scanners. */
         fun readHead(node: SafNode, maxBytes: Int = 64 * 1024): ByteArray? = try {
@@ -826,6 +872,12 @@ object EngineScanner {
     /** 与 ShiinaRioExternalEngineModule.defaultAlias 同值。 */
     private const val SHIINARIO_MODULE_ALIAS = "internal.shiinario"
 
+    /** 与 AgeExternalEngineModule.defaultAlias 同值。 */
+    private const val AGE_MODULE_ALIAS = "internal.age"
+
+    /** 与 MinoriExternalEngineModule.defaultAlias 同值。 */
+    private const val MINORI_MODULE_ALIAS = "internal.minori"
+
     private fun detectRenpyVersionIfNeeded(
         detection: Detection,
         children: List<SafNode>,
@@ -853,12 +905,19 @@ object EngineScanner {
 
     private class FileScanSession(
         val shiinaRioCatalog: ShiinaRioGameCatalog = ShiinaRioGameCatalog.EMPTY,
+        val ageCatalog: AgeGameCatalog = AgeGameCatalog.BUILTIN,
     ) {
         private val childrenCache = HashMap<String, Array<File>>()
         private val headCache = HashMap<String, ByteArray?>()
 
+        var queryFailed: Boolean = false
+            private set
+
         fun children(dir: File): Array<File> = childrenCache.getOrPut(dir.absolutePath) {
-            dir.listFiles() ?: emptyArray()
+            dir.listFiles() ?: run {
+                queryFailed = true
+                emptyArray()
+            }
         }
 
         /** Bounded content evidence for the engine scanners. */
@@ -1046,12 +1105,24 @@ object EngineScanner {
                 }
             },
             sizeOf = { it.length().takeIf { size -> size > 0 } },
+            lengthUpTo = { file, limit ->
+                try {
+                    context.contentResolver.openInputStream(file.uri)?.use { MinoriPazProbe.countUpTo(it, limit) }
+                } catch (cancelled: java.util.concurrent.CancellationException) {
+                    throw cancelled
+                } catch (_: java.io.IOException) {
+                    null
+                } catch (_: SecurityException) {
+                    null
+                }
+            },
             seenArchiveKind = { file ->
                 SeenArchiveProbe.detect(file.length().takeIf { it > 0 }) {
                     context.contentResolver.openInputStream(file.uri)
                 }
             },
             shiinaRioCatalog = ShiinaRioGameCatalog.load(context),
+            ageCatalog = AgeGameCatalog.load(context),
         )
     }
 
@@ -1086,6 +1157,7 @@ object EngineScanner {
             sizeOf = { it.length() },
             seenArchiveKind = { file -> SeenArchiveProbe.detect(file.length(), file::inputStream) },
             shiinaRioCatalog = session.shiinaRioCatalog,
+            ageCatalog = session.ageCatalog,
         )
     }
 
@@ -1111,8 +1183,10 @@ object EngineScanner {
             childrenOf = session::children,
             headOf = session::readHead,
             sizeOf = { it.size },
+            lengthUpTo = session::readableLength,
             seenArchiveKind = session::detectSeenArchive,
             shiinaRioCatalog = session.shiinaRioCatalog,
+            ageCatalog = session.ageCatalog,
         )
     }
 
@@ -1144,8 +1218,10 @@ object EngineScanner {
         childrenOf: (T) -> Iterable<T>,
         headOf: (T) -> ByteArray? = { null },
         sizeOf: (T) -> Long? = { null },
+        lengthUpTo: (T, Long) -> Long? = { _, _ -> null },
         seenArchiveKind: (T) -> EngineType? = { null },
         shiinaRioCatalog: ShiinaRioGameCatalog = ShiinaRioGameCatalog.EMPTY,
+        ageCatalog: AgeGameCatalog = AgeGameCatalog.BUILTIN,
     ): Detection {
 
         val xp3Files = mutableListOf<String>()
@@ -1213,7 +1289,7 @@ object EngineScanner {
         var hasSystem39Marker = false
         var system40IniNode: T? = null
         var aliceStartIniNode: T? = null
-        var hasAin = false
+        val ainNodes = mutableListOf<T>()
         var hasUk2Cfg = false
         var hasSeenSceneAvg32 = false
         var hasSeenSceneReallive = false
@@ -1226,8 +1302,9 @@ object EngineScanner {
         var cmvsStartCount = 0
         var hasCmvsStartHeader = false
         var hasCmvsExe = false
-        // SoftPAL（sena-rs）：data/archive.dat / 根 archive.dat / Script.src / data.pac + koikake.exe /
-        // 经典 File/Text/Mem/Point.dat 组合。SYSTEM.INI 不作判据（真实样本内无 SoftPAL 标记）。
+        // SoftPAL（sena-rs）：data/archive.dat / 根 archive.dat / Script.src / data.pac 或 csv.pac
+        // 配合 koikake.exe、根 Pal.dll 或根下 dll/Pal.dll / 经典 File/Text/Mem/Point.dat 组合。
+        // SYSTEM.INI 不作判据（真实样本内无 SoftPAL 标记）。
         var hasSoftpalDataArchive = false
         var hasSoftpalRootArchive = false
         var hasSoftpalScriptSrc = false
@@ -1242,6 +1319,9 @@ object EngineScanner {
         var hasRioIni = false
         val shiinaRioArchives = mutableListOf<T>()
         val shiinaRioTargetNames = mutableListOf<String>()
+        var sys4IniNode: T? = null
+        var hasAgeAlf = false
+        val minoriCorePazNodes = mutableMapOf<String, MutableList<T>>()
         // Impacto 按精确大小写匹配条目名（上游 Android 路径区分大小写），故另存原名：根目录条目名，
         // 以及识别规则里出现的子目录（如 Windows／Steam 版的 `data/`、`USRDIR/`）里的文件，记为 `目录名/文件名`
         val impactoEntries = HashSet<String>()
@@ -1333,6 +1413,17 @@ object EngineScanner {
                         if (childName in XS35_SUPPORT_EXACT_NAMES) hasSystem39Marker = true
                     }
                 }
+                if (rel.isEmpty() && lower == "dll") {
+                    // SoftPAL（sena-rs）：Pal.dll 常位于根下 dll/。上游 PAL_PATHS 同时列出
+                    // dll/Pal.dll 与 DLL/PAL.DLL 等大小写变体，故这里按大小写不敏感探测。
+                    // dll/ 不进入通用目录白名单，只为 SoftPAL 探测这一个文件名，避免把
+                    // 其它 DLL 暴露给既有引擎的检测规则（与 pac/GAMEDATA 分支同策略）。
+                    childrenOf(entry).forEach { child ->
+                        if (!isDirectory(child) && nameOf(child).lowercase(Locale.ROOT) == "pal.dll") {
+                            hasSoftpalPalDll = true
+                        }
+                    }
+                }
                 if (lower in ENGINE_SEARCH_DIRECTORIES) {
                     childrenOf(entry).forEach { collect(it, childRel) }
                 }
@@ -1342,6 +1433,10 @@ object EngineScanner {
                 if (lower == "rio.ini") hasRioIni = true
                 if (lower.endsWith(".war")) shiinaRioArchives.add(entry)
                 if (ShiinaRioGameCatalog.isLaunchTarget(nameOf(entry))) shiinaRioTargetNames.add(nameOf(entry))
+                if (lower == "sys4ini.bin" && sys4IniNode == null) sys4IniNode = entry
+                if (lower.endsWith(".alf")) {
+                    hasAgeAlf = true
+                }
             }
             when {
                 rel.isEmpty() && lower in setOf("cmvs.exe", "cmvs32.exe", "cmvs64.exe", "cvns.exe") -> {
@@ -1442,19 +1537,18 @@ object EngineScanner {
                     // 精确名 System39.ini / System39.ain 是 System 3.x 标记（System 4 判定的护栏）
                     if (lower in XS35_SUPPORT_EXACT_NAMES) hasSystem39Marker = true
                 }
-                // System4（xsystem4）：根目录入口 ini 与 *.ain（ain 只作 ini 的附属条件，不单独成判据；
-                // system39.ain 已由上一分支计入 System 3.x 标记，此处显式排除）
+                // System4：标准 ini 或带有效头的根目录 AIN。System39 已由上一分支处理。
                 rel.isEmpty() && lower == XS4_SYSTEM40_INI -> system40IniNode = entry
                 rel.isEmpty() && lower == XS4_ALICESTART_INI -> aliceStartIniNode = entry
-                rel.isEmpty() && lower.endsWith(XS4_AIN_EXTENSION) && lower !in XS35_SUPPORT_EXACT_NAMES -> hasAin = true
+                rel.isEmpty() && lower.endsWith(XS4_AIN_EXTENSION) && lower !in XS35_SUPPORT_EXACT_NAMES -> ainNodes.add(entry)
                 // RPG Maker 2000/2003 / EasyRPG：根目录直接子文件存在数据库与地图树（大小写不敏感）
                 rel.isEmpty() && lower == "rpg_rt.ldb" -> hasRpgRtLdb = true
                 rel.isEmpty() && lower == "rpg_rt.lmt" -> hasRpgRtLmt = true
                 rel.isEmpty() && lower == "easy_rt.edb" -> hasEasyRtEdb = true
                 rel.isEmpty() && lower == "easy_rt.emt" -> hasEasyRtEmt = true
                 // SoftPAL（sena-rs）：上游首选 data/archive.dat；根 archive.dat / Script.src 次之。
-                // data.pac / csv.pac 不解析内部，只作根目录旁证；dll/ 不在扫描白名单，
-                // 所以 Pal.dll 实际只能从根目录命中（真实样本的 dll/Pal.dll 由根 koikake.exe 覆盖）。
+                // data.pac / csv.pac 不解析内部，只作根目录旁证；根下 dll/Pal.dll 由 collect 的
+                // dll 专用分支单独探测，不经过这里的通用文件名匹配。
                 childRel == "data/archive.dat" -> hasSoftpalDataArchive = true
                 rel.isEmpty() && lower == "archive.dat" -> hasSoftpalRootArchive = true
                 rel.isEmpty() && lower == "script.src" -> hasSoftpalScriptSrc = true
@@ -1462,6 +1556,10 @@ object EngineScanner {
                 rel.isEmpty() && lower == "koikake.exe" -> hasSoftpalKoikakeExe = true
                 rel.isEmpty() && lower == "pal.dll" -> hasSoftpalPalDll = true
                 rel.isEmpty() && lower in SOFTPAL_LEGACY_DAT_NAMES -> softpalLegacyDatNames.add(lower)
+                // Minori（PAZ / Musica）：根目录核心 .paz 集合（忽略大小写）；头部校验在网页类判定前执行（作护栏），最终判定仍排在既有引擎之后
+                rel.isEmpty() && lower in MinoriPazProbe.CORE_ARCHIVES -> {
+                    minoriCorePazNodes.getOrPut(lower) { mutableListOf() }.add(entry)
+                }
             }
         }
         children.forEach { collect(it, "") }
@@ -1545,12 +1643,14 @@ object EngineScanner {
         if (cs2Score >= CS2_MIN_SCORE) {
             return Detection(EngineType.CATSYSTEM2, cs2Score, LAUNCH_TARGET_GAME_DIR)
         }
-        // System4（xsystem4）：根目录 System40.ini / AliceStart.ini 为硬特征，*.ain 为辅助。
+        // System4（xsystem4）：根目录的标准 ini 或带有效头的 AIN 为识别特征。
         // 判定规则放在本函数末尾（所有既有引擎与 ONS 之后），此处只计算 XSYS35 / Ruffle 护栏用的 isSystem4。
         // 护栏用 !hasSystem39Marker 而非 hasXs35Support：后者含 .alk，System 4 同样用 ALK 资源包。
         // 嵌套目录（data/System40.ini）不构成特征，见 collect 的 rel.isEmpty() 约束。
         val system4IniNode = system40IniNode ?: aliceStartIniNode
-        val isSystem4 = system4IniNode != null && !hasSystem39Marker
+        val standaloneAin = system4IniNode == null && !hasSystem39Marker &&
+            ainNodes.any { Xs4Entry.isAinHeader(headOf(it)) }
+        val isSystem4 = (system4IniNode != null || standaloneAin) && !hasSystem39Marker
         // System3.x（xsystem35）：场景/图形档 *.ALD 为硬特征，System39.*/.wai/.bgi/.alk 为辅助。
         // 判定置于 CS2 之后、ARTEMIS 之前（即所有既有 native 引擎之后）：既有引擎优先，
         // 防止「既有引擎特征 + 杂散 ALD」被抢判为 XSYS35；XSYS35 真实目录不含既有引擎特征，
@@ -1619,9 +1719,37 @@ object EngineScanner {
             // Ren'Py 版本由单游戏设置选择，扫描不写死版本别名（避免误导为固定 8.5 模块）
             return Detection(EngineType.RENPY, confidence, LAUNCH_TARGET_GAME_DIR)
         }
+        // AGE（OpenMaidEngine）：先计算候选结果用于在 RUFFLE 与通用 HTML index 判定处构建护栏（避免附带网页
+        // 说明书或 Flash 的 AGE 目录误判为 WEB_OTHER / RUFFLE）；最终返回排在 KIRIKIRI / ONS / XSYS4 / SYSTEMNNN / CMVS 之后，
+        // 确保既有内置引擎的正向特征不被混合目录里的 AGE 文件覆盖。根目录 SYS4INI.BIN 头部含完整 264 字节 S4IC<版本>：
+        // - 若 (catalogRevision, title) 命中目录表，直接匹配具体 profileId；
+        // - 否则要求同级目录至少存在一个 `.alf` 封包文件，避免孤立的同名或残留文件造成误识别。
+        val ageDetection = if (!isSystem4) {
+            sys4IniNode?.let { node ->
+                AgeGameCatalog.parseCatalogHeader(headOf(node))?.let { header ->
+                    val matchedProfile = ageCatalog.match(header)
+                    if (matchedProfile != null || hasAgeAlf) {
+                        val titleHint = header.title.takeIf { it.isNotBlank() }
+                        Detection(
+                            EngineType.AGE,
+                            if (matchedProfile != null) 96 else 90,
+                            matchedProfile ?: LAUNCH_TARGET_GAME_DIR,
+                            AGE_MODULE_ALIAS,
+                            titleHint = titleHint,
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        // Minori：与 AGE 同理，先算出结果作为网页类判定的护栏（汉化版常附带网页说明），最终返回仍排在所有既有引擎之后。
+        val isMinori = MinoriPazProbe.isValidMinoriDirectory(minoriCorePazNodes, headOf, sizeOf, lengthUpTo)
         // Flash 包装目录：根目录 index.html/htm + 叶子目录（无子目录）+ 唯一顶层 SWF。
         // 必须排在通用 hasIndex -> WEB_OTHER 之前，但不得覆盖 Tyrano/RPGM/VN/Node 等既有判定，
-        // 也不得抢走其后才判定的 KRKR/ONS/XSYS4 或 PSP/Switch ROM：
+        // 也不得抢走其后才判定的 KRKR/ONS/XSYS4/AGE 或 PSP/Switch ROM：
         // - 无根 index 的散装 SWF 由 romGamesForSaf/romGamesForFile 按文件入库；
         // - 有子目录的扫描根不能再被当成一个包装游戏吞掉整棵目录。
         val ruffleSwf = firstSwf
@@ -1632,7 +1760,7 @@ object EngineScanner {
             hasRootIndex && !hasChildDirectory && swfCount == 1 && ruffleSwf != null &&
             !hasTyranoDir && !hasRpgMvCore && !hasRpgMzCore && !hasVnData && !hasAppAsar &&
             xp3Files.isEmpty() && !hasStartupTjs && !hasConfigTjs &&
-            !hasOnsScript && !hasOnsArchive && !isSystem4 && !hasConsoleRomChild
+            !hasOnsScript && !hasOnsArchive && !isSystem4 && ageDetection == null && !isMinori && !hasConsoleRomChild
         ) {
             return Detection(EngineType.RUFFLE, 88, ruffleSwf, RUFFLE_MODULE_ALIAS)
         }
@@ -1644,7 +1772,7 @@ object EngineScanner {
             val launchTarget = shiinaRioCatalog.launchTargetFor(shiinaRioTargetNames) ?: LAUNCH_TARGET_GAME_DIR
             return Detection(EngineType.SHIINARIO, 95, launchTarget, SHIINARIO_MODULE_ALIAS)
         }
-        if (hasIndex && !hasSystemNnnEntry) {
+        if (hasIndex && !hasSystemNnnEntry && ageDetection == null && !isMinori) {
             return Detection(EngineType.WEB_OTHER, 70, LAUNCH_TARGET_GAME_DIR)
         }
         if (xp3Files.isNotEmpty() || hasStartupTjs || hasConfigTjs) {
@@ -1659,7 +1787,7 @@ object EngineScanner {
         fun system4Title(): String? = system4IniNode?.let { node ->
             headOf(node)?.let { Xs4Ini.parse(it).gameName }
         }
-        if (isSystem4 && hasAin) {
+        if (isSystem4 && ainNodes.isNotEmpty()) {
             return Detection(EngineType.XSYS4, 97, LAUNCH_TARGET_GAME_DIR, titleHint = system4Title())
         }
         if (isSystem4) {
@@ -1677,6 +1805,9 @@ object EngineScanner {
         }
         if (hasCmvsExe) {
             return Detection(EngineType.CMVS, 82, LAUNCH_TARGET_GAME_DIR)
+        }
+        if (ageDetection != null) {
+            return ageDetection
         }
         // Impacto：排在所有既有引擎之后；launchTarget 保存 profile id（`-g` 参数）。
         // 同一份数据有多个语言变体（Windows／Steam 版）时，这里取默认变体并带上全部候选，由 scanLaunchTarget 按偏好选。
@@ -1703,7 +1834,7 @@ object EngineScanner {
         }
         // SoftPAL（sena-rs，docs/SoftPAL-sena-rs引擎接入方案.md §3.1）：仅在既有引擎均未命中时识别，避免通用文件名抢占。
         // 96 = data/archive.dat（上游首选路径，待样本）；92 = 根 archive.dat / Script.src（待样本）；
-        // 90 = data.pac/csv.pac + 根 koikake.exe（真实 Koikake 样本已验证）；86 = 经典四件 .dat 中 ≥3。
+        // 90 = data.pac/csv.pac 配合根 koikake.exe 或 Pal.dll（根或根下 dll/）；86 = 经典四件 .dat 中 ≥3。
         if (hasSoftpalDataArchive) {
             return Detection(EngineType.SOFTPAL, 96, LAUNCH_TARGET_GAME_DIR)
         }
@@ -1715,6 +1846,11 @@ object EngineScanner {
         }
         if (softpalLegacyDatNames.size >= 3) {
             return Detection(EngineType.SOFTPAL, 86, LAUNCH_TARGET_GAME_DIR)
+        }
+        // Minori（PAZ / Musica）：通用引擎识别，排在所有既有引擎之后避免混合目录抢占；
+        // 要求根目录含 scr.paz 且至少 2 个伴生核心包与它通过同一种 PAZ（v1+ / v0）头部校验。
+        if (isMinori) {
+            return Detection(EngineType.MINORI, 95, LAUNCH_TARGET_GAME_DIR, MINORI_MODULE_ALIAS)
         }
         return UNKNOWN_DETECTION
     }

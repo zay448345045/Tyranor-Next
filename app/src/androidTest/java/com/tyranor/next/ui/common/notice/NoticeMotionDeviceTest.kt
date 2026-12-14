@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.common.notice
 
+import com.tyranor.next.ui.common.DialogActionRole
+import com.tyranor.next.ui.common.DialogActionButton
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -170,7 +172,7 @@ class NoticeMotionDeviceTest {
                             onDismissRequest = { scrimDismissals++; dialogOpen = false },
                             title = { Text("Notice test dialog") },
                             text = {},
-                            confirmButton = { Text(CLOSE, Modifier.clickable { dialogOpen = false }) },
+                            actions = listOf(DialogActionButton(CLOSE, DialogActionRole.Cancel, closeBeforeClick = false) { dialogOpen = false }),
                         )
                     }
                 }

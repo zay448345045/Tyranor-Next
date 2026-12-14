@@ -1,8 +1,14 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButtons
+import com.tyranor.next.ui.common.limitDialogActionsHeight
+import com.tyranor.next.ui.common.DialogActionRole
+import com.tyranor.next.ui.common.DialogActionButton
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -27,7 +33,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,6 +52,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -77,12 +83,9 @@ import com.tyranor.next.theme.SecondaryTextColor
 import com.tyranor.next.theme.TextColor
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.theme.AppComponentShape
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.LocalAppDialogHost
-import com.tyranor.next.ui.common.LocalDialogExit
 import com.tyranor.next.ui.common.privacy.DismissOnAppLockEffect
-import com.tyranor.next.ui.common.SplitEndsActionRow
 import java.util.concurrent.atomic.AtomicReference
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -224,7 +227,7 @@ private fun ImageCropDialog(
             var handedOff = false
             try {
                 val croppedUri = withContext(Dispatchers.IO) {
-                    writeCropBitmap(context.applicationContext, currentBitmap, current, metrics, destination)
+                    writeCropBitmap(context.applicationContext, currentBitmap, current, metrics, destination, imageUri)
                         ?.also { createdUri.set(it) }
                 }
                 if (croppedUri == null) {
@@ -251,60 +254,47 @@ private fun ImageCropDialog(
 
     val isBackground = destination == CropDestination.Background
     if (isBackground || LocalAppDialogHost.current != null) {
+        val exitHandle = rememberGameDialogExitHandle()
         AppAlertDialog(
             onDismissRequest = onDismiss,
             dismissEnabledNow = { !confirming },
             title = { Text(stringResource(title), style = MaterialTheme.typography.titleMedium) },
             text = {
+                exitHandle.capture()
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     options?.invoke(!confirming)
                     CropDialogContent(
                         loadState, metrics, transform, cropFailed, cropFailCount, updateViewport, updateTransform,
                         Modifier.weight(1f, fill = false).align(Alignment.CenterHorizontally).aspectRatio(aspectRatio),
                         aspectRatio = aspectRatio,
-                        inAppDialog = true,
                     )
                 }
             },
-            confirmButton = {
-                val exit = LocalDialogExit.current
-                CompositionLocalProvider(LocalDialogExit provides null) {
-                    CropDialogActions(
-                        confirming = confirming,
-                        closing = false,
-                        canConfirm = loadState is CropImageLoadState.Ready && metrics.isValid,
-                        onPickImage = onPickImage,
-                        confirmLabel = confirmLabel,
-                        onDismiss = {
-                            if (!confirming) {
-                                if (exit != null) exit.closeThen(onDismiss) else onDismiss()
+            actions = cropDialogActions(
+                confirming = confirming,
+                closing = false,
+                canConfirm = loadState is CropImageLoadState.Ready && metrics.isValid,
+                onPickImage = onPickImage,
+                confirmLabel = confirmLabel,
+                onDismiss = { if (!confirming) exitHandle.closeThen(onDismiss) },
+                onConfirm = {
+                    confirmCrop { croppedUri, markHandedOff ->
+                        val delivered = CompletableDeferred<Unit>()
+                        exitHandle.closeThen {
+                            if (delivered.isActive) {
+                                onConfirm(croppedUri)
+                                markHandedOff()
+                                delivered.complete(Unit)
                             }
-                        },
-                        onConfirm = {
-                            confirmCrop { croppedUri, markHandedOff ->
-                                if (exit == null) {
-                                    onConfirm(croppedUri)
-                                    markHandedOff()
-                                } else {
-                                    val delivered = CompletableDeferred<Unit>()
-                                    exit.closeThen {
-                                        if (delivered.isActive) {
-                                            onConfirm(croppedUri)
-                                            markHandedOff()
-                                            delivered.complete(Unit)
-                                        }
-                                    }
-                                    try {
-                                        delivered.await()
-                                    } finally {
-                                        delivered.cancel()
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
-            },
+                        }
+                        try {
+                            delivered.await()
+                        } finally {
+                            delivered.cancel()
+                        }
+                    }
+                },
+            ),
         )
         return
     }
@@ -373,6 +363,17 @@ private val CropFramingSaver = listSaver<CropTransform, Float>(
     restore = { CropTransform(it[0], it[1], it[2]) },
 )
 
+// 扣除两处间距后，为预览和滚动按钮各留 64dp。极短窗口按三等份降级。
+private fun Modifier.limitCropHeaderHeight(): Modifier = layout { measurable, constraints ->
+    val bounds = if (constraints.hasBoundedHeight) {
+        val available = (constraints.maxHeight - 2 * 10.dp.roundToPx()).coerceAtLeast(0)
+        val reserve = minOf(64.dp.roundToPx(), available / 3)
+        constraints.copy(maxHeight = (available - 2 * reserve).coerceAtLeast(constraints.minHeight))
+    } else constraints
+    val header = measurable.measure(bounds)
+    layout(header.width, header.height) { header.placeRelative(0, 0) }
+}
+
 /** Renders the crop card while keeping the stateful dialog shell small. */
 @Composable
 private fun CropDialogCard(
@@ -421,33 +422,41 @@ private fun CropDialogCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.game_desktop_shortcut_crop_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Title),
-                )
-                CropDialogContent(
+                // 标题与提示独立滚动，避免大字号挤占预览和操作区。
+                Column(
+                    modifier = Modifier.fillMaxWidth().limitCropHeaderHeight().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.game_desktop_shortcut_crop_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Title),
+                    )
+                    CropHint(Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Input))
+                    CropFailure(cropFailed, cropFailCount)
+                }
+                CropDialogImage(
                     loadState = loadState,
                     metrics = metrics,
                     transform = transform,
-                    cropFailed = cropFailed,
-                    cropFailCount = cropFailCount,
                     onViewportSizeChanged = onViewportSizeChanged,
                     onTransform = onTransform,
-                    // In a short tablet window measure the action row first. Give the square
-                    // only the space left over; never crop its hit area or hide Confirm.
-                    imageModifier = if (tablet) Modifier.weight(1f, fill = false)
-                        .align(Alignment.CenterHorizontally).aspectRatio(1f) else Modifier,
+                    modifier = Modifier.weight(1f, fill = false)
+                        .align(Alignment.CenterHorizontally).aspectRatio(1f)
+                        .enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Content),
                     inAppDialog = false,
+                    aspectRatio = 1f,
                 )
-                CropDialogActions(
-                    confirming = confirming,
-                    closing = closing,
-                    canConfirm = loadState is CropImageLoadState.Ready && metrics.isValid,
-                    onPickImage = onPickImage,
-                    onDismiss = onDismiss,
-                    onConfirm = onConfirm,
-                    modifier = Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Actions),
+                DialogActionButtons(
+                    actions = cropDialogActions(
+                        confirming = confirming,
+                        closing = closing,
+                        canConfirm = loadState is CropImageLoadState.Ready && metrics.isValid,
+                        onPickImage = onPickImage,
+                        onDismiss = onDismiss,
+                        onConfirm = onConfirm,
+                    ),
+                    modifier = Modifier.limitDialogActionsHeight().enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Actions),
                 )
             }
             }
@@ -465,25 +474,34 @@ private fun CropDialogContent(
     onViewportSizeChanged: (IntSize) -> Unit,
     onTransform: (CropTransform) -> Unit,
     imageModifier: Modifier,
-    inAppDialog: Boolean,
     aspectRatio: Float = 1f,
 ) {
-    Text(
-        text = stringResource(R.string.game_desktop_shortcut_crop_hint),
-        style = MaterialTheme.typography.bodyMedium,
-        color = SecondaryTextColor,
-        modifier = if (inAppDialog) Modifier else Modifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Input),
-    )
+    CropHint(Modifier)
     CropDialogImage(
         loadState = loadState,
         metrics = metrics,
         transform = transform,
         onViewportSizeChanged = onViewportSizeChanged,
         onTransform = onTransform,
-        modifier = if (inAppDialog) imageModifier else imageModifier.enterGamePanel(GameOverlay.ShortcutCrop, GamePanelPart.Content),
-        inAppDialog = inAppDialog,
+        modifier = imageModifier,
+        inAppDialog = true,
         aspectRatio = aspectRatio,
     )
+    CropFailure(cropFailed, cropFailCount)
+}
+
+@Composable
+private fun CropHint(modifier: Modifier) {
+    Text(
+        text = stringResource(R.string.game_desktop_shortcut_crop_hint),
+        style = MaterialTheme.typography.bodyMedium,
+        color = SecondaryTextColor,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CropFailure(cropFailed: Boolean, cropFailCount: Int) {
     ExpandVisibility(cropFailed, modifier = Modifier.shakeOnTrigger(cropFailCount)) {
         Text(
             text = stringResource(R.string.game_desktop_shortcut_crop_failed),
@@ -539,56 +557,49 @@ private fun CropDialogImage(
     }
 }
 
-/** Provides source selection, cancel, and confirm actions for the crop card. */
+/** Provides the same actions for the window and book hosts. */
 @Composable
-private fun CropDialogActions(
+private fun cropDialogActions(
     confirming: Boolean,
     closing: Boolean,
     canConfirm: Boolean,
     onPickImage: (() -> Unit)?,
+    confirmLabel: Int = R.string.common_confirm,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    modifier: Modifier = Modifier,
-    confirmLabel: Int = R.string.common_confirm,
-) {
+): List<DialogActionButton> {
     val interactive = !confirming && !closing
-    SplitEndsActionRow(
-        modifier = modifier,
-        leading = {
-            if (onPickImage != null) {
-                DialogTextButton(
+    return buildList {
+        add(
+            DialogActionButton(
+                text = stringResource(if (confirming) R.string.common_loading else confirmLabel),
+                role = DialogActionRole.Primary,
+                enabled = canConfirm && interactive,
+                modifier = Modifier.bounceOnChange(canConfirm, depth = 0.12f).breathing(active = confirming),
+                animateLabel = true,
+                onClick = onConfirm,
+            ),
+        )
+        if (onPickImage != null) {
+            add(
+                DialogActionButton(
                     text = stringResource(R.string.game_desktop_shortcut_crop_choose_image),
-                    onClick = onPickImage,
+                    role = DialogActionRole.Secondary,
                     enabled = interactive,
-                )
-            }
-        },
-        trailing = {
-            // 窄屏/大字体宽度不足时右对齐整组折行，不因 Spacer 占位残留空行
-            DialogTextButton(
-                text = stringResource(R.string.common_cancel),
-                onClick = onDismiss,
-                enabled = interactive,
+                    onClick = onPickImage,
+                ),
             )
-            // 「确认 ↔ 处理中」模糊替换，处理中文字缓缓明灭；图片就绪、确认变为可用的一刻轻轻弹一下
-            BlurCrossfade(
-                targetState = confirming,
-                modifier = Modifier.bounceOnChange(canConfirm, depth = 0.12f),
-                contentAlignment = Alignment.Center,
-            ) { busy ->
-                DialogTextButton(
-                    text = if (busy) {
-                        stringResource(R.string.common_loading)
-                    } else {
-                        stringResource(confirmLabel)
-                    },
-                    modifier = Modifier.breathing(active = busy),
-                    onClick = onConfirm,
-                    enabled = canConfirm && interactive,
-                )
-            }
-        },
-    )
+        }
+        add(
+            DialogActionButton(
+                text = stringResource(R.string.common_cancel),
+                role = DialogActionRole.Cancel,
+                enabled = interactive,
+                closeBeforeClick = false,
+                onClick = onDismiss,
+            ),
+        )
+    }
 }
 
 private sealed interface CropImageLoadState {

@@ -1,13 +1,19 @@
 package buildlogic;
 
+import groovy.json.JsonSlurper;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipFile;
 import javax.inject.Inject;
 import org.gradle.api.DefaultTask;
@@ -29,11 +35,9 @@ import org.gradle.process.ExecOperations;
  * Validates one bundled engine-runtime pack against its sources and, when available, its staged
  * container.
  *
- * <p>{@code bundledEngineRuntimePacks} in {@code app/build.gradle.kts} is the single source of
- * truth for the pack contents. A pack that names a shared object which is not checked in under
- * {@code engine/src/main/jniLibs/arm64-v8a} would otherwise be zipped silently without that
- * library and only fail on the device, so this task fails the build with the missing names
- * instead.
+ * <p>{@code bundledEngineRuntimePacks} in {@code app/build.gradle.kts} defines the
+ * pack contents. A missing shared object would otherwise be skipped by the zip task
+ * and only fail on the device.
  *
  * <p>The same task type is registered twice per pack: once before staging (sources only, so
  * {@code package<Pack>RuntimePack} itself rejects a stale manifest) and once after staging
@@ -51,7 +55,7 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
     @Input
     public abstract ListProperty<String> getLibraryNames();
 
-    /** {@code engine/src/main/jniLibs/arm64-v8a}. */
+    /** Directory of prebuilt or generated inputs for this pack. */
     @InputDirectory
     @PathSensitive(PathSensitivity.RELATIVE)
     public abstract DirectoryProperty getLibraryDirectory();
@@ -70,6 +74,11 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
     @PathSensitive(PathSensitivity.NONE)
     public abstract RegularFileProperty getDynamicSymbolTool();
 
+    @Optional
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    public abstract RegularFileProperty getProvenanceFile();
+
     @Input
     public abstract ListProperty<String> getRequiredDynamicSymbols();
 
@@ -87,10 +96,9 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
         }
         if (!missing.isEmpty()) {
             throw new GradleException(
-                    "Engine runtime pack '" + getPackId().get() + "' references missing jniLibs source(s) in "
+                    "Engine runtime pack '" + getPackId().get() + "' references missing library source(s) in "
                             + directory + ": " + String.join(", ", missing)
-                            + ". Add the file(s) under engine/src/main/jniLibs/arm64-v8a, or update "
-                            + "bundledEngineRuntimePacks in app/build.gradle.kts together with NativeRuntimePack.");
+                            + ". Prepare the files in the configured runtime directory.");
         }
 
         if (!getContainerFile().isPresent()) {
@@ -103,7 +111,7 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
                         "Engine runtime pack '" + getPackId().get() + "' produced an empty archive: " + container);
             }
             if (!getRequiredDynamicSymbols().get().isEmpty()) {
-                verifyExports(zip, getLibraryNames().get().get(0));
+                verifyLibrary(zip, getLibraryNames().get().get(0));
             }
         } catch (IOException error) {
             throw new GradleException(
@@ -111,7 +119,7 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
         }
     }
 
-    private void verifyExports(ZipFile zip, String library) throws IOException {
+    private void verifyLibrary(ZipFile zip, String library) throws IOException {
         var entry = zip.getEntry(library);
         if (entry == null) {
             throw new GradleException("Engine runtime pack '" + getPackId().get() + "' is missing " + library);
@@ -120,6 +128,9 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
         try {
             try (var input = zip.getInputStream(entry)) {
                 Files.copy(input, extracted, StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (getProvenanceFile().isPresent()) {
+                verifySha256(extracted, library);
             }
             var output = new ByteArrayOutputStream();
             getExecOperations().exec(spec -> {
@@ -139,6 +150,32 @@ public abstract class VerifyEngineRuntimePack extends DefaultTask {
             }
         } finally {
             Files.deleteIfExists(extracted);
+        }
+    }
+
+    private void verifySha256(Path libraryFile, String library) throws IOException {
+        var provenance = getProvenanceFile().get().getAsFile();
+        var parsed = new JsonSlurper().parse(provenance);
+        if (!(parsed instanceof Map<?, ?> fields)
+                || !(fields.get("sha256") instanceof String expected)
+                || !expected.matches("[0-9a-f]{64}")) {
+            throw new GradleException("Invalid runtime library SHA-256 in " + provenance);
+        }
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            try (var input = Files.newInputStream(libraryFile)) {
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    digest.update(buffer, 0, count);
+                }
+            }
+            if (!expected.equals(HexFormat.of().formatHex(digest.digest()))) {
+                throw new GradleException(library + " in runtime pack '" + getPackId().get()
+                        + "' does not match " + provenance);
+            }
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
     }
 }

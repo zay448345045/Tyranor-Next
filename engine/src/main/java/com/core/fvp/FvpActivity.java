@@ -1,5 +1,7 @@
 package com.core.fvp;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.Bundle;
@@ -78,6 +80,7 @@ public final class FvpActivity extends AppCompatActivity implements
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState);
         super.onCreate(savedInstanceState);
 
@@ -95,7 +98,7 @@ public final class FvpActivity extends AppCompatActivity implements
             }
             @Override public void onFailure(EngineSurfaceReadyProbe.Failure failure) {
                 if (!isFinishing() && !isDestroyed() && loadingOverlay != null)
-                    loadingOverlay.fail(null);
+                    loadingOverlay.fail(null, EngineHostDiagnostic.surfaceFailure(failure));
             }
         });
 
@@ -105,6 +108,7 @@ public final class FvpActivity extends AppCompatActivity implements
                 getIntent().getStringExtra(LaunchContract.PROJECT_ROOT),
                 getIntent().getStringExtra(LaunchContract.GAME_DIR));
         if (gameRoot == null || gameRoot.trim().isEmpty()) {
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
             Toast.makeText(this, uiString(R.string.engine_fvp_missing_game_dir),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -114,6 +118,7 @@ public final class FvpActivity extends AppCompatActivity implements
 
         // 运行库已由启动编排解压到应用私有目录；缺失说明安装包不完整或解压失败。
         if (!NativeRfvp.prepareEngineLibrary(this)) {
+            EngineHostDiagnostic.ENGINE_LIBRARY_UNAVAILABLE.record(this);
             Toast.makeText(this, uiString(R.string.engine_fvp_init_failed),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -146,6 +151,7 @@ public final class FvpActivity extends AppCompatActivity implements
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        EngineHostDiagnostic.recordAdmission(intent, true);
         // singleInstance：游戏运行中再次收到启动请求时不叠加新引擎实例。
         Toast.makeText(this, uiString(R.string.engine_another_game_running),
                 Toast.LENGTH_SHORT).show();
@@ -280,6 +286,7 @@ public final class FvpActivity extends AppCompatActivity implements
 
         long created = NativeRfvp.create(holder.getSurface(), width, height, scale, gameRoot, nls);
         if (created == 0L) {
+            EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED.record(this);
             Toast.makeText(this, uiString(R.string.engine_fvp_init_failed),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -367,6 +374,7 @@ public final class FvpActivity extends AppCompatActivity implements
 
         int status = NativeRfvp.step(handle, dtMs);
         if (status != 0) {
+            if (status < 0) EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED.record(this, new DiagnosticDetails(status));
             finish();
             return;
         }

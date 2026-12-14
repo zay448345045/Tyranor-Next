@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets
 /** 供 RPG Maker MV/MZ 存档桥（RpgMakerSaveBridge，StorageManager 兼容接口）使用的、限制在单一存档目录内的文件存储。 */
 internal object RpgMakerStorage {
     private const val TAG = "YukiRpgMaker"
-    private const val MAX_SAVE_BYTES = 8L * 1024L * 1024L
+    private const val MAX_SAVE_BYTES = RpgSaveLimits.MAX_SAVE_BYTES
     @JvmStatic
     fun read(directory: File?, key: String?, extension: String): String {
         return try {

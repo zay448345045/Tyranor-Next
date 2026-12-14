@@ -1,0 +1,23 @@
+<resources>
+    <string name="engine_settings_xsys4_game_config">ゲーム設定に従う</string>
+    <string name="engine_settings_xsys4_advanced">System4 の詳細設定</string>
+    <string name="engine_settings_xsys4_gothic_index">ゴシック体のフェイス番号</string>
+    <string name="engine_settings_xsys4_mincho_index">明朝体のフェイス番号</string>
+    <string name="engine_settings_xsys4_face_hint">選択した TTC または OTC フォントに適用されます。最初の番号は 0 です。</string>
+    <string name="engine_settings_xsys4_fnl">FNL フォントライブラリ</string>
+    <string name="engine_settings_xsys4_fnl_error">この FNL フォントライブラリをインポートできません</string>
+    <string name="engine_settings_xsys4_font_scale">文字の横方向倍率</string>
+    <string name="engine_settings_xsys4_font_scale_hint">倍率を入力してください。1.0 は元の幅で、絶対値は 0.01 以上です。</string>
+    <string name="engine_settings_xsys4_proportional">プロポーショナル字幅</string>
+    <string name="engine_settings_xsys4_save_format">再開セーブ形式</string>
+    <string name="engine_settings_xsys4_custom_delay">スキップ遅延の指定</string>
+    <string name="engine_settings_xsys4_custom_delay_hint">ミリ秒を入力してください。0 は遅延なしです。</string>
+    <string name="engine_settings_xsys4_use_skip_preset">スキップ遅延のプリセットを使用</string>
+    <string name="engine_settings_xsys4_echo">ゲーム内テキストを Logcat に出力</string>
+    <string name="engine_settings_xsys4_audit">AIN の互換性を確認</string>
+    <string name="engine_settings_xsys4_audit_description">現在の起動ファイルの命令とスクリプト呼び出しを確認します。</string>
+    <string name="save_xsys4_legacy_title">旧版 System4 のセーブをインポート</string>
+    <string name="save_xsys4_legacy_summary">旧版のセーブフォルダーか、その親のゲームフォルダーを選択してください。共有ストレージにコピーする場合はフォルダー名を維持してください。同名のファイルは保持されます。</string>
+    <string name="save_xsys4_legacy_result">%1$d 件をインポートし、既存の %2$d 件を保持しました</string>
+    <string name="save_xsys4_legacy_empty">インポート可能な System4 のセーブが見つかりません</string>
+</resources>

@@ -1,9 +1,10 @@
 # System4（xsystem4）内置引擎接入方案
 
-> 状态：**已实施（代码、构建产物、测试与文档均已落地，未提交；独立审核已完成两轮并修复，真机验收未做）**；**一次性交付，不分期**。文中带「实施期修正」「实测」字样的段落以实际实现为准。
+> 本文记录 System4 的初次接入。当前运行库的设备冒烟见 [BUILD.md](../engine/xsystem4/BUILD.md#12-android-宿主接口与验收)，§7.2 的真实游戏逐项验收仍待执行。文中带「实施期修正」「实测」字样的段落以实际实现为准。
 > 上游：`nunuhara/xsystem4`（GPL-2.0-or-later，AliceSoft System 4 引擎开源重实现）＋ 子项目 `nunuhara/libsys4`（GPL-2.0-or-later）；Android 构建参考 `kichikuou/xsystem4-android`（**仓库无 LICENSE，仅作事实参考，不拷贝其任何文件**，§5.5）。
 > 固定基线：xsystem4 `6a94a0c5637ce640e787b505ffb2bd21e881f970`（master，2026-10-16）＋ libsys4 `e2bf438d0156a2ca70fc6018fddf7c870794a2ca`。**不能用壳仓库的 `04333ad`**：该 commit 不含 `--encoding`/GBK 支持（`--encoding` 由 `71dbfda`（2026-10-03）引入，并把 libsys4 升到 `e2bf438`）；两基线间 `CMakeLists.txt` 无差异，Android 构建剧本不受影响（核验实测 `git diff` 为空）。
-> 后续更新（2026-11-14）：运行库重编至 xsystem4 `46f7c253d63d7b513516f42af027419314cbf047`（`6a94a0c` 之后 26 个上游提交；libsys4 / libsndfile 固定 commit 不变），产物哈希与实测见 `engine/xsystem4/BUILD.md` §8 / §10。
+> 后续更新（2026-11-14）：运行库重编至 xsystem4 `46f7c253d63d7b513516f42af027419314cbf047`（`6a94a0c` 之后 26 个上游提交；libsys4 / libsndfile 固定 commit 不变），历史构建记录见 `engine/xsystem4/BUILD.md` §10。
+> 后续更新（2026-12-06）采用 xsystem4 `4caecfd7a524e3edc6412b962b4c28ebdaabf929`。当前构建来源、宿主补丁、高级设置、旧档迁移与验收见 [BUILD.md](../engine/xsystem4/BUILD.md#12-android-宿主接口与验收)。
 > 本地勘察：`/Volumes/HUAWEI-M2LITE/app/xsystem4-android` = 本项目账号下的 fork **`Weiss-UltimateSavior/xsystem4-android`**（公开，fork 自 `kichikuou/xsystem4-android`；`master` 与上游**逐字相同**，HEAD `1c8f691`，v1.0.7，无本地修改）；其 `xsystem4` 子模块仍指向 `nunuhara/xsystem4` 且未检出，引擎源码结论来自 GitHub 同仓库源码。fork 不改变壳代码的版权状态（§5.5）。
 > 结论摘要：**内置 host 路线**，新增独立 `EngineType.XSYS4`；与已落地的 System35 **共用 `libSDL2x.so`（SDL2 2.32.10）与 `org.libsdl.app32`**，预期只新增 `libxsystem4.so`；字体**默认复用 App 现有字体**（APK 增量 0）并支持用户导入自定义字体。
 > 交付范围（一次做完）：扫描识别（含旧库误判纠正）＋ 启动 ＋ 存档镜像 ＋ 设置（独立存档 / 文本编码 / 自定义字体 / 手柄 / 跳字延迟）＋ 手册页 ＋ exe 图标封面兜底 ＋ 文档 / ADR / 测试 ＋ 真机验收。
@@ -57,7 +58,7 @@ xsystem4 是 AliceSoft **System 4**（约 2000–2012 年作品）引擎的开�
 | 外部可启动性 | `LauncherActivity exported=true`、`XSystem4Activity exported=false` 且需 extras → **无法作为外置 APK 模块按路径启动**，只能内置 | 壳 `AndroidManifest.xml:71-102` |
 | 游戏识别 | `config_init_with_dir`：根目录 `System40.ini`，否则 `AliceStart.ini`（`file_exists`）；ini 提供 `GameName` / `SaveFolder` / ain 名 | 上游 `system4.c` |
 | 命令行选项（基线 `6a94a0c`） | `--encoding`(仅 `sjis`/`gbk`)、`--font-mincho`、`--font-gothic`、`--font-fnl`、`--font-x-scale`、`--joypad[=on/off]`、`--msgskip-delay`、`--save-folder`、`--save-format`(`json`/`rsm`)；游戏目录为位置参数 | 上游 `system4.c`（master） |
-| 配置文件 | `<home>/.xsys4rc` 与 `<游戏目录>/.xsys4rc`；`home` 取 `$XSYSTEM4_HOME`→`$XDG_DATA_HOME/xsystem4`→`$HOME/.xsystem4`→CWD；命令行覆盖 rc | 上游 `system4.c` |
+| 配置文件 | `<home>/.xsys4rc` 与 `<游戏目录>/.xsys4rc`，`home` 取 `$XSYSTEM4_HOME`→`$XDG_DATA_HOME/xsystem4`→`$HOME/.xsystem4`→CWD。参数优先级见 §3.6 | 上游 `system4.c` |
 | 存档默认位置 | 未传 `--save-folder` 时 = `<home>/<GameName>/<SaveFolder>`；传了直接用并 `mkdir_p` | 上游 `system4.c` |
 | 失败行为 | `usage_error`（`_Noreturn`）打印 usage 后退出 → SDL 线程结束，Activity 黑/白屏 | 上游 `system4.c` |
 | 触控 | 引擎内实现：轻点=左键、点黑边=右键、长按 1s=Ctrl、双指上下滑=滚轮；宿主零代码 | 上游 `input.c` |
@@ -138,7 +139,7 @@ App（游戏库卡片点击）
        │                    "--font-gothic", <..>, "--font-mincho", <..>, ["--joypad=on|off"], ["--msgskip-delay", <ms>],
        │                    <实际 ini 绝对路径>]            ← 位置参数放最后
        ├─ SDL 原生主线程：nativeRunMain("libxsystem4.so", "SDL_main", args)
-       │    └─ xsystem4 main()：getopt_long → config_init_with_ini → 读 .xsys4rc（被命令行覆盖）→ VM 执行 ain
+       │    └─ xsystem4 main()：getopt_long → config_init_with_ini → 读 .xsys4rc → 应用后置参数 → VM 执行 ain
        ├─ 触控/手柄：引擎内处理（宿主不转发）
        ├─ 自定义消息 0x8000：onUnhandledMessage → 启动 Xs4ManualActivity（WebView，只读游戏 Manual/）
        └─ 返回键：与 Xs35Activity 同款（trap-back 交 SDL；兜底双击退出）
@@ -210,7 +211,7 @@ System35 已把 SDL2 2.32.10 构建为 `libSDL2x.so` 并配套 `org.libsdl.app32
 
 1. **独立 `EngineType.XSYS4`**（§9-D1）；宿主继承 `org.libsdl.app32.SDLActivity`。
 2. **存档必传绝对路径 `--save-folder`**：独立存档开（默认）= `getExternalFilesDir/save/<safeSaveName(游戏根)>`；关闭 = `<游戏根>/<SaveFolder>`（ini 值**必须校验**：非绝对、不含 `..`、`\`→`/`，否则回落 `SaveData`）。`--save-format=rsm` 显式传（引擎默认已是 rsm，usage 文案过期；与壳一致）。同一目录若被改判引擎，沿用同一 `save/<name>`；因 xsystem35 预检会拦下 System 4 目录，实际不会产生 xsystem35 存档。
-3. **不注入 `.xsys4rc`**：设置走命令行（命令行覆盖 rc）；用户自放的游戏目录 rc 仍被引擎读取，不干预。`home_dir` 在 Android 为 `/`，全局 rc 路径 `//.xsys4rc` 读不到，无害。
+3. **配置来源**。宿主通过命令行传设置，游戏目录的 `.xsys4rc` 由引擎读取。编码、字体路径、手柄和存档目录的命令行值在读取配置后生效。游戏配置可覆盖存档格式和跳字延迟。`home_dir` 在 Android 为 `/`。
 4. **标题由 App 扫描时解析 ini `GameName`**；用户改名的保留沿用**现有行为**：`rescanLibrary` 的 `copy(...)` 不保留 `title`，全量重扫会把标题重置为扫描结果（所有引擎同，现为目录名，XSYS4 为 `GameName`），本方案不改此语义。
 5. **手册页**：收到 `0x8000` → `Xs4ManualActivity`（自研 WebView，§5.1）。
 6. **exe 图标封面兜底**：本项目已有「本地封面」链路（`EngineScanner.applyLocalCover`、`CoverScraperService.kt:62`），XSYS4 在其后追加「游戏目录 `.ico` / exe 内置图标 → App 缓存 PNG」兜底（§4.8）；**不写入游戏目录**（壳会写 `.xsystem4.ico`）。
@@ -333,7 +334,11 @@ object Xs4Paths {
 - 接入点：`CoverScraperService.scrapeLibraryCovers`，**在全部在线来源失败之后**才对 `engine==XSYS4 && coverUri 为空` 兜底（图标不抢占在线刮削）；`coverSource=COVER_SOURCE_LOCAL`；**不写游戏目录**。图标产物被识别为「非封面」（`Xs4IconCover.isIconCoverUri`），只补缺失时仍会先尝试在线来源并可被替换。
 - 测试：PE 解析用合成最小 PE 样本（单元测试），含越界 / 无 `.rsrc` / 非 PE 负例。
 
-### 4.9 文档与规范性产出
+### 4.9 游戏目录补丁（已接入）
+
+游戏页抽屉与「游戏盒」书页共用的「补丁管理」入口按 `GamePatchService.supports(engine)` 显示，XSYS4 接入的是通用覆盖层（`core/patch/`，与 System35 同一份）：从 zip 或文件夹安装、覆盖前就地备份、按安装记录卸载还原。不动引擎与宿主，也不解包重打 `.afa` / `.ald`；协议与 AliceHub 兼容，详见 SPEC §8。
+
+### 4.10 文档与规范性产出
 
 - `README.md`：引擎支持表新增 System4 行；许可证 / 致谢补 xsystem4、libsys4、libsndfile fork 及第三方例外（§5.5）；
 - `CONTEXT.md`（遵守「只收项目特有术语、定义一至两句」）：

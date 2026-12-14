@@ -1,5 +1,8 @@
 package com.core.xsys4;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticTermination;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
@@ -29,21 +32,18 @@ import java.util.Locale;
  * <p>与 {@code com.core.xsys35.Xs35Activity} 同架构：直接继承 vendored SDL2 2.32.10 Java 层
  * （包名 {@code org.libsdl.app32}，与 System35 共用 {@code libSDL2x.so}），由 SDL 原生主线程执行
  * {@code libxsystem4.so} 的 {@code SDL_main}。宿主负责预检（游戏目录、实际 ini、GLES 3.0、字体）、
- * 拼命令行参数（{@link #getArguments()}，位置参数为实际 ini 绝对路径）、承接自定义消息 {@code 0x8000}
+ * 拼命令行参数（{@link #getArguments()}，位置参数为 ini 或 AIN 的绝对路径）、承接自定义消息 {@code 0x8000}
  * 打开手册页、返回键与退出进程。
  *
  * <p>xsystem4 的正常退出与致命错误都是 {@code exit()} 整进程，宿主不依赖 {@code onDestroy} 收尾。
  * 进程隔离在 {@code :xsys4}；多开由 {@code singleInstance} 兜底提示。
  */
-public final class Xs4Activity extends SDLActivity {
+public class Xs4Activity extends SDLActivity {
 
     private static final String TAG = "Xs4Activity";
 
     /** 引擎 {@code SystemService.c} 发出的手册打开命令（自定义消息）。 */
     private static final int COMMAND_OPEN_MANUAL = 0x8000;
-
-    /** 引擎识别的游戏入口 ini 候选，顺序与引擎 {@code config_init_with_dir} 一致（先 System40.ini）。 */
-    private static final String[] INI_NAMES = { "System40.ini", "AliceStart.ini" };
 
     /** OpenGL ES 3.0 的 {@code reqGlEsVersion} 编码值。 */
     private static final int GLES_3_0 = 0x30000;
@@ -55,53 +55,29 @@ public final class Xs4Activity extends SDLActivity {
     private volatile boolean sdlReady;
 
     private String gameRoot;
-    private File iniFile;
-    private String encoding;
-    private Xs4Fonts.Resolved fonts;
+    private File entryFile;
+    private int preflightError;
     private EngineSurfaceStartupController startupController;
+    private boolean userRequestedExit;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // 预检必须在 super.onCreate（进入 SDL 主循环）之前完成：任何失败都直接 finish，不触发 native 调用。
-        // 注意：下面的早退发生在 super.onCreate 之前，Android 在 onCreate 未调用 super 时会抛
-        // SuperNotCalledException（Xs35Activity 同款存量缺陷，本次不改）。因此 App 侧
-        // EngineLauncher（Xs4Preflight）已在拉起本 Activity 之前预检 ini 与 GLES 3.0 并返回类型化失败；
-        // 此处仅作防御（如预检后目录被移走/改名），正常不应触发。GLES 判定口径须与 Xs4Preflight.hasGles3 一致。
-        // 与 Xs4Paths.resolveIniFile（app 侧）双向互指：游戏根取值、ini 候选顺序与大小写口径需同步修改。
+        EngineHostDiagnostic.bind(this);
         String rawGameRoot = firstNonEmpty(
                 getIntent().getStringExtra(LaunchContract.PATH),
                 getIntent().getStringExtra(LaunchContract.GAME_PATH),
                 getIntent().getStringExtra(LaunchContract.PROJECT_ROOT),
                 getIntent().getStringExtra(LaunchContract.GAME_DIR));
-        // 游戏目录必须是绝对路径（同 Xs35Activity 的路径防御）。
         if (rawGameRoot == null || !new File(rawGameRoot.trim()).isAbsolute()) {
-            Toast.makeText(this, uiString(R.string.engine_xsys4_missing_game_dir), Toast.LENGTH_LONG).show();
-            finish();
-            return;
-        }
-        gameRoot = rawGameRoot.trim();
-
-        // 引擎按精确大小写 file_exists 查找 ini，而 Windows 原版拷贝常有大小写偏差，故宿主大小写不敏感解析，
-        // 并把实际文件的绝对路径作为位置参数传入（引擎对 .ini 位置参数取其目录为游戏目录）。
-        iniFile = resolveIniFile(new File(gameRoot));
-        if (iniFile == null) {
-            Toast.makeText(this, uiString(R.string.engine_xsys4_init_failed), Toast.LENGTH_LONG).show();
-            finish();
-            return;
-        }
-
-        if (!supportsGles3()) {
-            Toast.makeText(this, uiString(R.string.engine_xsys4_gles3_required), Toast.LENGTH_LONG).show();
-            finish();
-            return;
-        }
-
-        encoding = Xs4Fonts.normalizeEncoding(getIntent().getStringExtra(LaunchContract.XS4_ENCODING));
-        fonts = Xs4Fonts.resolve(encoding,
-                getIntent().getStringExtra(LaunchContract.XS4_FONT_GOTHIC_PATH),
-                getIntent().getStringExtra(LaunchContract.XS4_FONT_MINCHO_PATH));
-        for (String note : fonts.notes) {
-            Log.w(TAG, "xsys4 " + note);
+            preflightError = R.string.engine_xsys4_missing_game_dir;
+        } else {
+            gameRoot = rawGameRoot.trim();
+            entryFile = Xs4Entry.resolve(new File(gameRoot), getIntent().getStringExtra(LaunchContract.XS4_ENTRY));
+            if (entryFile == null) {
+                preflightError = R.string.engine_xsys4_init_failed;
+            } else if (!isAudit() && !supportsGles3()) {
+                preflightError = R.string.engine_xsys4_gles3_required;
+            }
         }
 
         // 运行库由启动编排解压；缺失（或 stamp 与当前 APK 不一致）时不能在此 finish：
@@ -112,7 +88,7 @@ public final class Xs4Activity extends SDLActivity {
                 this, com.core.nativeplugin.NativeRuntimePack.PACK_XSYSTEM, "libSDL2x.so");
         String engine = com.core.nativeplugin.NativeRuntimePack.libraryPath(
                 this, com.core.nativeplugin.NativeRuntimePack.PACK_XSYSTEM, "libxsystem4.so");
-        if (sdl == null || engine == null) {
+        if (preflightError == 0 && (sdl == null || engine == null)) {
             Toast.makeText(this, uiString(R.string.engine_xsys4_runtime_pack_missing), Toast.LENGTH_LONG).show();
             Log.w(TAG, "xsystem runtime pack not ready: sdl=" + sdl + " engine=" + engine);
         }
@@ -132,11 +108,11 @@ public final class Xs4Activity extends SDLActivity {
         SDLActivity.setWindowStyle(true);
 
         Log.i(TAG, "xsys4 launch gamedir=" + gameRoot
-                + " ini=" + iniFile.getName()
+                + " entry=" + entryFile.getName()
                 + " scoped=" + getIntent().getBooleanExtra(LaunchContract.XS4_SCOPED_SAVE_DIR, false)
                 + " savedir=" + getIntent().getStringExtra(LaunchContract.XS4_SAVE_DIR)
-                + " encoding=" + encoding);
-        attachStartupOverlay();
+                + " encoding=" + getIntent().getStringExtra(LaunchContract.XS4_ENCODING));
+        if (!isAudit()) attachStartupOverlay();
     }
 
     private void attachStartupOverlay() {
@@ -157,6 +133,8 @@ public final class Xs4Activity extends SDLActivity {
             }
             super.onDestroy();
         } finally {
+            if (mBrokenLibraries) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.STARTUP_FAILED);
+            else if (userRequestedExit) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.NORMAL);
             android.os.Process.killProcess(android.os.Process.myPid());
         }
     }
@@ -188,6 +166,7 @@ public final class Xs4Activity extends SDLActivity {
         // 游戏内返回键由引擎自绘退出菜单处理（SDL 按键链消费）；本覆写仅覆盖系统直接调用
         // onBackPressed 的路径：单击提示，窗口期内再次返回才真正退出。
         if (DoubleBackExit.shouldExit(this)) {
+            userRequestedExit = true;
             superOnBackPressed();
             return;
         }
@@ -197,6 +176,7 @@ public final class Xs4Activity extends SDLActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        EngineHostDiagnostic.recordAdmission(intent, true);
         // singleInstance：游戏运行中再次收到启动请求时不叠加新引擎实例。
         Toast.makeText(this, uiString(R.string.engine_another_game_running), Toast.LENGTH_SHORT).show();
     }
@@ -227,7 +207,16 @@ public final class Xs4Activity extends SDLActivity {
     private static volatile String sEngineLibraryPath;
 
     @Override
+    protected EngineHostDiagnostic startupFailureCode() {
+        if (preflightError == R.string.engine_xsys4_missing_game_dir) return EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID;
+        if (preflightError == R.string.engine_xsys4_init_failed) return EngineHostDiagnostic.ENGINE_ENTRY_MISSING;
+        if (preflightError == R.string.engine_xsys4_gles3_required) return EngineHostDiagnostic.ENGINE_DEVICE_REQUIREMENT_UNMET;
+        return super.startupFailureCode();
+    }
+
+    @Override
     public void loadLibraries() {
+        if (preflightError != 0) throw new UnsatisfiedLinkError(uiString(preflightError));
         String sdl = sSdlLibraryPath;
         String engine = sEngineLibraryPath;
         if (sdl == null || engine == null) throw new UnsatisfiedLinkError("xsystem runtime pack missing");
@@ -264,15 +253,31 @@ public final class Xs4Activity extends SDLActivity {
                 Log.w(TAG, "xsys4 ignore non-absolute save dir: " + saveDir);
             }
         }
-        // 显式传 rsm：引擎默认虽已是 rsm，但 usage 文案过期，与壳保持一致。
-        args.add("--save-format=rsm");
+        Intent intent = getIntent();
+        String format = intent.getStringExtra(LaunchContract.XS4_SAVE_FORMAT);
+        if ("rsm".equals(format) || "json".equals(format)) args.add("--save-format=" + format);
+        addOption(args, "--encoding", Xs4Fonts.explicitEncoding(intent.getStringExtra(LaunchContract.XS4_ENCODING)));
+        addOption(args, "--font-gothic", Xs4Fonts.argument(intent.getStringExtra(LaunchContract.XS4_FONT_GOTHIC_PATH),
+                intent.getIntExtra(LaunchContract.XS4_GOTHIC_INDEX, -1)));
+        addOption(args, "--font-mincho", Xs4Fonts.argument(intent.getStringExtra(LaunchContract.XS4_FONT_MINCHO_PATH),
+                intent.getIntExtra(LaunchContract.XS4_MINCHO_INDEX, -1)));
+        addOption(args, "--font-fnl", Xs4Fonts.fnlArgument(intent.getStringExtra(LaunchContract.XS4_FNL_PATH)));
 
-        args.add("--encoding");
-        args.add(encoding);
-        args.add("--font-gothic");
-        args.add(fonts.gothic);
-        args.add("--font-mincho");
-        args.add(fonts.mincho);
+        float scale = intent.getFloatExtra(LaunchContract.XS4_FONT_SCALE, Float.NaN);
+        if (Float.isFinite(scale) && Math.abs(scale) >= 0.01f) {
+            addOption(args, "--font-x-scale", Float.toString(scale));
+        }
+        if (intent.hasExtra(LaunchContract.XS4_PROPORTIONAL)) {
+            args.add(intent.getBooleanExtra(LaunchContract.XS4_PROPORTIONAL, false)
+                    ? "--font-proportional" : "--no-font-proportional");
+        }
+        if (intent.getBooleanExtra(LaunchContract.XS4_ECHO_MESSAGE, false)) args.add("--echo-message");
+        if (isAudit()) {
+            nativeSetenv("TYRANOR_XS4_AUDIT_TITLE", uiString(R.string.engine_xsys4_audit_title));
+            nativeSetenv("TYRANOR_XS4_AUDIT_EMPTY", uiString(R.string.engine_xsys4_audit_empty));
+            nativeSetenv("TYRANOR_XS4_AUDIT_TRUNCATED", uiString(R.string.engine_xsys4_audit_truncated));
+            args.add("--audit");
+        }
 
         // 手柄：仅 on/off 下发，auto 交引擎默认。
         String joypad = getIntent().getStringExtra(LaunchContract.XS4_JOYPAD);
@@ -283,15 +288,25 @@ public final class Xs4Activity extends SDLActivity {
             }
         }
 
-        int msgSkipDelay = getIntent().getIntExtra(LaunchContract.XS4_MSGSKIP_DELAY, 0);
-        if (msgSkipDelay > 0) {
+        int msgSkipDelay = intent.getIntExtra(LaunchContract.XS4_MSGSKIP_DELAY, -1);
+        if (msgSkipDelay >= 0) {
             args.add("--msgskip-delay");
             args.add(String.valueOf(msgSkipDelay));
         }
 
-        // 位置参数：实际 ini 绝对路径（引擎取其目录为游戏目录，解决 ini 名大小写不一致）。
-        args.add(iniFile.getAbsolutePath());
+        args.add("--");
+        args.add(entryFile.getAbsolutePath());
         return args.toArray(new String[0]);
+    }
+
+    protected boolean isAudit() {
+        return false;
+    }
+
+    private static void addOption(ArrayList<String> args, String option, String value) {
+        if (value == null) return;
+        args.add(option);
+        args.add(value);
     }
 
     // ---------- 自定义消息（手册） ----------
@@ -328,29 +343,25 @@ public final class Xs4Activity extends SDLActivity {
             Intent intent = new Intent(this, Xs4ManualActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             EnginePlayerOrientation.forwardToIntent(this, intent);
+            Intent player = getIntent();
+            LaunchContract.forwardDiagnostics(player, intent);
+            intent.putExtra(LaunchContract.ROOT_URI, player.getStringExtra(LaunchContract.ROOT_URI));
+            intent.putExtra(LaunchContract.UI_LANGUAGE_TAG, player.getStringExtra(LaunchContract.UI_LANGUAGE_TAG));
+            intent.putExtra(LaunchContract.DARK_MODE, player.getBooleanExtra(LaunchContract.DARK_MODE, false));
+            for (String key : new String[] { LaunchContract.THEME_COLOR_CARD, LaunchContract.THEME_COLOR_TEXT }) {
+                if (player.hasExtra(key)) intent.putExtra(key, player.getIntExtra(key, 0));
+            }
+            intent.putExtra(Xs4ManualActivity.EXTRA_GAME_ROOT, new File(gameRoot).getCanonicalPath());
             intent.putExtra(Xs4ManualActivity.EXTRA_MANUAL_DIR, root.getPath());
             intent.putExtra(Xs4ManualActivity.EXTRA_INDEX_PATH, page.getPath());
             startActivity(intent);
         } catch (IOException e) {
+            EngineHostDiagnostic.ENGINE_MANUAL_UNAVAILABLE.record(this, DiagnosticDetails.fromException(e));
             Log.w(TAG, "xsys4 manual path resolution failed", e);
         }
     }
 
     // ---------- 预检工具 ----------
-
-    /**
-     * 解析游戏入口 ini：按 {@link #INI_NAMES} 顺序、大小写不敏感匹配普通文件，返回实际文件；均缺失返回 null。
-     * 与 app 侧 {@code Xs4Paths.resolveIniFile} 双向互指：候选顺序与匹配口径需同步修改。
-     */
-    static File resolveIniFile(File root) {
-        for (String name : INI_NAMES) {
-            File found = findChildIgnoreCase(root, name, false);
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
-    }
 
     /** 目录内大小写不敏感地查找指定名称的子目录（{@code directory=true}）或普通文件。 */
     static File findChildIgnoreCase(File dir, String name, boolean directory) {

@@ -1,0 +1,36 @@
+From 87d5ed49ffb204f8c2b56880c4b9a5f9fee742e9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=A4=A4=E5=A4=9C?= <zhouniaolan@qq.com>
+Date: Tue, 8 Dec 2026 00:34:30 +0800
+Subject: [PATCH] Log fatal errors before trying to show a message box
+
+sys_error() shows a message box and then shuts the engine down, but the message
+box is not available on every platform (it is a no-op on Android), so the reason
+for a fatal error could disappear entirely. Write the message to the log first.
+
+This is the fatal path, so it does not go through sys_message(): the message
+must not depend on the debug level, and it should not be routed through the
+debugger console, which can stop on warnings and write to a DAP client socket.
+---
+ src/system.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/system.c b/src/system.c
+index 62dafc5..ed88ba6 100644
+--- a/src/system.c
++++ b/src/system.c
+@@ -78,6 +78,15 @@ void sys_error(char *format, ...) {
+ 	va_start(args, format);
+ 	vsnprintf(buf, sizeof buf, format, args);
+ 	va_end(args);
++	// The message box is unavailable on some platforms (e.g. Android), so the
++	// error also goes to the log. Not via sys_message(): this is the fatal path,
++	// and it must not depend on the debugger console or the debug level.
++#ifdef __ANDROID__
++	__android_log_print(ANDROID_LOG_ERROR, "xsystem35", "%s", buf);
++#else
++	fprintf(stderr, "%s\n", buf);
++	fflush(stderr);
++#endif
+ 	sys_show_message_box(MESSAGEBOX_ERROR, "xsystem35", buf);
+ 
+ 	sys35_remove();

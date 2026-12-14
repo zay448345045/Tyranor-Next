@@ -12,63 +12,40 @@ import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_GRAPHICS_
 import com.tyranor.next.core.settings.EngineSettingsStore.KEY_WINLATOR_SCREEN_SIZE
 import com.tyranor.next.core.settings.EngineSettingsStore.Winlator
 import java.lang.reflect.Proxy
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit.MILLISECONDS
-import java.util.concurrent.TimeUnit.SECONDS
-import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WinlatorSettingsMigrationTest {
     @Test
-    fun firstReadMigratesOnlyTheLegacyKeys() {
+    fun readingRendersContainerDefaultsWithoutMigrating() {
         val prefs = legacyPreferences()
-
-        assertEquals(Winlator(containerId = 3), EngineSettingsStore.loadWinlator(prefs.context))
-        assertFalse(prefs.values.containsKey("winlator_exec_args"))
-        assertFalse(prefs.values.containsKey("winlator_legacy_keys_cleaned_v2"))
-        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
-        assertEquals(1, prefs.appliedEdits)
-
-        EngineSettingsStore.loadWinlator(prefs.context)
-        EngineSettingsStore.cleanupLegacyWinlatorKeys(prefs.context)
-        assertEquals(1, prefs.appliedEdits)
-    }
-
-    @Test
-    fun readContinuesAfterCleanupFailsAndRetriesOnNextRead() {
-        var failCleanup = true
-        val prefs = legacyPreferences {
-            if (failCleanup) error("Winlator cleanup failed")
-        }
         val before = prefs.values.toMap()
 
+        // 读取路径不再写盘（它会在组合期被调用）：旧键仍在时三个同名键按容器默认值渲染，
+        // 其它字段照常读
         assertEquals(Winlator(containerId = 3), EngineSettingsStore.loadWinlator(prefs.context))
         assertEquals(before, prefs.values)
         assertEquals(0, prefs.appliedEdits)
-
-        failCleanup = false
-        assertEquals(Winlator(containerId = 3), EngineSettingsStore.loadWinlator(prefs.context))
-        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
-        assertEquals(1, prefs.appliedEdits)
     }
 
     @Test
-    fun savingDraftAfterCleanupFailsDoesNotRestoreLegacyValues() {
-        var failCleanup = true
+    fun retryingASaveMigratesWithoutRestoringLegacyValues() {
+        var failSave = true
         val prefs = legacyPreferences {
-            if (failCleanup) error("Winlator cleanup failed")
+            if (failSave) error("Winlator save failed")
         }
         val draft = EngineSettingsStore.loadWinlator(prefs.context).copy(containerName = "Updated container")
 
-        failCleanup = false
+        val before = prefs.values.toMap()
+        assertThrows(IllegalStateException::class.java) { EngineSettingsStore.saveWinlator(prefs.context, draft) }
+        assertEquals(before, prefs.values)
+        assertEquals(0, prefs.appliedEdits)
+
+        failSave = false
         EngineSettingsStore.saveWinlator(prefs.context, draft)
 
         assertEquals(1, prefs.appliedEdits)
@@ -84,13 +61,13 @@ class WinlatorSettingsMigrationTest {
     }
 
     @Test
-    fun readPropagatesCleanupCancellation() {
+    fun migrationOnSavePropagatesCancellation() {
         val cancellation = CancellationException("Winlator cleanup cancelled")
         val prefs = legacyPreferences { throw cancellation }
         val before = prefs.values.toMap()
 
         val thrown = assertThrows(CancellationException::class.java) {
-            EngineSettingsStore.loadWinlator(prefs.context)
+            EngineSettingsStore.saveWinlator(prefs.context, Winlator())
         }
 
         assertSame(cancellation, thrown)
@@ -108,7 +85,6 @@ class WinlatorSettingsMigrationTest {
         assertFalse(prefs.values.containsKey("winlator_exec_args"))
         assertEquals(3, prefs.values["winlator_legacy_clean_version"])
 
-        EngineSettingsStore.cleanupLegacyWinlatorKeys(prefs.context)
         assertEquals(saved, EngineSettingsStore.loadWinlator(prefs.context))
         assertEquals(1, prefs.appliedEdits)
     }
@@ -137,45 +113,11 @@ class WinlatorSettingsMigrationTest {
         assertEquals(before, prefs.values)
         assertEquals(0, prefs.appliedEdits)
 
+        // Winlator 目标读到同一份值；读取路径已不写盘（旧键随首次保存清理）
         val pc = psp.copy(title = "PC game", engine = EngineType.PC)
         assertEquals(Winlator(containerId = 3), EngineSettingsResolver.resolve(prefs.context, pc, gameDir = null).winlator)
-        assertEquals(3, prefs.values["winlator_legacy_clean_version"])
-        assertEquals(1, prefs.appliedEdits)
-    }
-
-    @Test
-    fun savingWaitsForAnInFlightMigrationAndKeepsTheNewSettings() {
-        val cleanupStarted = CountDownLatch(1)
-        val finishCleanup = CountDownLatch(1)
-        val saveStarted = CountDownLatch(1)
-        val firstApply = AtomicBoolean(true)
-        val prefs = legacyPreferences {
-            if (firstApply.getAndSet(false)) {
-                cleanupStarted.countDown()
-                check(finishCleanup.await(5, SECONDS))
-            }
-        }
-        val saved = Winlator(graphicsDriver = "turnip,zink", screenSize = "1280x720", box64Preset = "CUSTOM-1")
-        val executor = Executors.newFixedThreadPool(2)
-        try {
-            val loading = executor.submit<Winlator> { EngineSettingsStore.loadWinlator(prefs.context) }
-            assertTrue(cleanupStarted.await(5, SECONDS))
-            val saving = executor.submit {
-                saveStarted.countDown()
-                EngineSettingsStore.saveWinlator(prefs.context, saved)
-            }
-            assertTrue(saveStarted.await(5, SECONDS))
-            assertThrows(TimeoutException::class.java) { saving.get(200, MILLISECONDS) }
-
-            finishCleanup.countDown()
-            assertEquals(Winlator(containerId = 3), loading.get(5, SECONDS))
-            saving.get(5, SECONDS)
-            assertEquals(saved, EngineSettingsStore.loadWinlator(prefs.context))
-            assertEquals(2, prefs.appliedEdits)
-        } finally {
-            finishCleanup.countDown()
-            executor.shutdownNow()
-        }
+        assertEquals(before, prefs.values)
+        assertEquals(0, prefs.appliedEdits)
     }
 
     private fun legacyPreferences(beforeApply: () -> Unit = {}) = TestPreferences(

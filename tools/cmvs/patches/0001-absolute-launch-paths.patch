@@ -1,8 +1,23 @@
+diff --git a/crates/cmvs-audio/src/native.rs b/crates/cmvs-audio/src/native.rs
+index 193a367..011ffb3 100644
+--- a/crates/cmvs-audio/src/native.rs
++++ b/crates/cmvs-audio/src/native.rs
+@@ -425,6 +425,10 @@ impl NativeAudio {
+         let copy = fault.clone();
+         let mut stream = DeviceSinkBuilder::from_default_device()?
+             .with_error_callback(move |e| {
++                // AAudio keeps the stream running after an xrun and may tune its buffer.
++                if cfg!(target_os = "android") && e.kind() == rodio::CpalErrorKind::Xrun {
++                    return;
++                }
+                 *copy.lock().unwrap() = Some(e.to_string());
+             })
+             .open_sink_or_fallback()?;
 diff --git a/crates/cmvs-host/src/session.rs b/crates/cmvs-host/src/session.rs
-index 5263700..c5e8eaf 100644
+index b55021c..93d57a4 100644
 --- a/crates/cmvs-host/src/session.rs
 +++ b/crates/cmvs-host/src/session.rs
-@@ -208,6 +208,16 @@ impl GameBootstrap {
+@@ -224,6 +224,16 @@ impl GameBootstrap {
          encoding_policy: EncodingPolicy,
      ) -> Result<Self, Box<dyn Error + Send + Sync>> {
          let game = Registry::builtin().identify_game_with_fs(&*fs, root, profile_id)?;
@@ -20,30 +35,19 @@ index 5263700..c5e8eaf 100644
          let encoding = resolve_profile_encoding_with_fs(
              &*fs,
 diff --git a/platforms/android/native/src/app.rs b/platforms/android/native/src/app.rs
-index 9331258..4c4f180 100644
+index 0e83575..88ebe1e 100644
 --- a/platforms/android/native/src/app.rs
 +++ b/platforms/android/native/src/app.rs
-@@ -6,9 +6,16 @@ use android_activity::{
- };
- use cmvs_audio::{HostAudioControl, NativeAudio};
+@@ -8,6 +8,8 @@ use cmvs_audio::{HostAudioControl, NativeAudio};
  use cmvs_core::{
--    host::filesystem::resolve_under, host::input::KeyBindings, render::raster::ScaleFilter,
--    runtime::FrameBudget, runtime::FrameDriver, runtime::FrameOutcome, runtime::Runtime,
--    runtime::RuntimeEvent, runtime::SaveStorage,
-+    host::filesystem::resolve_under,
-+    host::input::KeyBindings,
+     host::filesystem::resolve_under,
+     host::input::KeyBindings,
++    host::platform::RenderMode,
 +    profile::{Game, GameFiles, ProfileSelection, Registry, SelectionBasis},
-+    render::raster::ScaleFilter,
-+    runtime::FrameBudget,
-+    runtime::FrameDriver,
-+    runtime::FrameOutcome,
-+    runtime::Runtime,
-+    runtime::RuntimeEvent,
-+    runtime::SaveStorage,
- };
- use cmvs_font::font::FontRenderer;
- use cmvs_host::{
-@@ -23,6 +30,7 @@ use std::{
+     render::raster::{RenderScale, ScaleFilter},
+     render::viewport::Viewport as CoreViewport,
+     runtime::FrameBudget,
+@@ -30,6 +32,7 @@ use std::{
      error::Error,
      fs::File,
      io::Read,
@@ -51,7 +55,16 @@ index 9331258..4c4f180 100644
      rc::Rc,
      sync::Arc,
      time::{Duration, Instant},
-@@ -286,6 +294,15 @@ impl Player {
+@@ -190,7 +193,7 @@ impl Player {
+         let mode = self.backend.mode();
+         let filter = self
+             .scale_filter
+-            .unwrap_or_else(|| (self.backend.display.render_mode == 1).into());
++            .unwrap_or(RenderMode::try_from(self.backend.display.render_mode)?.filter());
+         if force || self.startup.capture_due() {
+             graphics.presenter.invalidate();
+         }
+@@ -330,6 +333,15 @@ impl Player {
          Ok(())
      }
      fn input_event(&mut self, event: &InputEvent<'_>) -> InputStatus {
@@ -67,11 +80,10 @@ index 9331258..4c4f180 100644
          let InputEvent::MotionEvent(motion) = event else {
              return InputStatus::Unhandled;
          };
-@@ -330,6 +347,63 @@ impl Player {
+@@ -374,6 +386,63 @@ impl Player {
      }
  }
--
-+
+
 +fn read_profile_marker(root: &Path) -> Result<Option<String>> {
 +    let marker = match File::open(root.join("cmvs.profile")) {
 +        Ok(file) => file,
@@ -132,7 +144,7 @@ index 9331258..4c4f180 100644
  pub(super) fn run(app: AndroidApp) -> Result<()> {
      let directory = app
          .internal_data_path()
-@@ -343,18 +417,55 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
+@@ -387,20 +456,57 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
          return Err("launch configuration too large".into());
      }
      let mut config = text.lines();
@@ -146,19 +158,22 @@ index 9331258..4c4f180 100644
 -    )?;
 -    let face = config.next().ok_or("no font collection index")?.parse()?;
 -    let scale_filter = config.next().filter(|s| !s.is_empty());
+-    let anti_aliasing = config.next().filter(|s| !s.is_empty());
+-    let render_scale = config.next().filter(|s| !s.is_empty());
 -    let fs = Arc::new(AndroidHostFs);
 -    let bootstrap = GameBootstrap::load(fs, &root, None, EncodingPolicy::AutoDefaultShiftJis)?;
 +    let first = config.next().ok_or("no game selected")?;
 +    // TyranorNext uses absolute game/user paths and a font relative to filesDir.
-+    // The stand-alone launcher still writes three lines and an optional fourth filter.
-+    let (root, font_path, face, user, scale_filter, selected_profile) =
++    // The stand-alone launcher uses positional lines for the same display overrides.
++    let (root, font_path, face, user, scale_filter, anti_aliasing, render_scale, selected_profile) =
 +        if first.starts_with("game=") {
 +            let entries: std::collections::HashMap<_, _> = text
 +                .lines()
 +                .filter_map(|line| line.split_once('='))
 +                .collect();
-+            let game = std::path::Path::new(*entries.get("game").ok_or("no game selected")?);
-+            let user = std::path::Path::new(*entries.get("user").ok_or("no user directory")?);
++            let override_value = |key| entries.get(key).copied().filter(|value| !value.is_empty());
++            let game = Path::new(*entries.get("game").ok_or("no game selected")?);
++            let user = Path::new(*entries.get("user").ok_or("no user directory")?);
 +            if !game.is_absolute() || !user.is_absolute() {
 +                return Err("game and user paths must be absolute".into());
 +            }
@@ -177,10 +192,9 @@ index 9331258..4c4f180 100644
 +                    .ok_or("no font collection index")?
 +                    .parse()?,
 +                Some(user.to_path_buf()),
-+                entries
-+                    .get("scale_filter")
-+                    .copied()
-+                    .filter(|value| !value.is_empty()),
++                override_value("scale_filter"),
++                override_value("anti_aliasing"),
++                override_value("render_scale"),
 +                entries.get("profile").copied(),
 +            )
 +        } else {
@@ -193,6 +207,8 @@ index 9331258..4c4f180 100644
 +                config.next().ok_or("no font collection index")?.parse()?,
 +                None,
 +                config.next().filter(|value| !value.is_empty()),
++                config.next().filter(|value| !value.is_empty()),
++                config.next().filter(|value| !value.is_empty()),
 +                None,
 +            )
 +        };
@@ -200,7 +216,7 @@ index 9331258..4c4f180 100644
      let record = bootstrap
          .game
          .selection
-@@ -366,7 +477,7 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
+@@ -412,7 +518,7 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
          bootstrap.game.selection.profile.id
      );
      let encoding = bootstrap.encoding;
@@ -209,6 +225,43 @@ index 9331258..4c4f180 100644
      let font = Rc::new(RefCell::new(
          FontRenderer::read(&font_path, face)?.with_text_encoding(encoding),
      ));
+diff --git a/platforms/android/native/src/backend.rs b/platforms/android/native/src/backend.rs
+index c3db48f..0b454d5 100644
+--- a/platforms/android/native/src/backend.rs
++++ b/platforms/android/native/src/backend.rs
+@@ -58,6 +58,13 @@ impl MobileBackend {
+ }
+
+ impl PlatformBackend for MobileBackend {
++    fn select_fullscreen_monitor(
++        &mut self,
++        mode: u32,
++    ) -> Result<bool, Box<dyn Error + Send + Sync>> {
++        // Android owns the display. Mode 5 still requests a frame boundary in fullscreen.
++        Ok(mode == 5)
++    }
+     fn display_count(&self) -> Result<u32, Box<dyn Error + Send + Sync>> {
+         Ok(1)
+     }
+@@ -80,6 +87,9 @@ impl PlatformBackend for MobileBackend {
+     fn pixel_shader_major(&self) -> Result<u8, Box<dyn Error + Send + Sync>> {
+         Ok(0)
+     }
++    fn high_quality_scaling_supported(&self) -> bool {
++        true
++    }
+     fn render_mode(&self) -> Result<u32, Box<dyn Error + Send + Sync>> {
+         Ok(self.display.render_mode)
+     }
+@@ -190,7 +200,7 @@ impl PlatformBackend for MobileBackend {
+             PlatformRequest::Fullscreen(value) => self.display.fullscreen = *value,
+             PlatformRequest::AspectMode(mode) if *mode <= 3 => self.display.aspect_mode = *mode,
+             PlatformRequest::AspectScaling(value) => self.display.aspect_scaling = *value,
+-            PlatformRequest::RenderMode(mode) if *mode <= 1 => self.display.render_mode = *mode,
++            PlatformRequest::RenderMode(mode) if *mode <= 3 => self.display.render_mode = *mode,
+             PlatformRequest::WindowSize(size) if *size == self.screen_size => {}
+             PlatformRequest::Title(bytes) => {
+                 self.title = cmvs_font::text_codec::decode(self.encoding, bytes)?;
 diff --git a/platforms/android/native/src/lib.rs b/platforms/android/native/src/lib.rs
 index f09ecb5..2f7777e 100644
 --- a/platforms/android/native/src/lib.rs

@@ -1,5 +1,9 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButtons
+import com.tyranor.next.ui.common.limitDialogActionsHeight
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.motion.CoverSurface
 import com.tyranor.next.ui.common.motion.CoverReveal
 import com.tyranor.next.ui.common.motion.listItemMotion
@@ -47,7 +51,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -151,6 +154,7 @@ import com.tyranor.next.core.engine.external.ExternalEngineUpdateChecker
 import com.tyranor.next.core.game.save.RpgSaveFormat
 import com.tyranor.next.core.game.save.sync.SaveSyncService
 import com.tyranor.next.core.game.save.sync.SaveSyncRuntime
+import com.tyranor.next.core.patch.GamePatchService
 import com.tyranor.next.core.game.model.GameTitleTags
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.game.model.filterGames
@@ -190,14 +194,11 @@ import com.tyranor.next.ui.common.isTabletScreen
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppTopBar
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.AppDialogSpec
 import com.tyranor.next.ui.common.LocalAppDialogHost
 import com.tyranor.next.ui.common.dialogListFixedHeight
 import com.tyranor.next.ui.common.dialogListHeight
-import com.tyranor.next.ui.common.LocalDialogExit
-import com.tyranor.next.ui.common.SplitEndsActionRow
 import com.tyranor.next.ui.common.TopBarIcon
 import com.tyranor.next.ui.common.CoachAnchor
 import com.tyranor.next.ui.common.coachAnchor
@@ -279,7 +280,8 @@ fun GameScreen(
     val scrapeTaskState by CoverScrapeTaskManager.state.collectAsStateWithLifecycle()
     // 「游戏盒」风格：点正中那一盒不弹抽屉，把它抽出来翻开（书架与书之间的交接）
     val cardStyle by AppSettingsStore.gameCardStyleState.collectSettingAsState()
-    val shelfBook = remember { ShelfBookStage() }
+    val shelfBookOpenSequence = rememberSaveable { mutableIntStateOf(0) }
+    val shelfBook = remember(shelfBookOpenSequence) { ShelfBookStage(shelfBookOpenSequence) }
 
     LaunchedEffect(libraryState.loaded, games, selectedGameUri, quickActions.targetUri) {
         if (!libraryState.loaded) return@LaunchedEffect
@@ -312,8 +314,8 @@ fun GameScreen(
     }
 
     // 扫描游戏库：每次按扫描目录全量重建，删除/改名/移动后的旧缓存条目会被清理。
+    // 忙碌时由 ViewModel 登记待补扫并在扫描/刮削结束后自动补发，页面不再自行轮询。
     fun scanLibrary() {
-        if (libraryState.scanning || scrapeTaskState.running) return
         onScanLibrary()
     }
 
@@ -328,7 +330,7 @@ fun GameScreen(
                                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                         )
                     }
-                    // 保存根目录后立即全量扫描
+                    // 保存根目录后立即全量扫描（忙时由 ViewModel 的待补扫兜底）
                     GameLibraryFacade.saveRoot(context, u)
                 }
                 scanLibrary()
@@ -363,7 +365,8 @@ fun GameScreen(
 
         // ===== 点击游戏卡片：底部抽屉栏（启动相关动作与设置/存档/补丁入口）；「游戏盒」风格换成翻开的书 =====
         selectedGame?.let { game ->
-            key(game.uri) {
+            val sequence = shelfBook.openSequence
+            key(game.uri, sequence) {
                 val onLaunchFileUpdated: (String, String?) -> Unit = { uri, name ->
                     val updater = onGameLaunchFileUpdated
                     if (updater != null) updater(uri, name) else replaceGame(game.copy(launchFile = name))
@@ -373,7 +376,10 @@ fun GameScreen(
                         game = game,
                         stage = shelfBook,
                         quickLaunched = libraryState.quickLaunch.any { it.uri == game.uri },
-                        onDismiss = { selectedGameUri = null },
+                        onDismiss = {
+                            // 旧窗口的关闭协程可能在新一轮点开后才收尾。
+                            if (shelfBook.openSequence == sequence) selectedGameUri = null
+                        },
                         onGameUpdated = { replaceGame(it) },
                         onGameCoverUpdated = onGameCoverUpdated,
                         onGameLaunchFileUpdated = onLaunchFileUpdated,
@@ -445,7 +451,7 @@ private fun GameLibraryContent(
     // 「添加游戏」分支流程：null=关闭；CHOICE=分支弹窗，PC/ANDROID=对应二级添加弹窗
     var addGameStep by rememberSaveable { mutableStateOf<AddGameStep?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
-    // 动效：扫描 / 刮削在忙时再点被拒绝 → 图标抖一下（只改绘制图层）
+    // 动效：扫描 / 刮削在忙时再点 → 图标抖一下并登记补扫（只改绘制图层）
     var scanRejects by remember { mutableIntStateOf(0) }
     var coverRejects by remember { mutableIntStateOf(0) }
     var showFilterSheet by rememberSaveable { mutableStateOf(false) }
@@ -561,9 +567,15 @@ private fun GameLibraryContent(
                                 iconContentDescription = stringResource(R.string.game_search_content_description),
                             )
                         }
-                        GameFilterActionIcon(conditions.isActive) {
-                            focusManager.clearFocus()
-                            showFilterSheet = true
+                        Box(
+                            Modifier.coachAnchor(isActive) {
+                                onCoachAnchorChanged(CoachAnchor.GAME_FILTER, it)
+                            },
+                        ) {
+                            GameFilterActionIcon(conditions.isActive) {
+                                focusManager.clearFocus()
+                                showFilterSheet = true
+                            }
                         }
                     }
                 }
@@ -617,7 +629,7 @@ private fun GameLibraryContent(
                         onCoachAnchorChanged(CoachAnchor.GAME_SCAN, it)
                     },
                 ) {
-                    // 扫描进行中：扫描图标缓缓呼吸；忙时再点被拒绝 → 抖一下
+                    // 扫描进行中：扫描图标缓缓呼吸；忙时再点 → 抖一下并登记补扫
                     Box(
                         Modifier
                             .shakeOnTrigger(scanRejects, amplitude = 4.dp)
@@ -748,6 +760,8 @@ private fun GameLibraryContent(
     when (addGameStep) {
         AddGameStep.CHOICE -> AddGameDialog(
             onDismiss = { addGameStep = null },
+            // 扫描添加直接走目录选择（SAF），无需二级弹窗：先关本弹窗再启动选择器
+            onAddFolder = { addGameStep = null; dirPickerLaunch() },
             onAddPc = { addGameStep = AddGameStep.PC },
             onAddAndroid = { addGameStep = AddGameStep.ANDROID },
         )
@@ -1359,11 +1373,14 @@ internal fun GameActions(
     val runtimeCapabilityRetryTitle = stringResource(R.string.runtime_capability_retry)
     val runtimeCapabilityUnavailableSummary = stringResource(R.string.runtime_capability_unavailable)
     val drawerOnlinePatchTitle = stringResource(R.string.game_online_patch)
+    val drawerGamePatchTitle = stringResource(R.string.game_dir_patch)
     val drawerEngineSettingsTitle = stringResource(R.string.settings_engine_settings)
     val drawerPrimaryColor = MaterialTheme.colorScheme.primary
     val saveFormatConvertedFormat = stringResource(R.string.save_format_converted_count)
     val saveFormatConvertedWithFailuresFormat = stringResource(R.string.save_format_converted_with_failures)
     val saveFormatConvertFailedMessage = stringResource(R.string.save_format_convert_failed)
+    val saveFormatNothingToConvertMessage = stringResource(R.string.save_format_convert_noop)
+    val saveFormatConvertSkippedFormat = stringResource(R.string.save_format_convert_skipped)
     val saveBusyEngineRunningMessage = stringResource(R.string.save_busy_engine_running)
 
     val completion = systemNnnLaunch.completion?.takeIf { it.uri == game.uri }
@@ -1460,6 +1477,8 @@ internal fun GameActions(
                         saveFormatConvertedWithFailuresFormat,
                         saveFormatConvertFailedMessage,
                         saveBusyEngineRunningMessage,
+                        saveFormatConvertSkippedFormat,
+                        saveFormatNothingToConvertMessage,
                     )
                     AppNotice.makeText(context, message, Toast.LENGTH_LONG, AppNotice.Kind.Info).show()
                 }
@@ -1474,7 +1493,7 @@ internal fun GameActions(
     // KRKR 与仍经 Winlator 的引擎（CatSystem2 / PC）支持启动文件切换；
     // YU-RIS 已由外置宿主直接吃游戏目录，启动文件对它没有意义。
     val launchFileRow = if (
-        game.engine == EngineType.KIRIKIRI ||
+        game.engine == EngineType.KIRIKIRI || game.engine == EngineType.XSYS4 ||
         (ExternalEmulatorRegistry.forEngine(game.engine)?.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL &&
             !ExternalEngineModuleRegistry.isExternalEngine(game.engine))
     ) {
@@ -1598,6 +1617,18 @@ internal fun GameActions(
                     kind = GameActionKind.Detail,
                     iconTint = drawerPrimaryColor,
                     onClick = { navigation.openDetail(GameDetailDestination.OnlinePatch) },
+                ),
+            )
+        }
+        if (GamePatchService.supports(game.engine)) {
+            add(
+                GameActionItem(
+                    key = "game_patch",
+                    title = drawerGamePatchTitle,
+                    icon = R.drawable.ic_sheet_patch,
+                    kind = GameActionKind.Detail,
+                    iconTint = drawerPrimaryColor,
+                    onClick = { navigation.openDetail(GameDetailDestination.GamePatch) },
                 ),
             )
         }
@@ -1824,7 +1855,9 @@ private fun CoverSourcePickerDialog(
                 }
             }
         },
-        confirmButton = { DialogTextButton(text = stringResource(R.string.common_cancel), onClick = onDismiss) },
+        actions = listOf(
+            DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = onDismiss),
+        ),
     )
 }
 
@@ -2126,57 +2159,31 @@ internal fun CoverSearchDialog(
             }
         }
     }
-    // 按钮行：一级「关闭 / 搜索」<-> 二级「返回 / 关闭」整行模糊替换，按钮不再原地跳位。
-    // 只有「关闭」随弹窗（书页）的退场控制器先退场再执行；「搜索」「返回」不关闭，不随退场
-    val actions: @Composable (Modifier, PaddingValues) -> Unit = { modifier, padding ->
-        BlurCrossfade(drillDown != null, modifier = modifier.fillMaxWidth()) { inDrillDown ->
+    val actionButtons: @Composable (Boolean) -> List<DialogActionButton> = { inDrillDown ->
+        listOf(
             if (inDrillDown) {
-                SplitEndsActionRow(
-                    modifier = Modifier.padding(padding),
-                    leading = {
-                        CompositionLocalProvider(LocalDialogExit provides null) {
-                            DialogTextButton(
-                                text = stringResource(R.string.common_back),
-                                enabled = !binding && !isClosing(),
-                                onClick = { if (!binding && !isClosing()) leaveDrillDown() },
-                            )
-                        }
-                    },
-                    trailing = {
-                        // 绑定进行中与遮罩/返回键一致禁用（等待语义见下方 Dialog 注释）
-                        DialogTextButton(
-                            text = stringResource(R.string.common_close),
-                            enabled = !binding && !isClosing(),
-                            onClick = ::dismiss,
-                        )
-                    },
+                DialogActionButton(
+                    text = stringResource(R.string.common_back),
+                    role = DialogActionRole.Primary,
+                    enabled = !binding && !isClosing(),
+                    onClick = { if (!binding && !isClosing()) leaveDrillDown() },
                 )
             } else {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(padding),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 绑定进行中与遮罩/返回键一致禁用（等待语义见下方 Dialog 注释）
-                    DialogTextButton(
-                        text = stringResource(R.string.common_close),
-                        enabled = !binding && !isClosing(),
-                        onClick = ::dismiss,
-                    )
-                    // 「搜索」<->「搜索中」文案模糊替换
-                    CompositionLocalProvider(LocalDialogExit provides null) {
-                        BlurCrossfade(searching, contentAlignment = Alignment.Center) { isSearching ->
-                            DialogTextButton(
-                                text = if (isSearching) stringResource(R.string.game_searching) else stringResource(R.string.game_search),
-                                enabled = canSearch && !isClosing(),
-                                onClick = { search() },
-                            )
-                        }
-                    }
-                }
-            }
-        }
+                DialogActionButton(
+                    text = stringResource(if (searching) R.string.game_searching else R.string.game_search),
+                    role = DialogActionRole.Primary,
+                    enabled = canSearch && !isClosing(),
+                    animateLabel = true,
+                    onClick = { search() },
+                )
+            },
+            DialogActionButton(
+                text = stringResource(R.string.common_close),
+                role = DialogActionRole.Cancel,
+                enabled = !binding && !isClosing(),
+                onClick = ::dismiss,
+            ),
+        )
     }
 
     if (overlay == null) {
@@ -2194,12 +2201,9 @@ internal fun CoverSearchDialog(
                         }
                     }
                 },
-                confirmButton = { actions(Modifier, PaddingValues(0.dp)) },
-                dismissButton = null,
-                buttonArrangement = Arrangement.End,
+                actions = actionButtons(drillDown != null),
                 textScrollEnabled = false,
                 dismissEnabled = !binding,
-                showButtonRow = true,
             ),
         )
         return
@@ -2294,10 +2298,15 @@ internal fun CoverSearchDialog(
                                     .padding(horizontal = 18.dp, vertical = 12.dp),
                                 GridCells.Adaptive(CoverSearchCandidateMinWidth),
                             )
-                            actions(
-                                Modifier.enterGamePanel(GameOverlay.CoverSearch, GamePanelPart.Actions),
-                                PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            )
+                            BlurCrossfade(
+                                drillDown != null,
+                                modifier = Modifier.limitDialogActionsHeight().enterGamePanel(GameOverlay.CoverSearch, GamePanelPart.Actions),
+                            ) { inDrillDown ->
+                                DialogActionButtons(
+                                    actions = actionButtons(inDrillDown),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
                         }
                         }
                     }
@@ -2478,12 +2487,15 @@ private fun coverSourcePickerSummary(source: String, enabled: Boolean, needsHika
 private fun LaunchFileDialog(
     game: ScanGame,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+    onConfirm: (String?) -> Unit,
 ) {
     val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var files by remember { mutableStateOf<List<String>>(emptyList()) }
     var selected by remember { mutableStateOf<String?>(null) }
+
+    val supportsAuto = game.engine == EngineType.XSYS4
+    val autoLabel = stringResource(R.string.game_launch_file_auto_summary)
 
     LaunchedEffect(game.uri) {
         val options = withContext(Dispatchers.IO) { EngineLauncher.launchFileOptions(context, game) }
@@ -2497,7 +2509,7 @@ private fun LaunchFileDialog(
         title = { Text(stringResource(R.string.game_launch_file), style = MaterialTheme.typography.titleMedium) },
         text = {
             // 加载中 / 空 / 列表 之间模糊替换（0 / 1 / 2）
-            BlurCrossfade(if (loading) 0 else if (files.isEmpty()) 1 else 2) { pane ->
+            BlurCrossfade(if (loading) 0 else if (files.isEmpty() && !supportsAuto) 1 else 2) { pane ->
             when (pane) {
                 0 -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
                     DelayedProgress { CircularProgressIndicator() }
@@ -2512,6 +2524,13 @@ private fun LaunchFileDialog(
                         modifier = Modifier.fillMaxWidth().dialogListFixedHeight(260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (supportsAuto) item {
+                            com.tyranor.next.ui.common.AppRadioRow(
+                                selected = selected == null,
+                                label = autoLabel,
+                                onClick = { selected = null },
+                            )
+                        }
                         lazyItemsIndexed(
                             files,
                             key = { _, name -> name },
@@ -2529,19 +2548,19 @@ private fun LaunchFileDialog(
             }
             }
         },
-        confirmButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(R.string.common_confirm),
-                enabled = selected != null,
-                onClick = { selected?.let(onConfirm) },
-            )
-        },
-        dismissButton = {
-            DialogTextButton(
+                role = DialogActionRole.Primary,
+                enabled = !loading && (supportsAuto || selected != null),
+                onClick = { onConfirm(selected) },
+            ),
+            DialogActionButton(
                 text = stringResource(R.string.common_cancel),
+                role = DialogActionRole.Cancel,
                 onClick = onDismiss,
-            )
-        },
+            ),
+        ),
     )
 }
 
@@ -3358,6 +3377,8 @@ internal fun EngineType.coverColor(): Color = when (this) {
     EngineType.IMPACTO -> Color(0xFFB3123A)
     EngineType.EASYRPG -> Color(0xFF1B7A43)
     EngineType.SHIINARIO -> Color(0xFF5E477E)
+    EngineType.AGE -> Color(0xFF4B5B9A)
+    EngineType.MINORI -> Color(0xFF396B8C)
     EngineType.RUNTIME_MODULE -> Color(0xFF5C6BC0)
     EngineType.PSP -> Color(0xFF6D4C9F)
     EngineType.NINTENDO_SWITCH -> Color(0xFFD32F2F)

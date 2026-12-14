@@ -1,14 +1,15 @@
 package com.tyranor.next.core.settings
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
+import java.io.File
 import com.core.engine.EnginePrefs
 import com.core.engine.LaunchContract
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.engine.external.WinlatorContract
 import com.tyranor.runtime.systemnnn.SystemNnnHost
-import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 /**
@@ -185,10 +186,11 @@ object EngineSettingsStore {
     const val KEY_YURIS_SAVE_CODEC = "yuris_save_codec"
     const val KEY_YURIS_PATCH = "yuris_patch"
     const val KEY_YURIS_FONT_FILE = "yuris_font_file"
-    // 旧版全局翻译项：翻译已改为单游戏覆盖（见 PerGameSettingsStore.F_YURIS_TRANSLATE*），
-    // 这里只为在 saveYuris / resetYuris 时清掉历史值而保留，本身不再读写。
-    const val KEY_YURIS_TRANSLATE = "yuris_translate"
-    const val KEY_YURIS_TRANSLATE_FILE = "yuris_translate_file"
+    const val KEY_YURIS_COMPAT_MODE = "yuris_compat_mode"
+    const val KEY_YURIS_FONT_LOCK = "yuris_font_lock"
+    // 旧版全局翻译键（翻译功能已移除）：仅用于保存 / 重置时清掉历史值。
+    private const val LEGACY_KEY_YURIS_TRANSLATE = "yuris_translate"
+    private const val LEGACY_KEY_YURIS_TRANSLATE_FILE = "yuris_translate_file"
     const val KEY_YURIS_SHOW_FPS = "yuris_show_fps"
     const val KEY_YURIS_SHOW_VERSION = "yuris_show_version"
     const val KEY_YURIS_BILINEAR_SCALE = "yuris_bilinear_scale"
@@ -215,6 +217,9 @@ object EngineSettingsStore {
     // MV 的三条链路不读这两项（见 docs/RPGMaker-MZ-移植实施方案.md 阶段 C/D）。
     const val KEY_RPG_EFFEKSEER_MODE = "rpg_effekseer_mode"
     const val KEY_RPG_AUDIO_STREAMING = "rpg_audio_streaming"
+    // MV/MZ 的 v2 会话通用：Steam 客户端兼容。默认关，打开后只影响该会话的游戏脚本
+    // 加载阶段，见 engine assets rpgmaker/__steam_compat.js。
+    const val KEY_RPG_STEAM_COMPAT = "rpg_steam_compat"
 
     // RPG Maker RGSS 外置模块（settings extra 的 rpg 节，键名与 RPGM 插件 MKXPConfigurationParser 一致）
     const val KEY_RPG_USE_RUBY18 = "rpg_use_ruby18"
@@ -356,6 +361,10 @@ object EngineSettingsStore {
     const val RPG_MV_V2 = "v2"
     const val RPG_MZ_V2 = "v2"
 
+    /** MV / MZ 引擎版本未设置或存值非法时的默认值（显示名 TynMV-0.2 / TynMZ-0.2）。 */
+    const val RPG_MV_VERSION_DEFAULT = RPG_MV_V2
+    const val RPG_MZ_VERSION_DEFAULT = RPG_MZ_V2
+
     /**
      * MZ 的 Effekseer 闸门取值域。`auto` 按 WebView 的 Chromium 主版本判定（< 124 关闭），
      * `on` / `off` 是手动逃生口——阈值来自单方记录，是本计划最大的不确定项，
@@ -369,6 +378,15 @@ object EngineSettingsStore {
     /** MZ 音频流式解码默认开：长 BGM 不走整段 decodeAudioData（慢机上会 20s+ 才出声）。 */
     const val RPG_AUDIO_STREAMING_DEFAULT = true
     // 与 PerGameSettingsStore.F_RPG_* 同名，分属不同 prefs 文件（yukihub_prefs vs tyranor_game_overrides）
+
+    /**
+     * Steam 客户端兼容默认关（仅 MV v2 / MZ v2 会话生效）。
+     *
+     * 打开后宿主会在该会话的 Boot 阶段模拟 Steam 桌面环境（greenworks 替身 +
+     * `Utils.isNwjs()` 暂为 true），属于会改变游戏可见行为的兼容开关，故默认关闭。
+     */
+    const val RPG_STEAM_COMPAT_DEFAULT = false
+
     // Ren'Py 版本取值常量
     const val RENPY_AUTO = "auto"
     const val RENPY_85 = "8.5"
@@ -455,9 +473,15 @@ object EngineSettingsStore {
     val YURIS_PATCHES: Set<String> =
         linkedSetOf(YURIS_PATCH_AUTO, "original", "gbk", "big5", "cp949", "cp1252", "tunnel", "utf8")
 
+    const val YURIS_COMPAT_AUTO = "auto"
+    const val YURIS_COMPAT_STRICT = "strict"
+    const val YURIS_COMPAT_LOOSE = "loose"
+    val YURIS_COMPAT_MODES: Set<String> =
+        linkedSetOf(YURIS_COMPAT_AUTO, YURIS_COMPAT_STRICT, YURIS_COMPAT_LOOSE)
+
     const val YURIS_FPS_DEFAULT = 60
     val YURIS_FPS_RANGE: IntRange = 30..120
-    const val YURIS_FONT_MAX_LENGTH = 1024
+    const val YURIS_FONT_MAX_LENGTH = 4096
 
     // Siglus 语言取值常量（auto 不设置 SIGLUS_LANGUAGE，保持引擎默认 JP）
     const val SIGLUS_LANGUAGE_AUTO = "auto"
@@ -544,9 +568,10 @@ object EngineSettingsStore {
     )
 
     // System4 文本编码（sjis = 日文版默认，gbk = 中文版）
+    const val XSYS4_ENCODING_AUTO = "auto"
     const val XSYS4_ENCODING_SJIS = "sjis"
     const val XSYS4_ENCODING_GBK = "gbk"
-    val XSYS4_ENCODING_VALUES: Set<String> = linkedSetOf(XSYS4_ENCODING_SJIS, XSYS4_ENCODING_GBK)
+    val XSYS4_ENCODING_VALUES: Set<String> = linkedSetOf(XSYS4_ENCODING_AUTO, XSYS4_ENCODING_SJIS, XSYS4_ENCODING_GBK)
 
     // System4 手柄取值（auto 不传 --joypad，交由引擎默认）
     const val XSYS4_JOYPAD_AUTO = "auto"
@@ -677,6 +702,17 @@ object EngineSettingsStore {
 
     private fun onsPrefs(context: Context) =
         context.applicationContext.getSharedPreferences("onsyuri", Context.MODE_PRIVATE)
+
+    /**
+     * 后台预热独立 prefs 文件（只触发 `getSharedPreferences` 的异步加载，不读写内容）。
+     *
+     * `onsyuri` 在进程内第一次被访问时，第一个读它的线程要等整份 XML 解析完成；而引擎设置页
+     * 在组合期同步读 `gameargs`（`loadOns`），首访就会在首帧上付这笔磁盘 + 解析成本。
+     * 启动的后台初始化提前触发同一份加载后，页面首帧那次读取只是内存查表，取值与加载时机无关。
+     */
+    fun prewarmLazyPreferences(context: Context) {
+        onsPrefs(context)
+    }
 
     // ---------- KRKR ----------
     fun getKrEngineVersion(c: Context): String =
@@ -862,7 +898,10 @@ object EngineSettingsStore {
             o.sharpness = j.optBoolean("sharpness", o.sharpness)
             o.sharpnessValue = j.optString("sharpness_value", o.sharpnessValue)
             o.encoding = normalizeEncoding(j.optString("encoding", o.encoding))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
+            AppDiagnostics.record(AppDiagnosticOperation.SETTINGS, "READ_ONS", error = t, warning = true)
             // 解析失败用默认值
         }
         return o
@@ -1078,11 +1117,11 @@ object EngineSettingsStore {
     fun setXs4ScopedSaveDir(c: Context, b: Boolean) =
         prefs(c).edit().putBoolean(KEY_XSYS4_SCOPED_SAVE_DIR, b).apply()
     fun getXs4Encoding(c: Context): String =
-        normalizeXs4Encoding(prefs(c).getString(KEY_XSYS4_ENCODING, XSYS4_ENCODING_SJIS))
+        normalizeXs4Encoding(prefs(c).getString(KEY_XSYS4_ENCODING, XSYS4_ENCODING_AUTO))
     fun setXs4Encoding(c: Context, v: String) =
         prefs(c).edit().putString(KEY_XSYS4_ENCODING, normalizeXs4Encoding(v)).apply()
     fun normalizeXs4Encoding(v: String?): String =
-        v?.trim()?.lowercase()?.takeIf { it in XSYS4_ENCODING_VALUES } ?: XSYS4_ENCODING_SJIS
+        v?.trim()?.lowercase()?.takeIf { it in XSYS4_ENCODING_VALUES } ?: XSYS4_ENCODING_AUTO
     fun getXs4FontGothicPath(c: Context): String =
         normalizeXs4FontPath(prefs(c).getString(KEY_XSYS4_FONT_GOTHIC_PATH, ""))
     fun setXs4FontGothicPath(c: Context, v: String?) =
@@ -1124,14 +1163,7 @@ object EngineSettingsStore {
     )
 
     fun loadWinlator(c: Context): Winlator = withWinlatorPrefs(c) { p ->
-        try {
-            cleanupLegacyWinlatorKeys(p)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            runCatching { Log.w("EngineSettingsStore", "Failed to clean up legacy Winlator settings", e) }
-        }
-        // 清理失败时使用容器默认值，避免设置草稿重新保存同名旧值。
+        // 组合期间只读。首次保存前，同名旧键按容器默认值解析，避免把旧值写回新配置。
         val legacyPending = p.getInt(KEY_WINLATOR_LEGACY_CLEANED, 0) < WINLATOR_LEGACY_CLEAN_VERSION
         val d = Winlator()
         Winlator(
@@ -1153,22 +1185,11 @@ object EngineSettingsStore {
         )
     }
 
-    fun cleanupLegacyWinlatorKeys(c: Context) = withWinlatorPrefs(c) { p ->
-        cleanupLegacyWinlatorKeys(p)
-    }
-
-    /** 标记与旧键在同一次编辑中更新；首次读取、保存和显式清理使用同一把锁。 */
+    /** 读取和保存使用同一把锁，迁移与首次保存一起提交。 */
     private inline fun <T> withWinlatorPrefs(c: Context, access: (SharedPreferences) -> T): T =
         synchronized(winlatorPrefsLock) {
             access(prefs(c))
         }
-
-    private fun cleanupLegacyWinlatorKeys(p: SharedPreferences) {
-        if (p.getInt(KEY_WINLATOR_LEGACY_CLEANED, 0) >= WINLATOR_LEGACY_CLEAN_VERSION) return
-        val editor = p.edit()
-        removeLegacyWinlatorKeys(editor)
-        editor.apply()
-    }
 
     private fun removeLegacyWinlatorKeys(editor: SharedPreferences.Editor) {
         WINLATOR_LEGACY_KEYS.forEach(editor::remove)
@@ -1263,11 +1284,11 @@ object EngineSettingsStore {
 
     // ---------- RPG Maker MV / MZ ----------
     fun getRpgMvEngineVersion(c: Context): String =
-        normalizeRpgMv(prefs(c).getString(KEY_RPG_MV_ENGINE_VERSION, RPG_MV_V0))
+        normalizeRpgMv(prefs(c).getString(KEY_RPG_MV_ENGINE_VERSION, RPG_MV_VERSION_DEFAULT))
     fun setRpgMvEngineVersion(c: Context, v: String) =
         prefs(c).edit().putString(KEY_RPG_MV_ENGINE_VERSION, normalizeRpgMv(v)).apply()
     fun getRpgMzEngineVersion(c: Context): String =
-        normalizeRpgMz(prefs(c).getString(KEY_RPG_MZ_ENGINE_VERSION, RPG_MZ_V0))
+        normalizeRpgMz(prefs(c).getString(KEY_RPG_MZ_ENGINE_VERSION, RPG_MZ_VERSION_DEFAULT))
     fun setRpgMzEngineVersion(c: Context, v: String) =
         prefs(c).edit().putString(KEY_RPG_MZ_ENGINE_VERSION, normalizeRpgMz(v)).apply()
 
@@ -1281,18 +1302,23 @@ object EngineSettingsStore {
     fun setRpgAudioStreaming(c: Context, b: Boolean) =
         prefs(c).edit().putBoolean(KEY_RPG_AUDIO_STREAMING, b).apply()
 
+    fun isRpgSteamCompat(c: Context): Boolean =
+        prefs(c).getBoolean(KEY_RPG_STEAM_COMPAT, RPG_STEAM_COMPAT_DEFAULT)
+    fun setRpgSteamCompat(c: Context, b: Boolean) =
+        prefs(c).edit().putBoolean(KEY_RPG_STEAM_COMPAT, b).apply()
+
     private fun normalizeRpgMv(v: String?): String = when (v?.trim()?.lowercase()) {
         RPG_MV_V1 -> RPG_MV_V1
         RPG_MV_V2 -> RPG_MV_V2
         RPG_MV_V0 -> RPG_MV_V0
-        else -> RPG_MV_V0
+        else -> RPG_MV_VERSION_DEFAULT
     }
 
     private fun normalizeRpgMz(v: String?): String = when (v?.trim()?.lowercase()) {
         RPG_MZ_V1 -> RPG_MZ_V1
         RPG_MZ_V2 -> RPG_MZ_V2
         RPG_MZ_V0 -> RPG_MZ_V0
-        else -> RPG_MZ_V0
+        else -> RPG_MZ_VERSION_DEFAULT
     }
 
     /** Effekseer 模式：未知值一律归 `auto`，不让下拉之外的脏值一路带到宿主。 */
@@ -1629,6 +1655,16 @@ object EngineSettingsStore {
         prefs(context).edit().putString(godotSettingsKey(engine), settings.toJson().toString()).apply()
     }
 
+    private const val KEY_MINORI_SETTINGS = "minori_settings"
+
+    fun loadMinori(context: Context): MinoriSettings =
+        MinoriSettings.fromStoredJson(prefs(context).getString(KEY_MINORI_SETTINGS, null))
+            .withFallback(MinoriSettings.Defaults)
+
+    fun saveMinori(context: Context, settings: MinoriSettings) {
+        prefs(context).edit().putString(KEY_MINORI_SETTINGS, settings.toJson().toString()).apply()
+    }
+
     private const val KEY_SHIINARIO_SETTINGS = "shiinario_settings"
 
     fun loadShiinaRio(context: Context): ShiinaRioSettings =
@@ -1637,6 +1673,16 @@ object EngineSettingsStore {
 
     fun saveShiinaRio(context: Context, settings: ShiinaRioSettings) {
         prefs(context).edit().putString(KEY_SHIINARIO_SETTINGS, settings.toJson().toString()).apply()
+    }
+
+    private const val KEY_AGE_SETTINGS = "age_settings"
+
+    fun loadAge(context: Context): AgeSettings =
+        AgeSettings.fromStoredJson(prefs(context).getString(KEY_AGE_SETTINGS, null))
+            .withFallback(AgeSettings.Defaults)
+
+    fun saveAge(context: Context, settings: AgeSettings) {
+        prefs(context).edit().putString(KEY_AGE_SETTINGS, settings.toJson().toString()).apply()
     }
 
     // ---------- MAGES.（impacto）外置宿主 ----------
@@ -1729,9 +1775,8 @@ object EngineSettingsStore {
     )
 
     /**
-     * YU-RIS 外置宿主配置节。字段与 `EXTRA_SETTINGS` JSON 键不是一一对应：JSON 是扁平 17 键，
-     * 布尔 [Yuris.translate] 与 [Yuris.translateFile] 合并下发为同一个字符串键 `translate`
-     * （空串 = 关闭），映射见 `YurisExternalEngineModule.buildSettingsJson`。
+     * YU-RIS 外置宿主配置节。字段与 `EXTRA_SETTINGS` JSON 键一一对应（扁平 18 键），
+     * 映射见 `YurisExternalEngineModule.buildSettingsJson`。
      */
     data class Yuris(
         var fps: Int = YURIS_FPS_DEFAULT,
@@ -1740,12 +1785,12 @@ object EngineSettingsStore {
         var movieBackend: String = YURIS_MOVIE_BACKEND_AUTO,
         var saveCodec: String = YURIS_SAVE_CODEC_AUTO,
         var patch: String = YURIS_PATCH_AUTO,
-        /** 已导入到应用私有目录的字体文件绝对路径；空 = 内置字体。 */
+        /** 数据兼容模式：auto（先严格、失败再宽松）/ strict / loose。 */
+        var compatMode: String = YURIS_COMPAT_AUTO,
+        /** 强制字体：所选字体覆盖存档 / 脚本的字体选择（内核默认开启）。 */
+        var fontLock: Boolean = true,
+        /** 字体文件绝对路径（YU-RIS 为宿主可读的原始共享存储路径）；空 = 未选择字体。 */
         var fontFile: String = "",
-        /** 运行时翻译开关；打开时 [translateFile] 必须非空。 */
-        var translate: Boolean = false,
-        /** 已导入到应用私有目录的翻译文件绝对路径（保留用户选择的文件名；宿主侧固定复制为 translate.json）。 */
-        var translateFile: String = "",
         var showFps: Boolean = true,
         var showVersion: Boolean = true,
         var bilinearScale: Boolean = true,
@@ -1762,6 +1807,7 @@ object EngineSettingsStore {
         KEY_YURIS_BILINEAR_SCALE, KEY_YURIS_FONT_FALLBACK,
         KEY_YURIS_PREFETCH, KEY_YURIS_SNAPSHOT_DEFER, KEY_YURIS_DEBUG_LOG,
         KEY_YURIS_MOUSE_MODE, KEY_YURIS_AUDIO,
+        KEY_YURIS_FONT_LOCK,
     )
 
     private val YURIS_INT_KEYS = listOf(KEY_YURIS_FPS)
@@ -1769,6 +1815,7 @@ object EngineSettingsStore {
     private val YURIS_STRING_KEYS = listOf(
         KEY_YURIS_BACKEND, KEY_YURIS_GPU_BACKEND, KEY_YURIS_MOVIE_BACKEND,
         KEY_YURIS_SAVE_CODEC, KEY_YURIS_PATCH, KEY_YURIS_FONT_FILE,
+        KEY_YURIS_COMPAT_MODE,
     )
 
     private val EASYRPG_BOOL_KEYS = listOf(
@@ -1832,7 +1879,9 @@ object EngineSettingsStore {
             movieBackend = normalizeYurisMovieBackend(p.getString(KEY_YURIS_MOVIE_BACKEND, null)),
             saveCodec = normalizeYurisSaveCodec(p.getString(KEY_YURIS_SAVE_CODEC, null)),
             patch = normalizeYurisPatch(p.getString(KEY_YURIS_PATCH, null)),
-            fontFile = normalizeYurisPath(p.getString(KEY_YURIS_FONT_FILE, null)),
+            compatMode = normalizeYurisCompatMode(p.getString(KEY_YURIS_COMPAT_MODE, null)),
+            fontLock = p.getBoolean(KEY_YURIS_FONT_LOCK, d.fontLock),
+            fontFile = sanitizeYurisFontPath(c, normalizeYurisPath(p.getString(KEY_YURIS_FONT_FILE, null))),
             showFps = p.getBoolean(KEY_YURIS_SHOW_FPS, d.showFps),
             showVersion = p.getBoolean(KEY_YURIS_SHOW_VERSION, d.showVersion),
             bilinearScale = p.getBoolean(KEY_YURIS_BILINEAR_SCALE, d.bilinearScale),
@@ -1853,9 +1902,11 @@ object EngineSettingsStore {
             putString(KEY_YURIS_MOVIE_BACKEND, normalizeYurisMovieBackend(s.movieBackend))
             putString(KEY_YURIS_SAVE_CODEC, normalizeYurisSaveCodec(s.saveCodec))
             putString(KEY_YURIS_PATCH, normalizeYurisPatch(s.patch))
+            putString(KEY_YURIS_COMPAT_MODE, normalizeYurisCompatMode(s.compatMode))
+            putBoolean(KEY_YURIS_FONT_LOCK, s.fontLock)
             putString(KEY_YURIS_FONT_FILE, normalizeYurisPath(s.fontFile))
-            remove(KEY_YURIS_TRANSLATE)
-            remove(KEY_YURIS_TRANSLATE_FILE)
+            remove(LEGACY_KEY_YURIS_TRANSLATE)
+            remove(LEGACY_KEY_YURIS_TRANSLATE_FILE)
             putBoolean(KEY_YURIS_SHOW_FPS, s.showFps)
             putBoolean(KEY_YURIS_SHOW_VERSION, s.showVersion)
             putBoolean(KEY_YURIS_BILINEAR_SCALE, s.bilinearScale)
@@ -1874,9 +1925,8 @@ object EngineSettingsStore {
         YURIS_BOOL_KEYS.forEach(editor::remove)
         YURIS_INT_KEYS.forEach(editor::remove)
         YURIS_STRING_KEYS.forEach(editor::remove)
-        // 旧版全局翻译键不在上面三组里，单独清，避免重置后残留历史值。
-        editor.remove(KEY_YURIS_TRANSLATE)
-        editor.remove(KEY_YURIS_TRANSLATE_FILE)
+        editor.remove(LEGACY_KEY_YURIS_TRANSLATE)
+        editor.remove(LEGACY_KEY_YURIS_TRANSLATE_FILE)
         editor.apply()
     }
 
@@ -1898,9 +1948,53 @@ object EngineSettingsStore {
     fun normalizeYurisPatch(v: String?): String =
         normalizeAllowed(v, YURIS_PATCHES, YURIS_PATCH_AUTO)
 
-    /** 字体 / 翻译文件路径：仅裁剪与限长，是否存在由导入与启动准备阶段检查。 */
-    fun normalizeYurisPath(v: String?): String =
-        v?.trim()?.take(YURIS_FONT_MAX_LENGTH) ?: ""
+    fun normalizeYurisCompatMode(v: String?): String =
+        normalizeAllowed(v, YURIS_COMPAT_MODES, YURIS_COMPAT_AUTO)
+
+    /** 字体文件路径：去首尾空白并按长度限长（不劈开代理对）；是否存在/可读由使用方负责。 */
+    fun normalizeYurisPath(v: String?): String {
+        val value = v?.trim() ?: return ""
+        if (value.length <= YURIS_FONT_MAX_LENGTH) return value
+        var end = YURIS_FONT_MAX_LENGTH
+        if (value[end - 1].isHighSurrogate()) end--
+        return value.substring(0, end)
+    }
+
+    /**
+     * 清理旧版 YU-RIS 私有字体路径：旧版把导入字体复制到应用私有 `filesDir/fonts`，
+     * 升级后宿主读不到，这些路径按「未选择」（空串）处理，避免带旧字体的游戏启动失败；
+     * null（跟随全局）保持 null。共享存储限制由导入侧（`resolveYurisFontPath`）保证，
+     * 这里只做旧值自愈。
+     *
+     * 对值做 canonical 确认（兼容 `/var` → `/private/var`、`/data/data` → `/data/user/0`
+     * 等前缀差异）；`canonicalPath` 失败（如未授予共享存储权限）时保留原值，避免误清。
+     */
+    internal fun sanitizeYurisFontPath(fontsDir: File, path: String?): String? {
+        if (path == null) return null
+        val value = path.trim()
+        if (value.isEmpty()) return ""
+        val root = try {
+            fontsDir.canonicalPath
+        } catch (_: Exception) {
+            return value
+        }
+        val candidate = try {
+            File(value).canonicalPath
+        } catch (_: Exception) {
+            return value
+        }
+        return if (candidate == root || candidate.startsWith(root + File.separator)) "" else value
+    }
+
+    /**
+     * [sanitizeYurisFontPath] 的 Context 版：非空输入总得到非空结果。
+     * `filesDir` 不可用（测试替身等）时原样保留，不做旧值清理。
+     */
+    fun sanitizeYurisFontPath(context: Context, path: String): String = try {
+        sanitizeYurisFontPath(File(context.filesDir, "fonts"), path).orEmpty()
+    } catch (_: Exception) {
+        path
+    }
 
     /** 仅重置 easyRpg 节，其余引擎设置不动。 */
     fun resetEasyRpg(c: Context) {

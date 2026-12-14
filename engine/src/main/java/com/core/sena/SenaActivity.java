@@ -1,5 +1,8 @@
 package com.core.sena;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticTermination;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,11 +17,13 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.core.engine.EnginePlayerOrientation;
 import com.core.engine.EngineSessionRegistry;
+import com.core.engine.EngineStartupOverlay;
 import com.core.engine.EngineThemeColors;
 import com.core.engine.EngineUiText;
 import com.core.engine.LaunchContract;
@@ -32,11 +37,27 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
     private static final long FRAME_INTERVAL_MS = 16L;
     private static final float MAX_STEP_MS = 250f;
     private static final long BACK_EXIT_WINDOW_MS = 2_000L;
+    private static final long FIRST_FRAME_TIMEOUT_NS = 120_000_000_000L;
     private static final long FRAME_WARNING_NS = 5_000_000_000L;
     private static final int NO_TOUCH = -1;
 
     private long handle;
+    private FrameLayout root;
+    private FrameLayout gameContent;
     private SenaFrameView view;
+    private EngineStartupOverlay loadingOverlay;
+    private OneShotPreDrawListener startupPreDraw;
+    private final Runnable onStartupDrawn = () -> {
+        startupDrawn = true;
+        maybeInitializeEngine();
+    };
+    private final Runnable onFirstGameFrameDrawn = this::onFirstGameFrameDrawn;
+    private boolean resumed;
+    private boolean startupDrawn;
+    private boolean initializationAttempted;
+    private boolean startupFailed;
+    private Runnable startupFailureListener;
+    private long firstFrameRemainingNanos = FIRST_FRAME_TIMEOUT_NS;
     private SenaMessageBox messageBox;
     private SenaInputSink input;
     private InputRemapController remap;
@@ -54,49 +75,71 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState);
         super.onCreate(savedInstanceState);
-        Intent intent = getIntent();
-        if (!LaunchContract.LAUNCH_MODE_SOFTPAL.equals(
-                intent.getStringExtra(LaunchContract.LAUNCH_MODE))) {
-            finishWith(R.string.sena_host_invalid_launch);
-            return;
-        }
-        String gameRoot = gameRootOf(intent);
-        if (gameRoot == null || gameRoot.isEmpty()) {
-            finishWith(R.string.sena_host_create_failed);
-            return;
-        }
-        String library = NativeRuntimePack.libraryPath(this, NativeRuntimePack.PACK_SENA, "libsena.so");
-        if (library == null) {
-            finishWith(R.string.sena_host_library_missing);
-            return;
-        }
-        String nls = valueOrDefault(intent.getStringExtra(LaunchContract.EXTRA_SENA_NLS), "sjis");
-        String lang = valueOrDefault(intent.getStringExtra(LaunchContract.EXTRA_SENA_LANG), "jp");
-        boolean integerScale = intent.getBooleanExtra(LaunchContract.EXTRA_SENA_INTEGER_SCALE, false);
-        debug = intent.getBooleanExtra(LaunchContract.EXTRA_SENA_DEBUG, false);
-
-        NativeSena.nativeSetEngineLibraryPath(library);
-        if (!NativeSena.nativeInitAndroidContext(getApplicationContext())) {
-            Log.w(TAG, "initAndroidContext failed; audio may be unavailable");
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             getWindow().getAttributes().layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
+        gameContent = new FrameLayout(this);
         view = new SenaFrameView(this);
-        view.setIntegerScale(integerScale);
-        root.addView(view, new FrameLayout.LayoutParams(
+        view.setIntegerScale(getIntent().getBooleanExtra(LaunchContract.EXTRA_SENA_INTEGER_SCALE, false));
+        view.setFirstFrameDrawnListener(onFirstGameFrameDrawn);
+        view.setOnTouchListener(this::onTouch);
+        gameContent.addView(view, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(gameContent, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        loadingOverlay = new EngineStartupOverlay(this);
+        loadingOverlay.attachTo(root);
         setContentView(root);
+        installBackHandling();
 
-        int width = getResources().getDisplayMetrics().widthPixels;
-        int height = getResources().getDisplayMetrics().heightPixels;
-        handle = NativeSena.nativeCreate(gameRoot, nls, lang, width, height);
+        // Let the loading view draw before synchronous native initialization on the host thread.
+        startupPreDraw = OneShotPreDrawListener.add(root, () -> root.post(onStartupDrawn));
+    }
+
+    private void maybeInitializeEngine() {
+        if (!startupDrawn || !resumed || initializationAttempted || isFinishing() || isDestroyed()) return;
+        initializationAttempted = true;
+        Intent intent = getIntent();
+        if (!LaunchContract.LAUNCH_MODE_SOFTPAL.equals(
+                intent.getStringExtra(LaunchContract.LAUNCH_MODE))) {
+            failStartup(R.string.sena_host_invalid_launch, EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID);
+            return;
+        }
+        String gameRoot = gameRootOf(intent);
+        if (gameRoot == null || gameRoot.isEmpty()) {
+            failStartup(R.string.sena_host_create_failed, EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID);
+            return;
+        }
+        String library = NativeRuntimePack.libraryPath(this, NativeRuntimePack.PACK_SENA, "libsena.so");
+        if (library == null) {
+            failStartup(R.string.sena_host_library_missing, EngineHostDiagnostic.ENGINE_LIBRARY_UNAVAILABLE);
+            return;
+        }
+        String nls = valueOrDefault(intent.getStringExtra(LaunchContract.EXTRA_SENA_NLS), "sjis");
+        String lang = valueOrDefault(intent.getStringExtra(LaunchContract.EXTRA_SENA_LANG), "jp");
+        debug = intent.getBooleanExtra(LaunchContract.EXTRA_SENA_DEBUG, false);
+
+        int width = view.getWidth();
+        int height = view.getHeight();
+        try {
+            NativeSena.nativeSetEngineLibraryPath(library);
+            if (!NativeSena.nativeInitAndroidContext(getApplicationContext())) {
+                EngineHostDiagnostic.ENGINE_AUDIO_INITIALIZATION_FAILED.record(this);
+                Log.w(TAG, "initAndroidContext failed; audio may be unavailable");
+            }
+            handle = NativeSena.nativeCreate(gameRoot, nls, lang, width, height);
+        } catch (LinkageError failure) {
+            Log.e(TAG, "Unable to load the Sena JNI bridge", failure);
+            failStartup(R.string.sena_host_library_missing, EngineHostDiagnostic.ENGINE_LIBRARY_UNAVAILABLE);
+            return;
+        }
         if (handle == 0) {
-            finishWith(R.string.sena_host_create_failed);
+            failStartup(R.string.sena_host_create_failed, EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED);
             return;
         }
         EngineSessionRegistry.record(this, EngineSessionRegistry.HOST_SENA, gameRoot);
@@ -104,17 +147,23 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
         NativeSena.nativeSetMessageboxCallback(handle, messageBox);
         input = new SenaInputSink(this);
         String gameId = valueOrDefault(intent.getStringExtra(LaunchContract.ROOT_URI), gameRoot);
-        remap = InputRemapController.Companion.install(this, root, gameId,
+        remap = InputRemapController.Companion.install(this, gameContent, gameId,
                 EngineThemeColors.fromIntent(intent), input, false);
-        view.setOnTouchListener(this::onTouch);
+        Log.i(TAG, "create ok root=" + gameRoot + " nls=" + nls + " lang=" + lang
+                + " size=" + width + "x" + height);
+        resumeEngine();
+    }
+
+    private void installBackHandling() {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                if (remap != null && remap.handleBack()) {
+                if (remap != null && !isStartupScreenVisible() && remap.handleBack()) {
                     lastBackMs = 0L;
                     return;
                 }
                 long now = SystemClock.uptimeMillis();
                 if (lastBackMs != 0L && now - lastBackMs <= BACK_EXIT_WINDOW_MS) {
+                    userRequestedExit = true;
                     finish();
                     return;
                 }
@@ -122,9 +171,12 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
                 toast(R.string.engine_fb_back_again_to_exit, Toast.LENGTH_SHORT);
             }
         });
-        immersive();
-        Log.i(TAG, "create ok root=" + gameRoot + " nls=" + nls + " lang=" + lang
-                + " size=" + width + "x" + height);
+    }
+
+    private void onFirstGameFrameDrawn() {
+        if (isFinishing() || isDestroyed() || startupFailed) return;
+        Log.i(TAG, "first game frame drawn");
+        loadingOverlay.reveal();
     }
 
     private void immersive() {
@@ -159,9 +211,26 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
                 intent.getStringExtra(LaunchContract.GAME_PATH));
     }
 
-    private void finishWith(int stringRes) {
-        toast(stringRes, Toast.LENGTH_LONG);
-        finish();
+    public boolean hasStartupFailed() {
+        return startupFailed;
+    }
+
+    public void setStartupFailureListener(Runnable listener) {
+        startupFailureListener = listener;
+    }
+
+    private boolean isStartupScreenVisible() {
+        return loadingOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    private boolean userRequestedExit;
+
+    private void failStartup(int stringRes, EngineHostDiagnostic diagnostic) {
+        startupFailed = true;
+        running = false;
+        if (handle != 0) NativeSena.nativeSetAudioPaused(handle, true);
+        loadingOverlay.fail(stringRes == 0 ? null : EngineUiText.get(this, stringRes), diagnostic);
+        if (startupFailureListener != null) startupFailureListener.run();
     }
 
     private void toast(int stringRes, int duration) {
@@ -173,7 +242,9 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
         super.onNewIntent(intent);
         // singleInstance keeps the original game, settings, and playtime session.
         String requestedRoot = gameRootOf(intent);
-        if (requestedRoot != null && !requestedRoot.equals(gameRootOf(getIntent()))) {
+        boolean rejected = requestedRoot != null && !requestedRoot.equals(gameRootOf(getIntent()));
+        EngineHostDiagnostic.recordAdmission(intent, rejected);
+        if (rejected) {
             toast(R.string.engine_another_game_running, Toast.LENGTH_SHORT);
         }
     }
@@ -188,9 +259,15 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
     protected void onResume() {
         super.onResume();
         EnginePlayerOrientation.applyLocked(this);
-        if (handle == 0) return;
+        resumed = true;
         immersive();
-        if (messageBox != null) messageBox.resume();
+        if (startupFailed) return;
+        if (handle == 0) maybeInitializeEngine();
+        else resumeEngine();
+    }
+
+    private void resumeEngine() {
+        messageBox.resume();
         if (remap != null) remap.onResume();
         boolean audio = NativeSena.nativeSetAudioPaused(handle, false);
         Log.i(TAG, "resume audio=" + audio);
@@ -204,6 +281,7 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
 
     @Override
     protected void onPause() {
+        resumed = false;
         running = false;
         lastBackMs = 0L;
         Choreographer.getInstance().removeFrameCallback(this);
@@ -225,6 +303,14 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
     protected void onDestroy() {
         running = false;
         Choreographer.getInstance().removeFrameCallback(this);
+        if (startupPreDraw != null) startupPreDraw.removeListener();
+        if (root != null) root.removeCallbacks(onStartupDrawn);
+        if (view != null) {
+            view.setFirstFrameDrawnListener(null);
+            view.removeCallbacks(onFirstGameFrameDrawn);
+        }
+        startupFailureListener = null;
+        if (loadingOverlay != null) loadingOverlay.dispose();
         if (messageBox != null) messageBox.destroy();
         if (handle != 0) {
             NativeSena.nativeSetMessageboxCallback(handle, null);
@@ -236,19 +322,27 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
         super.onDestroy();
         // The app's pause callback checkpoints playtime synchronously before normal teardown.
         // Let Android recreate the Activity in this process when configuration changes require it.
-        if (isFinishing()) android.os.Process.killProcess(android.os.Process.myPid());
+        if (isFinishing()) {
+            if (startupFailed) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.STARTUP_FAILED);
+            else if (userRequestedExit) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.NORMAL);
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
     }
 
     @Override
     public void doFrame(long frameTimeNanos) {
         if (!running || handle == 0) return;
-        if (lastFrameNanos != 0L) {
-            float delta = (frameTimeNanos - lastFrameNanos) / 1_000_000f;
-            if (delta < 0f) delta = 0f;
-            if (delta > MAX_STEP_MS) delta = MAX_STEP_MS;
-            pendingMs += delta;
-        }
+        long elapsedNanos = lastFrameNanos == 0L ? 0L : Math.max(0L, frameTimeNanos - lastFrameNanos);
         lastFrameNanos = frameTimeNanos;
+        pendingMs += Math.min(elapsedNanos / 1_000_000f, MAX_STEP_MS);
+        if (loadingOverlay.isLoading() && hasWindowFocus() && !messageBox.isPending()) {
+            firstFrameRemainingNanos -= elapsedNanos;
+            if (firstFrameRemainingNanos <= 0L) {
+                Log.w(TAG, "Timed out waiting for the first game frame");
+                failStartup(0, EngineHostDiagnostic.ENGINE_SENA_FIRST_FRAME_TIMEOUT);
+                return;
+            }
+        }
         if (pendingMs < FRAME_INTERVAL_MS) {
             Choreographer.getInstance().postFrameCallback(this);
             return;
@@ -259,11 +353,18 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
         if (debug) Log.d(TAG, "step ms=" + stepMs + " status=" + status);
         if (status != 0) {
             Log.i(TAG, "native step ended status=" + status);
-            finish();
+            if (status == 2 && isStartupScreenVisible()) {
+                failStartup(0, EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED);
+            } else {
+                if (status == 2) EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED.record(this, new DiagnosticDetails(status));
+                else if (status == 1) userRequestedExit = true; // Native orderly completion.
+                finish();
+            }
             return;
         }
         long generation = NativeSena.nativeFrameGeneration(handle);
         if (generation != 0L && generation != lastFrameGeneration
+                && !(loadingOverlay.isLoading() && messageBox.isPending())
                 && view.copyAndDraw(handle)) {
             lastFrameGeneration = generation;
             frameWatchStartedNanos = frameTimeNanos;
@@ -341,13 +442,13 @@ public final class SenaActivity extends AppCompatActivity implements Choreograph
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (remap != null && remap.dispatchKeyEvent(event)) return true;
+        if (remap != null && !isStartupScreenVisible() && remap.dispatchKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (remap != null && remap.dispatchGenericMotionEvent(event)) return true;
+        if (remap != null && !isStartupScreenVisible() && remap.dispatchGenericMotionEvent(event)) return true;
         return super.dispatchGenericMotionEvent(event);
     }
 }

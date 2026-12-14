@@ -1,0 +1,68 @@
+name: Build Siglus Android runtime
+
+on:
+  workflow_call:
+    outputs:
+      artifact-name:
+        value: ${{ jobs.build.outputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      artifact-name: ${{ steps.artifact.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK and Rust tools
+        run: |
+          for attempt in 1 2 3; do
+            if sdkmanager "ndk;28.0.13004108"; then
+              break
+            fi
+            if (( attempt == 3 )); then
+              exit 1
+            fi
+            rm -rf "${ANDROID_HOME}/.temp" "${ANDROID_HOME}/.downloadIntermediates" "${ANDROID_HOME}/ndk/28.0.13004108"
+            sleep $((attempt * 15))
+          done
+          rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
+          cargo +1.96.0 install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build latest upstream main and verify ABI
+        env:
+          RUSTUP_TOOLCHAIN: 1.96.0
+        run: |
+          python3 tools/siglus/build_runtime.py build --ndk "$ANDROID_HOME/ndk/28.0.13004108"
+          {
+            echo 'Siglus runtime build'
+            echo
+            sed 's/^/    /' build/siglus-runtime/siglus-provenance.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Name this build artifact
+        id: artifact
+        run: echo "name=siglus-runtime-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            build/siglus-runtime/libsiglus.so
+            build/siglus-runtime/siglus-provenance.json
+          if-no-files-found: error

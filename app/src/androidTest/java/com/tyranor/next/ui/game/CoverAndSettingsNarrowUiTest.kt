@@ -1,14 +1,34 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButtons
+import com.tyranor.next.ui.common.DialogActionRole
+import com.tyranor.next.ui.common.DialogActionButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.res.stringResource
+import com.tyranor.next.ui.settings.UpdateDownloadPhase
+import com.tyranor.next.ui.settings.updateDialogActions
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
@@ -28,8 +48,6 @@ import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.theme.MiuixSettingsTheme
 import com.tyranor.next.theme.TyranorNextTheme
 import com.tyranor.next.ui.common.AppNavItem
-import com.tyranor.next.ui.common.DialogTextButton
-import com.tyranor.next.ui.common.SplitEndsActionRow
 import com.tyranor.next.ui.cover.CredentialDialogOutcome
 import com.tyranor.next.ui.cover.CredentialTokenDialog
 import com.tyranor.next.ui.settings.ProfileRow
@@ -47,6 +65,45 @@ class CoverAndSettingsNarrowUiTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun retryNeverBecomesCancelDuringDownloadTransition() {
+        val phase = mutableStateOf<UpdateDownloadPhase>(UpdateDownloadPhase.Failed("failed"))
+        val cancels = AtomicInteger()
+        lateinit var retry: String
+        lateinit var cancel: String
+        composeRule.setContent {
+            TyranorNextTheme {
+                retry = stringResource(R.string.update_retry)
+                cancel = stringResource(R.string.update_download_cancel)
+                DialogActionButtons(
+                    actions = updateDialogActions(
+                        phase = phase.value,
+                        onRetry = { phase.value = UpdateDownloadPhase.Downloading(0, 1) },
+                        onInstall = { error("Unexpected install") },
+                        onCancel = { cancels.incrementAndGet() },
+                    ),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithText(retry).performClick()
+            composeRule.mainClock.advanceTimeByFrame()
+            if (composeRule.onAllNodesWithText(retry).fetchSemanticsNodes().isNotEmpty()) {
+                composeRule.onNodeWithText(retry).assertIsNotEnabled().performTouchInput { click() }
+            }
+            assertEquals(0, cancels.get())
+            composeRule.onNodeWithText(cancel).assertIsEnabled().performTouchInput { click() }
+            assertEquals(1, cancels.get())
+            composeRule.mainClock.advanceTimeBy(1_500)
+            composeRule.onNodeWithText(retry).assertDoesNotExist()
+            composeRule.onNodeWithText(cancel).assertIsEnabled()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
 
     @Test
     fun inputSettingsProfileButtonsWrapCleanlyAt360DpWidth() {
@@ -115,6 +172,63 @@ class CoverAndSettingsNarrowUiTest {
         }
         composeRule.onNodeWithText(context.getString(R.string.common_close)).assertIsNotEnabled()
         composeRule.onNodeWithText(context.getString(R.string.game_search)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun storedCredentialRemainsEditableWithScrollableActions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val submitted = java.util.concurrent.atomic.AtomicReference<String>()
+        composeRule.setContent {
+            TyranorNextTheme {
+                CredentialTokenDialog(
+                    titleRes = R.string.auth_vndb_token_title,
+                    instructionsRes = R.string.auth_vndb_token_instructions,
+                    missingRes = R.string.auth_vndb_token_missing,
+                    savedRes = R.string.auth_vndb_token_saved,
+                    authVersion = 1L,
+                    readStoredToken = { "stored_token" },
+                    hasStoredCredential = { true },
+                    clearCredential = {},
+                    confirmToken = { _, token ->
+                        submitted.set(token)
+                        CredentialDialogOutcome.Saved
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+        val clear = context.getString(R.string.auth_token_clear)
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText(clear).fetchSemanticsNodes().isNotEmpty() }
+        val input = composeRule.onNode(hasSetTextAction(), useUnmergedTree = true)
+        input.performScrollTo().assertIsDisplayed().performClick()
+        // 设备验收时显式要求软键盘，普通测试仍允许使用硬件键盘。
+        if (InstrumentationRegistry.getArguments().getString("require_credential_ime") == "true") {
+            check(android.os.Build.VERSION.SDK_INT >= 30)
+            composeRule.waitUntil(5_000) {
+                composeRule.runOnUiThread {
+                    android.view.inspector.WindowInspector.getGlobalWindowViews().any { view ->
+                        (view.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.ime())?.bottom ?: 0) > 0
+                    }
+                }
+            }
+            // 系统输入法的进场由 Android 驱动，Compose 测试时钟不会等待窗口调整完成。
+            InstrumentationRegistry.getInstrumentation().uiAutomation.waitForIdle(500, 5_000)
+        }
+        composeRule.waitForIdle()
+        input.performScrollTo().assertIsDisplayed().performTextReplacement("edited_token")
+        val cancel = context.getString(R.string.common_cancel)
+        // 合并树会把滚动语义并入全屏遮罩，手势必须落在操作区自身。
+        val actions = composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText(cancel)), useUnmergedTree = true)
+        val last = composeRule.onNodeWithText(cancel)
+        val first = composeRule.onNodeWithText(context.getString(R.string.common_confirm))
+        // 矮窗口一次手势可能滚不到末尾。
+        repeat(8) { if (!last.isDisplayed()) actions.performTouchInput { swipeUp() } }
+        last.assertIsDisplayed()
+        composeRule.onNodeWithText(clear, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        repeat(8) { if (!first.isDisplayed()) actions.performTouchInput { swipeDown() } }
+        first.assertIsDisplayed().performClick()
+        composeRule.waitUntil(5_000) { submitted.get() != null }
+        assertEquals("edited_token", submitted.get())
     }
 
     @Test
@@ -190,30 +304,24 @@ class CoverAndSettingsNarrowUiTest {
     }
 
     @Test
-    fun splitEndsActionRowWrapsCleanlyWithin320DpWidth() {
+    fun dialogActionsFillTheWidthAndPutCancelLast() {
         composeRule.setContent {
             TyranorNextTheme {
                 Box(Modifier.width(320.dp)) {
-                    SplitEndsActionRow(
-                        leading = {
-                            DialogTextButton(text = "Very Long Leading Action Button", onClick = {})
-                        },
-                        trailing = {
-                            DialogTextButton(text = "Confirm Action", onClick = {})
-                        },
+                    DialogActionButtons(
+                        listOf(
+                            DialogActionButton("Cancel", DialogActionRole.Cancel) {},
+                            DialogActionButton("Confirm action", DialogActionRole.Primary) {},
+                        ),
                     )
                 }
             }
         }
-        val leadingNode = composeRule.onNodeWithText("Very Long Leading Action Button")
-        val confirmNode = composeRule.onNodeWithText("Confirm Action")
-        leadingNode.assertIsDisplayed()
-        confirmNode.assertIsDisplayed()
-        val leadingBounds = leadingNode.getUnclippedBoundsInRoot()
-        val confirmBounds = confirmNode.getUnclippedBoundsInRoot()
-        assertTrue("leading button must fit 320dp: $leadingBounds", leadingBounds.left >= 0.dp && leadingBounds.right <= 320.dp)
-        assertTrue("confirm button must fit 320dp: $confirmBounds", confirmBounds.left >= 0.dp && confirmBounds.right <= 320.dp)
-        assertTrue("wrapped trailing button must sit below leading without overlap", confirmBounds.top >= leadingBounds.bottom)
+        val confirm = composeRule.onNodeWithText("Confirm action").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val cancel = composeRule.onNodeWithText("Cancel").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(confirm.right - confirm.left in 319.dp..321.dp)
+        assertTrue(cancel.right - cancel.left in 319.dp..321.dp)
+        assertTrue(confirm.bottom < cancel.top)
     }
 
     @Test

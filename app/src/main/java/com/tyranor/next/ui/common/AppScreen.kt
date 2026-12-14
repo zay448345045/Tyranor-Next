@@ -23,6 +23,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
@@ -42,10 +43,12 @@ import com.tyranor.next.ui.common.motion.PageTransitions
 import com.tyranor.next.ui.common.motion.PushStartLead
 import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.ProvideMotionEnvironment
+import com.tyranor.next.ui.common.motion.ProvideSceneVisibility
 import com.tyranor.next.ui.common.motion.ScreenRotationSync
 import com.tyranor.next.ui.common.motion.SystemThemeSync
 import com.tyranor.next.ui.common.motion.EntranceGate
 import com.tyranor.next.ui.common.motion.LocalEntranceGate
+import com.tyranor.next.ui.common.motion.LocalPageEnter
 import com.tyranor.next.ui.common.motion.LocalSheetBackdrop
 import com.tyranor.next.ui.common.motion.PageDepth
 import com.tyranor.next.ui.common.motion.PageEnter
@@ -253,10 +256,10 @@ abstract class AppScreenActivity : FragmentActivity() {
  * 从桌面 / 多任务切回后，拦截返回的兜底时限：正常由 `onEnterAnimationComplete` 放行（实测约 0.63s 后触发），
  * 只有该信号没来（例如系统没有播放拉起动画）时才靠它，避免返回被一直压住。
  */
-private const val HotStartGuardTimeoutMillis = 1200L
+internal const val HotStartGuardTimeoutMillis = 1200L
 
-/** 系统「过渡动画缩放」（开发者选项）：0 = 关闭动画；上限 10。 */
-private fun transitionAnimationScale(context: android.content.Context): Float =
+/** 系统「过渡动画缩放」（开发者选项）：0 = 关闭动画；上限 10。同窗口二级页栈的侧推时钟与之一致。 */
+internal fun transitionAnimationScale(context: android.content.Context): Float =
     Settings.Global.getFloat(context.contentResolver, Settings.Global.TRANSITION_ANIMATION_SCALE, 1f).coerceIn(0f, 10f)
 
 /** 应用透明沉浸系统栏与深/浅图标（不透明背景由页面根组件向上延伸）。 */
@@ -280,10 +283,11 @@ private fun ComponentActivity.applySystemBarStyle(dark: Boolean) {
 internal fun PageTransitionBackground(
     depth: PageDepth,
     modifier: Modifier = Modifier,
+    retroGlassBackgroundModifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     Box(modifier, propagateMinConstraints = true) {
-        GlassBackground(content = content)
+        GlassBackground(retroGlassBackgroundModifier = retroGlassBackgroundModifier, content = content)
         // Only the empty overlay observes the dim color. Keep the layer at identity: drawRect
         // still blends directly over the page, without fading or flattening its contents.
         Spacer(Modifier.matchParentSize().graphicsLayer { }.pageTransitionScrim(depth))
@@ -291,9 +295,8 @@ internal fun PageTransitionBackground(
 }
 
 /**
- * 二级页面统一内容壳：ProvideAppLocale → TyranorNextTheme → 页面根背景
- * （默认=页面背景色 / 玻璃=黑灰渐变，见 [GlassBackground]）→ 去除按压指示；
- * 正文即页面根内容。
+ * 二级页面统一内容壳（界面宿主）：ProvideAppLocale → TyranorNextTheme → ProvideMotionEnvironment →
+ * 页面壳（[AppScreenPage]）+ 应用锁门。Activity 路径的页面继续用本函数，组合结构与拆分前一致。
  */
 @Composable
 fun AppScreenScaffold(
@@ -303,87 +306,125 @@ fun AppScreenScaffold(
     ProvideAppLocale {
         TyranorNextTheme {
             ProvideMotionEnvironment {
-                // 景深：推入下一页时本页随转场压暗并向后翻折、褪色，返回时复位（静止时不变）
                 val context = LocalContext.current
-                val depth = rememberPageDepth()
-                // 侧推进场期间页面内容不再自己淡入 / 升起（见 EntranceGate）：窗口在滑入，内容保持实心
-                val entranceGate = remember { EntranceGate(suppressed = true) }
-                val transitionScale = remember(context) { transitionAnimationScale(context) }
                 val pageEnter = (PageTransitions.findActivity(context) as? AppScreenActivity)?.pageEnter
-                // 退出倒放（Activity.finish）要用页面组合的作用域，因为只有它带帧时钟
-                val enterScope = rememberCoroutineScope()
-                DisposableEffect(pageEnter, enterScope) {
-                    pageEnter?.scope = enterScope
-                    onDispose { if (pageEnter?.scope === enterScope) pageEnter.scope = null }
-                }
-                LaunchedEffect(pageEnter) {
-                    // 入场翻折：与窗口侧推同时开始（新页第一帧画出时）、同曲线同时长（按系统动画倍率缩放，倍率为 0 直接就位）
-                    pageEnter ?: return@LaunchedEffect
-                    if (!MotionMode.enhanced || pageEnter.progress.value >= 1f) return@LaunchedEffect
-                    // 不再多等一帧：效果在组合之后立刻起步，第一帧（已画出）之后的下一帧就开始转正
-                    // （原来再等一帧，页面已经滑进来两三帧了还保持最大倾角，像「没有立刻抬起」）
-                    // 第一帧之前就已经 finish（无效入参等）：不再播放入场
-                    if (PageTransitions.findActivity(context)?.isFinishing == true) return@LaunchedEffect
-                    val durationMillis = (MotionSprings.PushDurationMillis * transitionScale).toInt()
-                    if (durationMillis <= 0) {
-                        pageEnter.progress.snapTo(1f)
-                    } else {
-                        // 先垫一点起步进度，窗口侧推从第一帧可见起，倾角就已经在转正
-                        pageEnter.progress.snapTo(PushStartLead)
-                        pageEnter.progress.animateTo(1f, tween(durationMillis, easing = MotionSprings.PushEasing))
-                    }
-                }
-                LaunchedEffect(Unit) {
-                    // 新页第一帧即将画出（窗口侧推即将开始）：让被盖住的下层页面此刻才开始压暗 / 翻折，与侧推、新页的入场翻折同一个起点
-                    PageTransitions.notifyPushStarted()
-                }
-                LaunchedEffect(entranceGate) {
-                    // 侧推窗口动画在新页第一帧画出之后才开始：先等第一帧，再按系统动画倍率等一个转场时长
-                    withFrameNanos { }
-                    delay((MotionSprings.PushDurationMillis * transitionScale).toLong() + 280L)
-                    entranceGate.open()
-                }
-                // 弹窗 / 抽屉只带动正文居中下沉与褪色，根背景不动。
-                val overlayBackdrop = rememberSheetBackdrop()
-                val enhanced = MotionMode.enhanced
-                val pageLayers = remember(enhanced, overlayBackdrop, depth, pageEnter) {
-                    Modifier.depthFoldStack(overlay = overlayBackdrop, panel = null, push = depth, enter = pageEnter)
-                }
-                // 应用锁生效时**整块页面（根背景 + 内容）**都不参与绘制：锁门自带同样的完整背景，
-                // 下层继续画只会让粒子 / 自定义背景图各多一份（30fps 重绘白白消耗）。
-                // 跳过挂在 PageTransitionBackground 外层，连同它在 skipDrawWhenHidden 之外的
-                // 背景 / 粒子层一起跳过（内层不再重复挂）。
+                // 应用锁挡住绘制。解锁时页面即时出现，保留控件的动效时钟。
                 val locked by AppLockController.lockedState.collectSettingAsState()
-                PageTransitionBackground(
-                    depth = depth,
-                    modifier = modifier.skipDrawWhenHidden { !locked },
-                ) {
-                    WithoutPressIndication {
-                        // 翻折只作用在内容上：页面根背景不动
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .then(pageLayers)
-                                // 锁定时页面内容退出无障碍树：TalkBack 不能聚焦或激活门下节点
-                                // （门自身语义保留，见 PrivacyLockGate）
-                                .then(if (locked) Modifier.clearAndSetSemantics { } else Modifier)
-                                // 外接键盘 / 手柄：无障碍屏蔽只挡语义，已聚焦的按钮仍能被 Enter 激活。
-                                // 锁定时拦下会操作页面的按键（Back 放行给锁门退到后台，
-                                // 音量 / 媒体等系统键放行）
-                                .then(Modifier.blockAppInteractionKeys(locked)),
-                        ) {
-                            CompositionLocalProvider(
-                                LocalEntranceGate provides entranceGate,
-                                LocalSheetBackdrop provides overlayBackdrop,
-                            ) {
-                                content()
-                            }
-                        }
-                    }
-                }
+                // 景深：推入下一页时本页随转场压暗并向后翻折、褪色，返回时复位（静止时不变）
+                AppScreenPage(
+                    modifier = modifier,
+                    depth = rememberPageDepth(),
+                    enter = pageEnter,
+                    sceneVisible = { true },
+                    locked = locked,
+                    content = content,
+                )
                 // 应用锁解锁门：进程内覆盖层（性质同弹窗，不设顶栏），盖在页面内容
                 // （含翻折图层与抽屉遮罩）之上；未上锁时不组合任何内容
                 PrivacyLockGate()
+            }
+        }
+    }
+}
+
+/**
+ * 页面壳（纯页面语义，不含语言 / 主题 / 动效环境）：景深、入场翻折、入场闸门、抽屉 backdrop、
+ * 页面根背景与压暗，以及锁定时 / 被上层页面盖住时的无障碍与按键屏蔽。
+ *
+ * [AppScreenScaffold] 提供环境后调用它；同窗口二级页栈（`PageStackHost`）直接调用它——
+ * 语言、主题、动效环境与应用锁门在 `MainActivity` 已经各有一份，再套一层会出现第二个
+ * `NoticeHost` / `ThemeRevealHost`，并打乱 `NoticeCenter` 的最上层判定。
+ *
+ * @param sceneVisible 「这块页面真的画在屏幕上」的唯一判据：同时喂给 `skipDrawWhenHidden` 与页内无限动效的挂起
+ * @param locked 应用锁生效（Activity 路径由本页提供锁门，所以要自己退出无障碍并拦下会操作页面的按键）
+ * @param hiddenFromAccessibility 被同窗口的上层页面盖住：内容退出无障碍树（等价于下层 Activity 被 STOP）
+ */
+@Composable
+fun AppScreenPage(
+    depth: PageDepth,
+    enter: PageEnter?,
+    sceneVisible: () -> Boolean,
+    modifier: Modifier = Modifier,
+    locked: Boolean = false,
+    hiddenFromAccessibility: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    // 侧推进场期间页面内容不再自己淡入 / 升起（见 EntranceGate）：窗口在滑入，内容保持实心
+    val entranceGate = remember { EntranceGate(suppressed = true) }
+    val transitionScale = remember(context) { transitionAnimationScale(context) }
+    // 退出倒放（Activity.finish / 同窗口返回）要用页面组合的作用域，因为只有它带帧时钟
+    val enterScope = rememberCoroutineScope()
+    DisposableEffect(enter, enterScope) {
+        enter?.scope = enterScope
+        onDispose { if (enter?.scope === enterScope) enter.scope = null }
+    }
+    LaunchedEffect(enter) {
+        // 入场翻折：与窗口侧推同时开始（新页第一帧画出时）、同曲线同时长（按系统动画倍率缩放，倍率为 0 直接就位）
+        enter ?: return@LaunchedEffect
+        if (!MotionMode.enhanced || enter.exitRequested || enter.progress.value >= 1f) return@LaunchedEffect
+        // 不再多等一帧：效果在组合之后立刻起步，第一帧（已画出）之后的下一帧就开始转正
+        // （原来再等一帧，页面已经滑进来两三帧了还保持最大倾角，像「没有立刻抬起」）
+        // 第一帧之前就已经 finish（无效入参等）：不再播放入场
+        if (PageTransitions.findActivity(context)?.isFinishing == true) return@LaunchedEffect
+        val durationMillis = (MotionSprings.PushDurationMillis * transitionScale).toInt()
+        if (durationMillis <= 0) {
+            enter.progress.snapTo(1f)
+        } else {
+            // 先垫一点起步进度，窗口侧推从第一帧可见起，倾角就已经在转正
+            enter.progress.snapTo(PushStartLead)
+            enter.progress.animateTo(1f, tween(durationMillis, easing = MotionSprings.PushEasing))
+        }
+    }
+    LaunchedEffect(Unit) {
+        // 新页第一帧即将画出（窗口侧推即将开始）：让被盖住的下层页面此刻才开始压暗 / 翻折，与侧推、新页的入场翻折同一个起点
+        PageTransitions.notifyPushStarted()
+    }
+    LaunchedEffect(entranceGate) {
+        // 侧推窗口动画在新页第一帧画出之后才开始：先等第一帧，再按系统动画倍率等一个转场时长
+        withFrameNanos { }
+        delay((MotionSprings.PushDurationMillis * transitionScale).toLong() + 280L)
+        entranceGate.open()
+    }
+    // 弹窗 / 抽屉只带动正文居中下沉与褪色，根背景不动。
+    val overlayBackdrop = rememberSheetBackdrop()
+    val enhanced = MotionMode.enhanced
+    val pageLayers = remember(enhanced, overlayBackdrop, depth, enter) {
+        Modifier.depthFoldStack(overlay = overlayBackdrop, panel = null, push = depth, enter = enter)
+    }
+    // 应用锁生效时**整块页面（根背景 + 内容）**都不参与绘制：锁门自带同样的完整背景，
+    // 下层继续画只会让粒子 / 自定义背景图各多一份（30fps 重绘白白消耗）。
+    // 跳过挂在 PageTransitionBackground 外层，连同它在 skipDrawWhenHidden 之外的
+    // 背景 / 粒子层一起跳过（内层不再重复挂）；可见性同时交给页内无限动效，两者不会漂移。
+    val lockedNow by rememberUpdatedState(locked)
+    val drawVisible = remember(sceneVisible) { { sceneVisible() && !lockedNow } }
+    ProvideSceneVisibility(sceneVisible) {
+        PageTransitionBackground(
+            depth = depth,
+            modifier = modifier.skipDrawWhenHidden(drawVisible),
+        ) {
+            WithoutPressIndication {
+                // 翻折只作用在内容上：页面根背景不动
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(pageLayers)
+                        // 锁定时 / 被上层页面盖住时页面内容退出无障碍树：TalkBack 不能聚焦或激活那些节点
+                        // （锁门自身的语义保留，见 PrivacyLockGate）
+                        .then(if (locked || hiddenFromAccessibility) Modifier.clearAndSetSemantics { } else Modifier)
+                        // 外接键盘 / 手柄：无障碍屏蔽只挡语义，已聚焦的按钮仍能被 Enter 激活。
+                        // 锁定时拦下会操作页面的按键（Back 放行给锁门退到后台，
+                        // 音量 / 媒体等系统键放行）
+                        .blockAppInteractionKeys(locked || hiddenFromAccessibility),
+                ) {
+                    CompositionLocalProvider(
+                        LocalEntranceGate provides entranceGate,
+                        LocalSheetBackdrop provides overlayBackdrop,
+                        LocalPageEnter provides enter,
+                    ) {
+                        content()
+                    }
+                }
             }
         }
     }

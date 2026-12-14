@@ -21,6 +21,7 @@ final class SenaFrameView extends View {
     private ByteBuffer buffer;
     private boolean integerScale;
     private long rejectedSize;
+    private Runnable firstFrameDrawnListener;
 
     SenaFrameView(Context context) {
         super(context);
@@ -33,6 +34,10 @@ final class SenaFrameView extends View {
     void setIntegerScale(boolean integerScale) {
         this.integerScale = integerScale;
         invalidate();
+    }
+
+    void setFirstFrameDrawnListener(Runnable listener) {
+        firstFrameDrawnListener = listener;
     }
 
     boolean copyAndDraw(long handle) {
@@ -119,5 +124,10 @@ final class SenaFrameView extends View {
         if (frame == null) return;
         layoutFrame();
         canvas.drawBitmap(frame, src, dst, paint);
+        Runnable listener = firstFrameDrawnListener;
+        if (listener != null && !dst.isEmpty()) {
+            firstFrameDrawnListener = null;
+            post(listener);
+        }
     }
 }

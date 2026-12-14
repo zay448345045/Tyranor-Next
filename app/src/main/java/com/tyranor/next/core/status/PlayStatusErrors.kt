@@ -95,8 +95,12 @@ enum class PlayStatusError {
 internal const val PLAY_STATUS_LOG_TAG = "PlayStatus"
 
 /** 状态同步失败：携带错误码而非文案。`detail` 只进异常 message 供日志排查。 */
-class PlayStatusException(val error: PlayStatusError, detail: String? = null) :
-    RuntimeException(detail ?: error.name)
+class PlayStatusException(
+    val error: PlayStatusError,
+    detail: String? = null,
+    /** 诊断责任属于 Auth；不表示一定已记录（例如 needsReauth 短路并无新故障）。 */
+    internal val diagnosticOwnedByAuth: Boolean = false,
+) : RuntimeException(detail ?: error.name)
 
 /** 未预期的异常收敛为 [PlayStatusError.UNKNOWN] 并把原始异常打进日志。 */
 internal fun Throwable.toPlayStatusError(tag: String): PlayStatusError {

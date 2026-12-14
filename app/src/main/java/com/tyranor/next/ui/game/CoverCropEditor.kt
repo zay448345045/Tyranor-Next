@@ -1,13 +1,15 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.limitDialogActionsHeight
+import com.tyranor.next.ui.common.DialogActionButtons
+import com.tyranor.next.ui.common.DialogActionRole
+import com.tyranor.next.ui.common.DialogActionButton
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,8 +54,6 @@ import com.tyranor.next.theme.CoverCropBackground
 import com.tyranor.next.theme.CoverCropForeground
 import com.tyranor.next.theme.CoverCropScrim
 import com.tyranor.next.ui.common.ImageViewerSystemBars
-import com.tyranor.next.ui.common.NoRippleButton
-import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.motion.ImageTransformSettle
 import com.tyranor.next.ui.common.motion.detectImageTransform
 import com.tyranor.next.ui.common.motion.zoomAround
@@ -221,29 +221,23 @@ internal fun CoverCropEditor(
                     }
                 },
         )
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NoRippleTextButton(
-                text = stringResource(R.string.game_book_notes_crop_reset),
-                enabled = active,
-                contentColor = CoverCropForeground,
-                onClick = crop::reset,
-            )
-            NoRippleTextButton(
-                text = stringResource(R.string.game_book_notes_crop_cancel),
-                enabled = active,
-                contentColor = CoverCropForeground,
-                onClick = onCancel,
-            )
-            NoRippleButton(
-                text = stringResource(R.string.game_book_notes_crop_done),
-                enabled = active,
-                onClick = { onDone(crop.result) },
-            )
-        }
+        DialogActionButtons(
+            actions = listOf(
+                DialogActionButton(
+                    stringResource(R.string.game_book_notes_crop_done), DialogActionRole.Primary,
+                    enabled = active, onClick = { onDone(crop.result) },
+                ),
+                DialogActionButton(
+                    stringResource(R.string.game_book_notes_crop_reset), DialogActionRole.Secondary,
+                    enabled = active, secondaryColor = CoverCropForeground, onClick = crop::reset,
+                ),
+                DialogActionButton(
+                    stringResource(R.string.game_book_notes_crop_cancel), DialogActionRole.Cancel,
+                    enabled = active, closeBeforeClick = false, onClick = onCancel,
+                ),
+            ),
+            modifier = Modifier.limitDialogActionsHeight().padding(horizontal = 16.dp, vertical = 8.dp),
+        )
     }
 }
 

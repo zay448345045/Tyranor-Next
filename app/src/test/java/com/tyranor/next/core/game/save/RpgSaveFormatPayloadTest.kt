@@ -49,6 +49,24 @@ class RpgSaveFormatPayloadTest {
     }
 
     @Test
+    fun decodeRejectsEmptyAndTruncatedPlainJson() {
+        // 0 字节与截断明文都不是合法 MZ 存档：必须拒绝，否则转化会写出空档/坏档并报成功
+        assertNull(RpgSaveFormat.decodeMzPayload(ByteArray(0)))
+        assertNull(RpgSaveFormat.decodeMzPayload("""{"system":""".toByteArray()))
+        assertNull(RpgSaveFormat.decodeMzPayload("""{"system":{}""".toByteArray()))
+        assertNull(RpgSaveFormat.decodeMzPayload("""[{"title":"a"}""".toByteArray()))
+        // 合法明文（对象/数组根节点、尾部空白）仍原样接受
+        assertArrayEquals(
+            """{"system":{}}""".toByteArray(),
+            RpgSaveFormat.decodeMzPayload("""{"system":{}}""".toByteArray()),
+        )
+        assertArrayEquals(
+            """[ ]""".toByteArray(),
+            RpgSaveFormat.decodeMzPayload("""[ ]""".toByteArray()),
+        )
+    }
+
+    @Test
     fun encodeIsIdempotent() {
         val plain = mzJson()
         val once = RpgSaveFormat.encodeMzPayload(plain)
@@ -65,9 +83,10 @@ class RpgSaveFormatPayloadTest {
     }
 
     @Test
-    fun emptyPayloadPassesThrough() {
+    fun emptyPayloadIsRejectedOnDecode() {
+        // 空载荷无内容可导出；解码必须拒绝，不能当成合法存档写出
         assertEquals(0, RpgSaveFormat.encodeMzPayload(ByteArray(0)).size)
-        assertArrayEquals(ByteArray(0), RpgSaveFormat.decodeMzPayload(ByteArray(0)))
+        assertNull(RpgSaveFormat.decodeMzPayload(ByteArray(0)))
     }
 
     @Test

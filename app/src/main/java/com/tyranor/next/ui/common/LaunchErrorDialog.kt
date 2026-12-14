@@ -88,27 +88,23 @@ fun LaunchErrorDialog(state: LaunchErrorState, onDismiss: () -> Unit) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
             }
         },
-        confirmButton = {
-            if (installUrl != null) {
-                DialogTextButton(
-                    text = stringResource(R.string.engine_module_download),
-                    onClick = {
-                        onDismiss()
-                        if (!ExternalEngineLauncher.openInstallPage(context, installUrl)) {
-                            AppNotice.makeText(context, openDownloadFailedMessage, Toast.LENGTH_SHORT, AppNotice.Kind.Failure).show()
-                        }
-                    },
-                )
-            } else {
-                DialogTextButton(text = stringResource(R.string.common_confirm), onClick = onDismiss)
-            }
-        },
-        dismissButton = if (installUrl != null) {
-            {
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = onDismiss)
-            }
+        actions = if (installUrl != null) {
+            listOf(
+                DialogActionButton(stringResource(R.string.engine_module_download), DialogActionRole.Primary) {
+                    onDismiss()
+                    if (!ExternalEngineLauncher.openInstallPage(context, installUrl)) {
+                        AppNotice.makeText(context, openDownloadFailedMessage, Toast.LENGTH_SHORT, AppNotice.Kind.Failure).show()
+                    }
+                },
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel, onClick = onDismiss),
+            )
         } else {
-            null
+            listOf(
+                DialogActionButton(
+                    stringResource(R.string.common_confirm), DialogActionRole.Primary,
+                    closeBeforeClick = true, onClick = onDismiss,
+                ),
+            )
         },
     )
 }

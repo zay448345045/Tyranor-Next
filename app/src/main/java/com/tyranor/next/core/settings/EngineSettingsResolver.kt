@@ -209,17 +209,21 @@ object EngineSettingsResolver {
                 bool(PerGameSettingsStore.F_RPG_AUDIO_STREAMING),
                 EngineSettingsStore.isRpgAudioStreaming(app),
             ),
+            rpgSteamCompat = EffectiveEngineSettings.resolveBool(
+                bool(PerGameSettingsStore.F_RPG_STEAM_COMPAT),
+                EngineSettingsStore.isRpgSteamCompat(app),
+            ),
             rpgMvVersion = EffectiveEngineSettings.resolveRpgVersion(
                 str(PerGameSettingsStore.F_RPG_MV_VERSION),
                 EngineSettingsStore.getRpgMvEngineVersion(app),
                 RPG_MV_VERSIONS,
-                EngineSettingsStore.RPG_MV_V0,
+                EngineSettingsStore.RPG_MV_VERSION_DEFAULT,
             ),
             rpgMzVersion = EffectiveEngineSettings.resolveRpgVersion(
                 str(PerGameSettingsStore.F_RPG_MZ_VERSION),
                 EngineSettingsStore.getRpgMzEngineVersion(app),
                 RPG_MZ_VERSIONS,
-                EngineSettingsStore.RPG_MZ_V0,
+                EngineSettingsStore.RPG_MZ_VERSION_DEFAULT,
             ),
             renpyVersion = EffectiveEngineSettings.resolve(
                 str(PerGameSettingsStore.F_RENPY_VERSION),
@@ -340,7 +344,7 @@ object EngineSettingsResolver {
                 str(PerGameSettingsStore.F_XSYS4_ENCODING),
                 EngineSettingsStore.getXs4Encoding(app),
                 EngineSettingsStore.XSYS4_ENCODING_VALUES,
-                EngineSettingsStore.XSYS4_ENCODING_SJIS,
+                EngineSettingsStore.XSYS4_ENCODING_AUTO,
             ),
             xs4FontGothicPath = EffectiveEngineSettings.resolve(
                 str(PerGameSettingsStore.F_XSYS4_FONT_GOTHIC_PATH),
@@ -360,6 +364,7 @@ object EngineSettingsResolver {
                 str(PerGameSettingsStore.F_XSYS4_MSGSKIP_DELAY),
                 EngineSettingsStore.getXs4MsgskipDelay(app),
             ),
+            xs4Advanced = Xs4AdvancedSettings.decode(override.optJSONObject(PerGameSettingsStore.XSYS4_ADVANCED_KEY)),
             rpg = EffectiveEngineSettings.mergeRpgMaker(
                 EngineSettingsStore.loadRpgMaker(app),
                 PerGameSettingsStore.toRpgMakerOverride(override),
@@ -390,6 +395,16 @@ object EngineSettingsResolver {
             } else {
                 ShiinaRioSettings.Defaults
             },
+            age = if (game.engine == EngineType.AGE) {
+                PerGameSettingsStore.toAgeOverride(override).withFallback(EngineSettingsStore.loadAge(app))
+            } else {
+                AgeSettings.Defaults
+            },
+            minori = if (game.engine == EngineType.MINORI) {
+                PerGameSettingsStore.toMinoriOverride(override).withFallback(EngineSettingsStore.loadMinori(app))
+            } else {
+                MinoriSettings.Defaults
+            },
             easyRpg = EffectiveEngineSettings.mergeEasyRpg(
                 EngineSettingsStore.loadEasyRpg(app),
                 PerGameSettingsStore.toEasyRpgOverride(override),
@@ -397,7 +412,11 @@ object EngineSettingsResolver {
             yuris = EffectiveEngineSettings.mergeYuris(
                 EngineSettingsStore.loadYuris(app),
                 PerGameSettingsStore.toYurisOverride(override),
-            ),
+            ).let { merged ->
+                merged.copy(
+                    fontFile = EngineSettingsStore.sanitizeYurisFontPath(app, merged.fontFile),
+                )
+            },
             winlator = if (
                 !ExternalEngineModuleRegistry.isExternalEngine(game.engine) &&
                 ExternalEmulatorRegistry.forEngine(game.engine)?.launchStyle == EmulatorLaunchStyle.WINLATOR_EXTERNAL
@@ -469,6 +488,11 @@ data class ResolvedEngineSettings(
     val rpgEffekseerMode: String,
     /** MZ（TynMZ-0.2）音频流式解码生效值。消费方须以引擎类型门控。 */
     val rpgAudioStreaming: Boolean,
+    /**
+     * Steam 客户端兼容生效值（仅 MV v2 / MZ v2 会话；消费方仍须按会话版本门控）。默认关；打开后宿主在该会话的
+     * Boot 阶段注入 greenworks 替身，详见 `assets/rpgmaker/__steam_compat.js`。
+     */
+    val rpgSteamCompat: Boolean,
     val rpgMvVersion: String,
     val rpgMzVersion: String,
     val renpyVersion: String,
@@ -524,6 +548,7 @@ data class ResolvedEngineSettings(
     val xs4Joypad: String,
     /** System4 生效跳字延迟毫秒（0 = 引擎默认，不下发）。 */
     val xs4MsgskipDelay: Int,
+    val xs4Advanced: Xs4AdvancedSettings = Xs4AdvancedSettings(),
     /** RPG Maker RGSS 外置模块生效配置（三级合并结果，启动时经 settings extra 下发）。 */
     val rpg: EngineSettingsStore.RpgMaker,
     /** Ren'Py 外置模块生效配置（三级合并结果，启动时经 settings extra 下发）。 */
@@ -545,6 +570,8 @@ data class ResolvedEngineSettings(
     val systemNnnExeAnalysis: Boolean = SystemNnnHost.DEFAULT_EXE_ANALYSIS,
     val systemNnnDebugMode: Boolean = SystemNnnHost.DEFAULT_DEBUG_MODE,
     val shiinaRio: ShiinaRioSettings = ShiinaRioSettings.Defaults,
+    val age: AgeSettings = AgeSettings.Defaults,
+    val minori: MinoriSettings = MinoriSettings.Defaults,
     val godot: GodotSettings = GodotSettings.Defaults,
 )
 

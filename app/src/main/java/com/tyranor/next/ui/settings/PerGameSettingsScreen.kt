@@ -8,7 +8,6 @@ import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.pressSquish
 import com.tyranor.next.ui.common.motion.pressSquishGroup
 import android.util.Log
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -29,14 +28,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.content.Context
 import com.tyranor.next.R
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.tyranor.next.core.engine.EngineType
@@ -58,8 +59,6 @@ import com.tyranor.next.core.engine.external.EmulatorLaunchStyle
 import com.tyranor.next.core.engine.external.ExternalEmulatorRegistry
 import com.tyranor.next.core.engine.external.ExternalEngineModuleRegistry
 import com.tyranor.next.core.engine.external.RpgMakerRuntimeEnvironment
-import com.tyranor.next.core.engine.external.YurisHostContract
-import com.tyranor.next.core.engine.external.YurisTranslationFiles
 import com.tyranor.next.core.game.launch.EngineLauncher
 import com.tyranor.next.core.game.model.GamePathUtils
 import com.tyranor.next.core.game.model.ScanGame
@@ -73,6 +72,8 @@ import com.tyranor.next.core.settings.EngineSettingsStore
 import com.tyranor.next.core.settings.EffectiveEngineSettings
 import com.tyranor.next.core.settings.PerGameSettingsStore
 import com.tyranor.next.core.settings.GodotSettings
+import com.tyranor.next.core.settings.AgeSettings
+import com.tyranor.next.core.settings.MinoriSettings
 import com.tyranor.next.core.settings.ShiinaRioSettings
 import com.tyranor.next.core.game.scan.ImpactoGameCatalog
 import com.tyranor.next.core.settings.EasyRpgOverride
@@ -82,6 +83,7 @@ import com.tyranor.next.core.settings.RenPyOverride
 import com.tyranor.next.core.settings.RpgMakerOverride
 import com.tyranor.next.core.settings.RuffleOverride
 import com.tyranor.next.core.settings.WinlatorOverride
+import com.tyranor.next.core.settings.Xs4AdvancedSettings
 import com.tyranor.next.core.settings.YurisOverride
 import com.tyranor.next.theme.PageTextColor
 import com.tyranor.next.theme.MiuixSettingsTheme
@@ -92,8 +94,12 @@ import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.theme.AppComponentCornerRadius
 import com.tyranor.next.ui.save.description
 import com.tyranor.next.ui.common.AppAlertDialog
+import com.tyranor.next.ui.common.LaunchErrorDialog
+import com.tyranor.next.ui.common.LaunchErrorState
+import com.tyranor.next.ui.common.toErrorState
 import com.tyranor.next.ui.common.NoIndication
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.LocalIndication
 import com.tyranor.next.ui.common.AppNavItem
@@ -230,110 +236,112 @@ private fun PerGameSettingsView(
 ) {
     val ctx = LocalContext.current
     val gid = game.uri
+    // 覆盖快照：`getStr`/`getBool`/`getGraphicsOverride`/`load` 每调一次都会 `runBlocking` 走
+    // 一次 Room 单行查 + 分区 JSON 重组，而本页首帧要读同一行约八十次。同一次组合期间没有写入，
+    // 一次读取得到的快照与逐字段读取逐项相同（含缺键/null = 跟随全局的语义），故统一从快照取值；
+    // 写入路径与其它调用方的 `get*` 不受影响。
+    val overrideBlob = remember(gid) { PerGameSettingsStore.load(ctx, gid) }
     val systemNnn = game.engine == EngineType.SYSTEMNNN
     var systemNnnFullscreen by remember(gid, systemNnn) {
-        mutableStateOf(if (systemNnn) PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SYSTEMNNN_FULLSCREEN) else null)
+        mutableStateOf(if (systemNnn) PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SYSTEMNNN_FULLSCREEN) else null)
     }
     var systemNnnReadingSize by remember(gid, systemNnn) {
-        mutableStateOf(if (systemNnn) PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_SYSTEMNNN_READING_SIZE) else null)
+        mutableStateOf(if (systemNnn) PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_SYSTEMNNN_READING_SIZE) else null)
     }
     var systemNnnExeAnalysis by remember(gid, systemNnn) {
-        mutableStateOf(if (systemNnn) PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SYSTEMNNN_EXE_ANALYSIS) else null)
+        mutableStateOf(if (systemNnn) PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SYSTEMNNN_EXE_ANALYSIS) else null)
     }
     var systemNnnDebugMode by remember(gid, systemNnn) {
-        mutableStateOf(if (systemNnn) PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SYSTEMNNN_DEBUG_MODE) else null)
+        mutableStateOf(if (systemNnn) PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SYSTEMNNN_DEBUG_MODE) else null)
     }
     val graphicsFamily = game.engine.graphicsFamily()
     val globalGraphics = graphicsFamily?.let { EngineSettingsStore.getGraphicsSettings(ctx, it) }
     var graphicsOverride by remember(gid, graphicsFamily) {
-        mutableStateOf(graphicsFamily?.let { PerGameSettingsStore.getGraphicsOverride(ctx, gid, it) } ?: GraphicsOverride())
+        mutableStateOf(
+            graphicsFamily?.let { PerGameSettingsStore.graphicsOverrideFrom(overrideBlob, it) } ?: GraphicsOverride(),
+        )
     }
 
     // 覆盖值（null=跟随全局）
-    var krVersion by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ENGINE_VERSION)) }
-    var krKernel by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ENGINE_KERNEL)) }
-    var krScoped by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SCOPED_SAVE_DIR)) }
-    var krSkipStartupDialogs by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SKIP_STARTUP_DIALOGS)) }
-    var krPatchOverlayMode by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_PATCH_OVERLAY_MODE)) }
-    var krFont by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_DEFAULT_FONT)) }
-    var krForceFont by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_FORCE_DEFAULT_FONT)) }
+    var krVersion by remember(gid) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ENGINE_VERSION)) }
+    var krKernel by remember(gid) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ENGINE_KERNEL)) }
+    var krScoped by remember(gid) { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SCOPED_SAVE_DIR)) }
+    var krSkipStartupDialogs by remember(gid) { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SKIP_STARTUP_DIALOGS)) }
+    var krPatchOverlayMode by remember(gid) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_PATCH_OVERLAY_MODE)) }
+    var krFont by remember(gid) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_DEFAULT_FONT)) }
+    var krForceFont by remember(gid) { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_FORCE_DEFAULT_FONT)) }
     val krRender = PerGameSettingsStore.KR_FIELDS.associateWith { field ->
-        remember(gid, field) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, field)) }
+        remember(gid, field) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, field)) }
     }
 
-    var artKernel by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_KERNEL)) }
-    var artVersion by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_VERSION)) }
-    var artPatch by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_PATCH)) }
-    var artResolution by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_RESOLUTION)) }
-    var artSideCut by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_SIDE_CUT)) }
-    var artSurfaceCache by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_SURFACE_CACHE_SIZE)) }
-    var artFontCache by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_FONT_CACHE_SIZE)) }
-    var artPowerSaving by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ART_POWER_SAVING)) }
+    var artKernel by remember(gid) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_KERNEL)) }
+    var artVersion by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_VERSION)) }
+    var artPatch by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_PATCH)) }
+    var artResolution by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_RESOLUTION)) }
+    var artSideCut by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_SIDE_CUT)) }
+    var artSurfaceCache by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_SURFACE_CACHE_SIZE)) }
+    var artFontCache by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_FONT_CACHE_SIZE)) }
+    var artPowerSaving by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ART_POWER_SAVING)) }
     var renpyVersion by remember(gid) {
         mutableStateOf(
             EngineSettingsStore.normalizeRenpyVersion(
-                PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_RENPY_VERSION),
+                PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_RENPY_VERSION),
             ),
         )
     }
-    var siglusLanguage by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_SIGLUS_LANGUAGE)) }
-    var fbNls by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_FB_NLS)) }
-    var fvpNls by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_FVP_NLS)) }
-    var ethornellNls by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ETHORNELL_NLS)) }
-    var ethornellFont by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_ETHORNELL_FONT)) }
-    var cmvsFont by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_CMVS_FONT)) }
+    var siglusLanguage by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_SIGLUS_LANGUAGE)) }
+    var fbNls by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_FB_NLS)) }
+    var fvpNls by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_FVP_NLS)) }
+    var ethornellNls by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ETHORNELL_NLS)) }
+    var ethornellFont by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_ETHORNELL_FONT)) }
+    var cmvsFont by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_CMVS_FONT)) }
     var cmvsProfile by remember(gid) {
-        mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_CMVS_PROFILE))
+        mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_CMVS_PROFILE))
     }
-    var fvpSystemFont by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_FVP_SYSTEM_FONT)) }
-    var fvpTextHidpi by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_FVP_TEXT_HIDPI)) }
+    var fvpSystemFont by remember { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_FVP_SYSTEM_FONT)) }
+    var fvpTextHidpi by remember { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_FVP_TEXT_HIDPI)) }
     val senaDraft = remember(gid) {
         SenaOverrideDraft(
-            PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_SENA_NLS),
-            PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_SENA_LANG),
-            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SENA_INTEGER_SCALE),
-            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_SENA_DEBUG),
+            PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_SENA_NLS),
+            PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_SENA_LANG),
+            PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SENA_INTEGER_SCALE),
+            PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_SENA_DEBUG),
         )
     }
-    var ppssppVersion by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_PPSSPP_VERSION)) }
-    var webShellPort by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WEB_SHELL_PORT)) }
-    var fvpFont by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_FVP_FONT)) }
-    var xs35Scoped by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_XSYS35_SCOPED_SAVE_DIR)) }
-    var xs35Renderer by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_XSYS35_RENDERER)) }
-    var xs35IntegerScale by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_XSYS35_INTEGER_SCALE)) }
-    var xs35MuteUnfocus by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_XSYS35_MUTE_UNFOCUS)) }
-    var xs4Scoped by remember(gid) { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_XSYS4_SCOPED_SAVE_DIR)) }
-    var xs4Encoding by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_XSYS4_ENCODING)) }
-    var xs4FontGothic by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_XSYS4_FONT_GOTHIC_PATH)) }
-    var xs4FontMincho by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_XSYS4_FONT_MINCHO_PATH)) }
-    var xs4Joypad by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_XSYS4_JOYPAD)) }
-    var xs4Msgskip by remember(gid) { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_XSYS4_MSGSKIP_DELAY)) }
+    var ppssppVersion by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_PPSSPP_VERSION)) }
+    var webShellPort by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WEB_SHELL_PORT)) }
+    var fvpFont by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_FVP_FONT)) }
+    var xs35Scoped by remember(gid) { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_XSYS35_SCOPED_SAVE_DIR)) }
+    var xs35Renderer by remember(gid) { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_XSYS35_RENDERER)) }
+    var xs35IntegerScale by remember(gid) { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_XSYS35_INTEGER_SCALE)) }
+    var xs35MuteUnfocus by remember(gid) { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_XSYS35_MUTE_UNFOCUS)) }
+    val xs4Draft = remember(gid) { Xs4OverrideDraft(overrideBlob) }
     // System35 / System4 生效存档路径：与 GameSaveManager.resolveSaveLocation 同源（IO 读取，避免组合期磁盘/DB 阻塞）
     var saveLocation by remember(gid) { mutableStateOf<GameSaveManager.SaveLocation?>(null) }
-    var winlatorContainerId by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_CONTAINER_ID)) }
-    var winlatorContainerName by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_CONTAINER_NAME)) }
-    var winlatorGraphicsDriver by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_GRAPHICS_DRIVER)) }
-    var winlatorDxwrapper by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_DXWRAPPER)) }
-    var winlatorScreenSize by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_SCREEN_SIZE)) }
-    var winlatorLcAll by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_LC_ALL)) }
-    var winlatorTz by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_TZ)) }
-    var winlatorBox64Preset by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_WINLATOR_BOX64_PRESET)) }
-    var winlatorSave by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_WINLATOR_SAVE)) }
-    var winlatorMode by remember { mutableStateOf(PerGameSettingsStore.getWinlatorMode(ctx, gid)) }
+    var winlatorContainerId by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_CONTAINER_ID)) }
+    var winlatorContainerName by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_CONTAINER_NAME)) }
+    var winlatorGraphicsDriver by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_GRAPHICS_DRIVER)) }
+    var winlatorDxwrapper by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_DXWRAPPER)) }
+    var winlatorScreenSize by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_SCREEN_SIZE)) }
+    var winlatorLcAll by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_LC_ALL)) }
+    var winlatorTz by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_TZ)) }
+    var winlatorBox64Preset by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_BOX64_PRESET)) }
+    var winlatorSave by remember { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_WINLATOR_SAVE)) }
+    var winlatorMode by remember { mutableStateOf(PerGameSettingsStore.winlatorModeFrom(overrideBlob)) }
     var artPatchRunning by remember(gid) { mutableStateOf(false) }
     var artPatchResult by remember(gid) { mutableStateOf<EngineLauncher.ArtemisManualPatchResult?>(null) }
     var renpyOverride by remember(gid) {
-        mutableStateOf(PerGameSettingsStore.toRenPyOverride(PerGameSettingsStore.load(ctx, gid)))
+        mutableStateOf(PerGameSettingsStore.toRenPyOverride(overrideBlob))
     }
     val renpy = renpyOverride ?: RenPyOverride()
     var renpy86Override by remember(gid) {
-        mutableStateOf(PerGameSettingsStore.toRenPy86Override(PerGameSettingsStore.load(ctx, gid)))
+        mutableStateOf(PerGameSettingsStore.toRenPy86Override(overrideBlob))
     }
     val renpy86 = renpy86Override ?: RenPy86Override()
     var ruffleOverride by remember(gid) {
         mutableStateOf(
             if (game.engine == EngineType.RUFFLE) {
-                PerGameSettingsStore.toRuffleOverride(PerGameSettingsStore.load(ctx, gid))
+                PerGameSettingsStore.toRuffleOverride(overrideBlob)
             } else {
                 null
             },
@@ -343,7 +351,7 @@ private fun PerGameSettingsView(
     var impactoOverride by remember(gid) {
         mutableStateOf(
             if (game.engine == EngineType.IMPACTO) {
-                PerGameSettingsStore.toImpactoOverride(PerGameSettingsStore.load(ctx, gid))
+                PerGameSettingsStore.toImpactoOverride(overrideBlob)
             } else {
                 null
             },
@@ -353,7 +361,7 @@ private fun PerGameSettingsView(
     var easyRpgOverride by remember(gid) {
         mutableStateOf(
             if (game.engine == EngineType.EASYRPG) {
-                PerGameSettingsStore.toEasyRpgOverride(PerGameSettingsStore.load(ctx, gid))
+                PerGameSettingsStore.toEasyRpgOverride(overrideBlob)
             } else {
                 null
             },
@@ -364,7 +372,7 @@ private fun PerGameSettingsView(
     var godot by remember(gid, game.engine) {
         mutableStateOf(
             if (isGodot) {
-                PerGameSettingsStore.toGodotOverride(PerGameSettingsStore.load(ctx, gid))
+                PerGameSettingsStore.toGodotOverride(overrideBlob)
             } else {
                 GodotSettings()
             },
@@ -373,33 +381,47 @@ private fun PerGameSettingsView(
     var shiinaRio by remember(gid, game.engine) {
         mutableStateOf(
             if (game.engine == EngineType.SHIINARIO) {
-                PerGameSettingsStore.toShiinaRioOverride(PerGameSettingsStore.load(ctx, gid))
+                PerGameSettingsStore.toShiinaRioOverride(overrideBlob)
             } else {
                 ShiinaRioSettings()
+            },
+        )
+    }
+    var minori by remember(gid, game.engine) {
+        mutableStateOf(
+            if (game.engine == EngineType.MINORI) {
+                PerGameSettingsStore.toMinoriOverride(overrideBlob)
+            } else {
+                MinoriSettings()
+            },
+        )
+    }
+    var age by remember(gid, game.engine) {
+        mutableStateOf(
+            if (game.engine == EngineType.AGE) {
+                PerGameSettingsStore.toAgeOverride(overrideBlob)
+            } else {
+                AgeSettings()
             },
         )
     }
     var yurisOverride by remember(gid) {
         mutableStateOf(
             if (game.engine == EngineType.YURIS) {
-                PerGameSettingsStore.toYurisOverride(PerGameSettingsStore.load(ctx, gid))
+                PerGameSettingsStore.toYurisOverride(overrideBlob)?.let { override ->
+                    val sanitized = override.fontFile?.let {
+                        EngineSettingsStore.sanitizeYurisFontPath(ctx, it)
+                    }
+                    if (sanitized == override.fontFile) override else override.copy(fontFile = sanitized)
+                }
             } else {
                 null
             },
         )
     }
     val yuris = yurisOverride ?: YurisOverride()
-    var importingYurisTranslate by remember(gid) { mutableStateOf(false) }
-    var exportingYurisTranslate by remember(gid) { mutableStateOf(false) }
-    // 导出目标跨进程回收保存（Uri 是 Parcelable 可入 Bundle，同 PcGameAddDialog 的 dirUri）：
-    // 宿主在独立进程生成模板，返回时若本进程已被回收重启，丢掉目标会让成功导出白跑。
-    var pendingYurisExport by rememberSaveable(gid) { mutableStateOf<Uri?>(null) }
-    // 本页新建、尚未随「保存」落盘的导入翻译文件。导入即落盘为独立文件（core 不再代管
-    // 旧文件），放弃草稿时由 DisposableEffect 删除清单内文件；保存时删除未被配置引用的
-    // 清单项。进程死亡不触发 onDispose——孤儿文件与草稿一起丢失，是既有取舍。
-    val pendingYurisTranslateFiles = remember(gid) { mutableStateListOf<String>() }
-
-    val onsOverride = remember { mutableStateOf(PerGameSettingsStore.loadOnsOverride(ctx, gid) ?: JSONObject()) }
+    var importingYurisFont by remember(gid) { mutableStateOf(false) }
+    val onsOverride = remember { mutableStateOf(PerGameSettingsStore.onsOverrideFrom(overrideBlob) ?: JSONObject()) }
     var onsScoped by remember { mutableStateOf(onsBool(onsOverride.value, "scopedsavedir")) }
     var onsStretch by remember { mutableStateOf(onsBool(onsOverride.value, "strechfull")) }
     var onsCutout by remember { mutableStateOf(onsBool(onsOverride.value, "ignorecutout")) }
@@ -408,38 +430,43 @@ private fun PerGameSettingsView(
     var onsSharpVal by remember { mutableStateOf(onsStr(onsOverride.value, "sharpness_value", "2")) }
     var onsEnc by remember { mutableStateOf(onsStr(onsOverride.value, "encoding", "gbk")) }
 
-    var tyExternal by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_TY_EXTERNAL)) }
-    var tyScoped by remember { mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, "ty_scoped")) }
+    var tyExternal by remember { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_TY_EXTERNAL)) }
+    var tyScoped by remember { mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, "ty_scoped")) }
     var rpgMakerMod by remember {
         mutableStateOf(
-            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_RPG_MAKER_MOD_ENABLED),
+            PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_RPG_MAKER_MOD_ENABLED),
         )
     }
     var rpgLegacyRenderer by remember {
         mutableStateOf(
-            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_RPG_LEGACY_RENDERER),
+            PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_RPG_LEGACY_RENDERER),
         )
     }
     var rpgSaveInterop by remember {
         mutableStateOf(
-            PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_RPG_SAVE_INTEROP),
+            PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_RPG_SAVE_INTEROP),
         )
     }
-    var rpgMvVersion by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_RPG_MV_VERSION)) }
-    var rpgMzVersion by remember { mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_RPG_MZ_VERSION)) }
+    var rpgMvVersion by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_RPG_MV_VERSION)) }
+    var rpgMzVersion by remember { mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_RPG_MZ_VERSION)) }
     // MZ（TynMZ-0.2）专有覆盖：null = 跟随全局
     var rpgEffekseerMode by remember {
-        mutableStateOf(PerGameSettingsStore.getStr(ctx, gid, PerGameSettingsStore.F_RPG_EFFEKSEER_MODE))
+        mutableStateOf(PerGameSettingsStore.strFrom(overrideBlob, PerGameSettingsStore.F_RPG_EFFEKSEER_MODE))
     }
     var rpgAudioStreaming by remember {
-        mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_RPG_AUDIO_STREAMING))
+        mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_RPG_AUDIO_STREAMING))
     }
+    // MV/MZ 通用：Steam 客户端兼容（null=跟随全局；只对 v2 会话生效，宿主侧门控）
+    var rpgSteamCompat by remember {
+        mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_RPG_STEAM_COMPAT))
+    }
+    val globalRpgSteamCompat = remember(gid) { EngineSettingsStore.isRpgSteamCompat(ctx) }
     // 输入重映射：虚拟按键 / 手柄映射（null=跟随全局）
     var inputPadEnabled by remember {
-        mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_INPUT_PAD_ENABLED))
+        mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_INPUT_PAD_ENABLED))
     }
     var inputGamepadEnabled by remember {
-        mutableStateOf(PerGameSettingsStore.getBool(ctx, gid, PerGameSettingsStore.F_INPUT_GAMEPAD_ENABLED))
+        mutableStateOf(PerGameSettingsStore.boolFrom(overrideBlob, PerGameSettingsStore.F_INPUT_GAMEPAD_ENABLED))
     }
     // 「跟随全局」的展示值必须按本游戏引擎取：未显式设置时 MV/MZ 默认开、其余默认关，
     // 否则这个标签会与游戏内实际是否出现按键层相反
@@ -478,9 +505,14 @@ private fun PerGameSettingsView(
                 InputRemapRepository.listProfileSummaries(ctx) to
                     InputRemapRepository.gameProfileIdOverride(ctx, gid)
             }
-            inputProfiles = loaded.first
-            inputProfileOverride = loaded.second
-            inputProfileReady = true
+            // 一次快照提交：三个状态来自同一批 IO 结果，逐次写会让每个读点各失效一次
+            // （侧推期间多出多余的重组）。合并后中间态不再对外可见，写入的值与顺序无关，
+            // 同一帧内观察到的仍是三个新值。
+            Snapshot.withMutableSnapshot {
+                inputProfiles = loaded.first
+                inputProfileOverride = loaded.second
+                inputProfileReady = true
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
@@ -502,169 +534,53 @@ private fun PerGameSettingsView(
             val loaded = withContext(Dispatchers.IO) {
                 GameSaveManager(ctx).resolveSaveLocation(game)
             }
-            saveLocation = loaded
-            saveLocationLoadFailed = loaded.directory == null || !loaded.available
+            Snapshot.withMutableSnapshot {
+                saveLocation = loaded
+                saveLocationLoadFailed = loaded.directory == null || !loaded.available
+                saveLocationReady = true
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (t: Throwable) {
-            saveLocationLoadFailed = true
+            Snapshot.withMutableSnapshot {
+                saveLocationLoadFailed = true
+                saveLocationReady = true
+            }
             Log.w("PerGameSettings", "resolve save location failed gid=$gid", t)
         } finally {
+            // 取消等未走到上面两个分支的路径仍与原来一致地收敛为「已就绪」（重复写入 true
+            // 对 MutableState 是空操作，不会额外失效）。
             saveLocationReady = true
         }
     }
     var rpgmOverride by remember(gid) {
-        mutableStateOf(PerGameSettingsStore.toRpgMakerOverride(PerGameSettingsStore.load(ctx, gid)))
+        mutableStateOf(PerGameSettingsStore.toRpgMakerOverride(overrideBlob))
     }
     val rpgm = rpgmOverride ?: RpgMakerOverride()
 
     val scope = rememberCoroutineScope()
-    // 导出绕一圈：宿主是独立 APK，拿不到这里用户新选目标 Uri 的写权限，
-    // 所以先由宿主生成模板文件并回传路径（EXTRA_EXPORT_PATH），再由本 App 复制到目标位置。
-    val yurisExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val target = pendingYurisExport
-        pendingYurisExport = null
-        exportingYurisTranslate = false
-        if (result.resultCode == android.app.Activity.RESULT_OK && target != null) {
-            val exported = result.data?.getStringExtra(YurisHostContract.EXTRA_EXPORT_PATH)
-            // 宿主回传路径不可信（纵深防御）：可能被侧载冒牌宿主利用来读主 App 私有文件。
-            // 复制前规范化并确认落在协议导出目录 <GAME_DIR>/tyranor/export/ 内，否则按失败处理。
-            val exportDirValid = exported != null &&
-                YurisTranslationFiles.isProtocolExportPath(
-                    exported,
-                    GamePathUtils.safUriToPath(game.uri) ?: "",
-                )
-            if (exported != null && exportDirValid) {
-                scope.launch {
-                    val copied = withContext(Dispatchers.IO) {
-                        YurisTranslationFiles.copyToUri(ctx, exported, target)
-                    }
-                    AppNotice.makeText(
-                        ctx,
-                        if (copied) R.string.engine_settings_yuris_translate_export_success
-                        else R.string.engine_settings_yuris_translate_export_failed,
-                        android.widget.Toast.LENGTH_SHORT,
-                        if (copied) AppNotice.Kind.Success else AppNotice.Kind.Failure,
-                    ).show()
-                }
-            } else {
-                AppNotice.makeText(
-                    ctx,
-                    R.string.engine_settings_yuris_translate_export_failed,
-                    android.widget.Toast.LENGTH_SHORT,
-                    AppNotice.Kind.Failure,
-                ).show()
-            }
-        } else {
-            // 宿主回传的是错误码而不是文案：它是另一个 App，错误串可能非本地化或含路径，
-            // 直接显示会把技术细节丢到用户面前。未知码一并回落到通用失败文案；
-            // 码值记 warn 日志，方便报障时对线宿主版本。
-            val code = result.data?.getStringExtra(YurisHostContract.EXTRA_EXPORT_ERROR)
-            Log.w("yu-translate", "export cancelled/failed result=${result.resultCode} code=$code")
-            val messageRes = when (code) {
-                YurisHostContract.EXPORT_ERROR_NO_GAME_DIR ->
-                    R.string.engine_settings_yuris_translate_export_path_unavailable
-                else -> R.string.engine_settings_yuris_translate_export_failed
-            }
-            AppNotice.makeText(ctx, messageRes, android.widget.Toast.LENGTH_LONG, AppNotice.Kind.Failure).show()
-        }
-    }
-    val yurisExportPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri == null || exportingYurisTranslate) return@rememberLauncherForActivityResult
-        val gameDir = GamePathUtils.safUriToPath(game.uri)
-        when {
-            gameDir == null -> AppNotice.makeText(
-                ctx,
-                R.string.engine_settings_yuris_translate_export_path_unavailable,
-                android.widget.Toast.LENGTH_SHORT,
-                AppNotice.Kind.Failure,
-            ).show()
-            !YurisTranslationFiles.hostSupportsExport(ctx) -> AppNotice.makeText(
-                ctx,
-                R.string.engine_settings_yuris_translate_export_host_required,
-                android.widget.Toast.LENGTH_SHORT,
-                AppNotice.Kind.Limit,
-            ).show()
-            else -> {
-                pendingYurisExport = uri
-                exportingYurisTranslate = true
-                runCatching { yurisExportLauncher.launch(YurisTranslationFiles.exportIntent(gameDir)) }
-                    .onFailure {
-                        exportingYurisTranslate = false
-                        pendingYurisExport = null
-                        AppNotice.makeText(
-                            ctx,
-                            R.string.engine_settings_yuris_translate_export_failed,
-                            android.widget.Toast.LENGTH_SHORT,
-                            AppNotice.Kind.Failure,
-                        ).show()
-                    }
-            }
-        }
-    }
-    // 导入即开启：翻译只有单游戏覆盖一个入口，导入动作本身的意图就是启用；
-    // 覆盖仍随「保存」一起落盘，放弃保存不会改设置。
-    val yurisTranslateLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri != null && !importingYurisTranslate) {
-            importingYurisTranslate = true
+    // 单游戏字体：保存选择来源的原始本地路径（不复制），覆盖随「保存」落盘。
+    // YU-RIS 不复制文件，放弃保存只丢弃本页草稿路径，不会产生孤儿文件。
+    val yurisFontLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && !importingYurisFont) {
+            importingYurisFont = true
             scope.launch {
                 try {
-                    when (val imported = YurisTranslationFiles.importToPrivate(ctx, gid, uri)) {
-                        is YurisTranslationFiles.TranslationImport.Success -> {
-                            // 从当前覆盖状态更新，不用回调捕获的快照：导入期间其它覆盖项
-                            // （fps、破译开关等）仍可编辑，完成时若整对象回写会把这段
-                            // 等待里的修改悄悄回滚。
-                            yurisOverride = (yurisOverride ?: YurisOverride()).copy(
-                                translate = true,
-                                translateFile = imported.path,
-                            )
-                            pendingYurisTranslateFiles.add(imported.path)
-                            AppNotice.makeText(
-                                ctx,
-                                R.string.engine_settings_yuris_translate_import_success,
-                                android.widget.Toast.LENGTH_SHORT,
-                                AppNotice.Kind.Success,
-                            ).show()
-                        }
-                        YurisTranslationFiles.TranslationImport.TooLarge -> AppNotice.makeText(
+                    val path = resolveYurisFontPath(ctx, uri)
+                    if (path != null) {
+                        yurisOverride = (yurisOverride ?: YurisOverride()).copy(fontFile = path)
+                    } else {
+                        AppNotice.makeText(
                             ctx,
-                            R.string.engine_settings_yuris_translate_too_large,
-                            android.widget.Toast.LENGTH_SHORT,
-                            AppNotice.Kind.Limit,
-                        ).show()
-                        YurisTranslationFiles.TranslationImport.InvalidFormat -> AppNotice.makeText(
-                            ctx,
-                            R.string.engine_settings_yuris_translate_invalid,
-                            android.widget.Toast.LENGTH_SHORT,
-                            AppNotice.Kind.Failure,
-                        ).show()
-                        YurisTranslationFiles.TranslationImport.Failed -> AppNotice.makeText(
-                            ctx,
-                            R.string.engine_settings_yuris_translate_import_failed,
+                            R.string.engine_settings_yuris_font_path_unavailable,
                             android.widget.Toast.LENGTH_SHORT,
                             AppNotice.Kind.Failure,
                         ).show()
                     }
                 } finally {
-                    importingYurisTranslate = false
+                    importingYurisFont = false
                 }
             }
-        }
-    }
-    // 离开页面 / 关闭弹窗且未走「保存」（清单为空时无副作用）：删除本页新建、尚未落盘
-    // 的导入翻译文件，避免反复「导入→放弃」在私有目录累积 16 MB 级孤儿。删除是元数据
-    // 操作，量级为个位数，主线程同步执行即可。
-    DisposableEffect(gid) {
-        onDispose {
-            val abandoned = pendingYurisTranslateFiles.toList()
-            pendingYurisTranslateFiles.clear()
-            abandoned.forEach { java.io.File(it).delete() }
         }
     }
     var importingFont by remember(gid) { mutableStateOf(false) }
@@ -723,7 +639,7 @@ private fun PerGameSettingsView(
             scope.launch {
                 try {
                     val path = FontImport.importToPrivate(ctx, uri)
-                    if (path != null) xs4FontGothic = path else {
+                    if (path != null) xs4Draft.fontGothic = path else {
                         AppNotice.makeText(
                             ctx,
                             R.string.engine_settings_fvp_font_import_failed,
@@ -739,7 +655,7 @@ private fun PerGameSettingsView(
             scope.launch {
                 try {
                     val path = FontImport.importToPrivate(ctx, uri)
-                    if (path != null) xs4FontMincho = path else {
+                    if (path != null) xs4Draft.fontMincho = path else {
                         AppNotice.makeText(
                             ctx,
                             R.string.engine_settings_fvp_font_import_failed,
@@ -804,12 +720,6 @@ private fun PerGameSettingsView(
     val globalXs35Renderer = EngineSettingsStore.getXs35Renderer(ctx)
     val globalXs35IntegerScale = EngineSettingsStore.isXs35IntegerScale(ctx)
     val globalXs35MuteUnfocus = EngineSettingsStore.isXs35MuteUnfocus(ctx)
-    val globalXs4Scoped = EngineSettingsStore.isXs4ScopedSaveDir(ctx)
-    val globalXs4Encoding = EngineSettingsStore.getXs4Encoding(ctx)
-    val globalXs4FontGothic = EngineSettingsStore.getXs4FontGothicPath(ctx)
-    val globalXs4FontMincho = EngineSettingsStore.getXs4FontMinchoPath(ctx)
-    val globalXs4Joypad = EngineSettingsStore.getXs4Joypad(ctx)
-    val globalXs4Msgskip = EngineSettingsStore.getXs4MsgskipDelay(ctx)
     // 从「Winlator 全局设置」返回时重新读取：否则自定义模式的「跟随全局」摘要会停在进入前的旧值。
     var globalWinlatorRevision by remember { mutableIntStateOf(0) }
     val globalWinlator = remember(globalWinlatorRevision, externalGlobalRefresh) {
@@ -872,9 +782,6 @@ private fun PerGameSettingsView(
     val fbNlsMap = fbNlsOptionsMap()
     val fvpNlsMap = fvpNlsOptionsMap()
     val xs35RendererMap = xsys35RendererOptionsMap()
-    val xs4EncodingMap = xsys4EncodingOptionsMap()
-    val xs4JoypadMap = xsys4JoypadOptionsMap()
-    val xs4MsgskipMap = xsys4MsgskipOptionsMap()
     val artPatchMap = artPatchOptionsMap()
     val artResolutionMap = artResolutionOptionsMap()
     val artToggleMap = artToggleOptionsMap()
@@ -896,6 +803,7 @@ private fun PerGameSettingsView(
     val yurisMovieBackendMap = yurisMovieBackendOptionsMap()
     val yurisSaveCodecMap = yurisSaveCodecOptionsMap()
     val yurisPatchMap = yurisPatchOptionsMap()
+    val yurisCompatMap = yurisCompatOptionsMap()
     val easyRpgUnlimitedLabel = stringResource(R.string.engine_settings_easyrpg_fps_unlimited)
     val engineDefault = stringResource(R.string.engine_option_engine_default)
     val builtinFont = stringResource(R.string.engine_settings_builtin_font)
@@ -933,6 +841,14 @@ private fun PerGameSettingsView(
         if (game.engine == EngineType.RENPY) {
             PerGameSettingsStore.setRenPyOverrides(ctx, gid, renpyVersion, renpy)
             PerGameSettingsStore.setRenPy86Overrides(ctx, gid, renpy86)
+            return
+        }
+        if (game.engine == EngineType.MINORI) {
+            PerGameSettingsStore.setMinoriOverride(ctx, gid, minori)
+            return
+        }
+        if (game.engine == EngineType.AGE) {
+            PerGameSettingsStore.setAgeOverride(ctx, gid, age)
             return
         }
         if (systemNnn) {
@@ -1006,27 +922,7 @@ private fun PerGameSettingsView(
         )
         PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_XSYS35_INTEGER_SCALE, xs35IntegerScale)
         PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_XSYS35_MUTE_UNFOCUS, xs35MuteUnfocus)
-        PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_XSYS4_SCOPED_SAVE_DIR, xs4Scoped)
-        PerGameSettingsStore.setStr(
-            ctx,
-            gid,
-            PerGameSettingsStore.F_XSYS4_ENCODING,
-            xs4Encoding?.takeIf { it in EngineSettingsStore.XSYS4_ENCODING_VALUES },
-        )
-        PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_XSYS4_FONT_GOTHIC_PATH, xs4FontGothic)
-        PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_XSYS4_FONT_MINCHO_PATH, xs4FontMincho)
-        PerGameSettingsStore.setStr(
-            ctx,
-            gid,
-            PerGameSettingsStore.F_XSYS4_JOYPAD,
-            xs4Joypad?.takeIf { it in EngineSettingsStore.XSYS4_JOYPAD_VALUES },
-        )
-        PerGameSettingsStore.setStr(
-            ctx,
-            gid,
-            PerGameSettingsStore.F_XSYS4_MSGSKIP_DELAY,
-            xs4Msgskip?.toIntOrNull()?.takeIf { it in EngineSettingsStore.XSYS4_MSGSKIP_DELAY_VALUES }?.toString(),
-        )
+        if (game.engine == EngineType.XSYS4) xs4Draft.save(ctx, gid)
         // 覆盖值按原样落盘：切换模式不删除另一种模式的已填值，切回来还能恢复。
         // 模式键先写且总是写——它才是生效依据，否则「把六个下拉改回空」会让推断翻转。
         if (game.engine in WINLATOR_LAUNCH_ENGINES) {
@@ -1075,6 +971,7 @@ private fun PerGameSettingsView(
         // MZ 专有覆盖：空串 / null 由 setStr 写成 JSON null，即「跟随全局」
         PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_RPG_EFFEKSEER_MODE, rpgEffekseerMode)
         PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_RPG_AUDIO_STREAMING, rpgAudioStreaming)
+        PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_RPG_STEAM_COMPAT, rpgSteamCompat)
         PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_INPUT_PAD_ENABLED, inputPadEnabled)
         PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_INPUT_GAMEPAD_ENABLED, inputGamepadEnabled)
         // 按键方案覆盖只在用户真的改过这一行时落盘（脏标记）。无条件写会把本页的过期快照
@@ -1221,6 +1118,7 @@ private fun PerGameSettingsView(
         }
         // YU-RIS 覆盖只写 YU-RIS 游戏，避免 yuris_* 键进入其它游戏的覆盖 blob。
         if (game.engine == EngineType.YURIS) {
+            PerGameSettingsStore.clearLegacyYurisTranslate(ctx, gid)
             PerGameSettingsStore.setStr(
                 ctx, gid, PerGameSettingsStore.F_YURIS_FPS,
                 yuris.fps?.trim()?.toIntOrNull()
@@ -1246,17 +1144,10 @@ private fun PerGameSettingsView(
                 ctx, gid, PerGameSettingsStore.F_YURIS_PATCH,
                 yuris.patch?.takeIf { it in EngineSettingsStore.YURIS_PATCHES },
             )
-            PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_TRANSLATE, yuris.translate)
             PerGameSettingsStore.setStr(
-                ctx, gid, PerGameSettingsStore.F_YURIS_TRANSLATE_FILE,
-                yuris.translateFile?.takeIf { it.isNotBlank() },
+                ctx, gid, PerGameSettingsStore.F_YURIS_FONT_FILE,
+                yuris.fontFile?.let { EngineSettingsStore.normalizeYurisPath(it) },
             )
-            // 保存落定：配置引用的导入文件保留，本页新建但未被引用的（导入后又再次导入的
-            // 旧候选）删除并清空清单；进入页面前已保存的翻译不在清单里，不受影响。
-            val referencedTranslateFile = yuris.translateFile?.takeIf { it.isNotBlank() }
-            val orphanTranslateFiles = pendingYurisTranslateFiles.filter { it != referencedTranslateFile }
-            pendingYurisTranslateFiles.clear()
-            orphanTranslateFiles.forEach { java.io.File(it).delete() }
             PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_SHOW_FPS, yuris.showFps)
             PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_SHOW_VERSION, yuris.showVersion)
             PerGameSettingsStore.setBool(
@@ -1264,6 +1155,11 @@ private fun PerGameSettingsView(
             )
             PerGameSettingsStore.setBool(
                 ctx, gid, PerGameSettingsStore.F_YURIS_FONT_FALLBACK, yuris.fontFallback,
+            )
+            PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_FONT_LOCK, yuris.fontLock)
+            PerGameSettingsStore.setStr(
+                ctx, gid, PerGameSettingsStore.F_YURIS_COMPAT_MODE,
+                yuris.compatMode?.takeIf { it in EngineSettingsStore.YURIS_COMPAT_MODES },
             )
             PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_YURIS_PREFETCH, yuris.prefetch)
             PerGameSettingsStore.setBool(
@@ -1321,10 +1217,14 @@ private fun PerGameSettingsView(
         ) {
                 when (game.engine) {
 	                    EngineType.KIRIKIRI -> {
-                        // SD 卡镜像强制接管存档路径：独立存档开关不生效，置灰并显示引导；
-                        // 镜像判定加载完成前保持禁用，避免首帧误判为机内存储
-                        val krMirrorForced = saveLocation?.mirrorForced == true
                         item(key = if (motionEnhanced) "krMain" else null) {
+                            // 读点下沉到真正用到它的这一个列表项：镜像判定 / 就绪 / 失败三个
+                            // 状态只在这项里读，写入时不会把整个列表内容重跑一遍。语义不变
+                            // （仍是同一次组合期间从同一份状态取值）。
+                            //
+                            // SD 卡镜像强制接管存档路径：独立存档开关不生效，置灰并显示引导；
+                            // 镜像判定加载完成前保持禁用，避免首帧误判为机内存储
+                            val krMirrorForced = saveLocation?.mirrorForced == true
                             SectionCard("KRKR", modifier = listItemMotion(enabled = motionEnhanced)) {
                                 OverrideSwitch(
                                     stringResource(R.string.engine_settings_scoped_save_dir),
@@ -1854,77 +1754,16 @@ private fun PerGameSettingsView(
                             }
                         }
                     }
-                    EngineType.XSYS4 -> item {
-                        SectionCard(stringResource(R.string.engine_settings_xsys4_title)) {
-                            OverrideSwitch(stringResource(R.string.engine_settings_scoped_save_dir), globalXs4Scoped, xs4Scoped) { xs4Scoped = it }
-                            OverrideChoice(stringResource(R.string.engine_settings_xsys4_encoding_title), xs4EncodingMap, globalXs4Encoding, xs4Encoding) { xs4Encoding = it }
-                            OverrideFontPreference(
-                                label = stringResource(R.string.engine_settings_xsys4_font_gothic_title),
-                                globalValue = globalXs4FontGothic,
-                                override = xs4FontGothic,
-                                followGameDefaultLabel = stringResource(R.string.engine_settings_use_builtin_font),
-                                onSet = { xs4FontGothic = it },
-                                onPick = { if (!importingFont) xs4GothicFontLauncher.launch("*/*") },
-                                enabled = !importingFont,
+                    EngineType.XSYS4 -> {
+                        item {
+                            Xs4SettingsSection(
+                                game, xs4Draft, saveLocation, importingFont,
+                                onGothicPick = { xs4GothicFontLauncher.launch("*/*") },
+                                onMinchoPick = { xs4MinchoFontLauncher.launch("*/*") },
                             )
-                            OverrideFontPreference(
-                                label = stringResource(R.string.engine_settings_xsys4_font_mincho_title),
-                                globalValue = globalXs4FontMincho,
-                                override = xs4FontMincho,
-                                followGameDefaultLabel = stringResource(R.string.engine_settings_use_builtin_font),
-                                onSet = { xs4FontMincho = it },
-                                onPick = { if (!importingFont) xs4MinchoFontLauncher.launch("*/*") },
-                                enabled = !importingFont,
-                            )
-                            OverrideChoice(stringResource(R.string.engine_settings_xsys4_joypad_title), xs4JoypadMap, globalXs4Joypad, xs4Joypad) { xs4Joypad = it }
-                            OverrideChoice(stringResource(R.string.engine_settings_xsys4_msgskip_title), xs4MsgskipMap, globalXs4Msgskip.toString(), xs4Msgskip) { xs4Msgskip = it }
-                            Text(
-                                stringResource(R.string.engine_settings_xsys4_note),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                            Text(
-                                stringResource(R.string.engine_settings_xsys4_uninstall_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                            Text(
-                                stringResource(R.string.engine_settings_xsys4_compat_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                            // 当前生效存档路径（与存档管理同源）：独立存档 = 应用外部存档目录，关闭 = 游戏根 SaveFolder
-                            ExpandVisibility(saveLocation != null) {
-                                Column {
-                                    saveLocation?.let { location ->
-                                        // 保存后按新设置重解：说明与路径换成新值时模糊替换（高度弹簧过渡），值未变不播放
-                                        BlurCrossfade(
-                                            targetState = location.description(game.engine.displayName) to location.directory?.absolutePath,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) { (description, path) ->
-                                            Column {
-                                                Text(
-                                                    description,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                                                )
-                                                path?.let { absolutePath ->
-                                                    Text(
-                                                        absolutePath,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        }
+                        item {
+                            Xs4AdvancedSection(game, xs4Draft.advanced) { xs4Draft.advanced = it }
                         }
                     }
                     EngineType.RPGMAKER -> item {
@@ -2033,6 +1872,15 @@ private fun PerGameSettingsView(
                         // 只判断 raw override 会让「全局 v2、本游戏没设覆盖」的游戏看不到
                         // 这两行——而它实际上就是按 v2 启动、这两项也确实生效。
                         val effectiveVersion = overrideVersion ?: globalVersion
+                        // Steam 客户端兼容只由 v2 宿主注入（MV v2 / MZ v2；v1 没有真 fs 桥，
+                        // v0 不经过本宿主），故按生效版本隐藏，避免对着不生效的会话调。
+                        // 两个「v2」常量目前字面量相同，仍按引擎分别比较：将来分叉时不会把
+                        // MZ 的判定套到 MV 上。
+                        val steamCompatAvailable = if (isMv) {
+                            effectiveVersion == EngineSettingsStore.RPG_MV_V2
+                        } else {
+                            effectiveVersion == EngineSettingsStore.RPG_MZ_V2
+                        }
                         SectionCard(game.engine.displayName) {
                             OverrideChoice(stringResource(R.string.engine_settings_engine_version), versionMap, globalVersion, overrideVersion) { v ->
                                 if (isMv) rpgMvVersion = v else rpgMzVersion = v
@@ -2042,6 +1890,15 @@ private fun PerGameSettingsView(
                             OverrideSwitch(stringResource(R.string.engine_settings_game_modifier), globalRpgMakerMod, rpgMakerMod) { rpgMakerMod = it }
                             OverrideSwitch(stringResource(R.string.engine_settings_legacy_renderer), globalRpgLegacyRenderer, rpgLegacyRenderer) { rpgLegacyRenderer = it }
                             OverrideSwitch(stringResource(R.string.engine_settings_save_interop), globalRpgSaveInterop, rpgSaveInterop) { rpgSaveInterop = it }
+                            // Steam 客户端兼容：只有 v2 会话（MV v2 / MZ v2）读这一项
+                            // （宿主按会话版本门控，v0 会话不注入兼容层）。
+                            if (steamCompatAvailable) {
+                                OverrideSwitch(
+                                    stringResource(R.string.engine_settings_rpg_steam_compat),
+                                    globalRpgSteamCompat,
+                                    rpgSteamCompat,
+                                ) { rpgSteamCompat = it }
+                            }
                             // TynMZ-0.2 专有：只有 MZ v2 会话读这两项（MV 的三条链路
                             // 不看它们），所以只在选中 v2 时出现，避免对着 v0 调半天没反应。
                             if (!isMv && effectiveVersion == EngineSettingsStore.RPG_MZ_V2) {
@@ -2201,6 +2058,18 @@ private fun PerGameSettingsView(
                             )
                         }
                     }
+                    EngineType.MINORI -> item {
+                        val global = remember { EngineSettingsStore.loadMinori(ctx) }
+                        SectionCard(stringResource(R.string.engine_settings_minori_title)) {
+                            MinoriSettingsRows(minori, global) { minori = it }
+                            Text(
+                                stringResource(R.string.external_minori_settings_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
                     EngineType.IMPACTO -> item {
                         SectionCard(game.engine.displayName) {
                             OverrideSwitch(
@@ -2260,6 +2129,18 @@ private fun PerGameSettingsView(
                         val global = remember { EngineSettingsStore.loadShiinaRio(ctx) }
                         SectionCard(stringResource(R.string.engine_settings_shiinario_title)) {
                             ShiinaRioSettingsRows(shiinaRio, global) { shiinaRio = it }
+                        }
+                    }
+                    EngineType.AGE -> item {
+                        val global = remember { EngineSettingsStore.loadAge(ctx) }
+                        SectionCard(stringResource(R.string.engine_settings_age_title)) {
+                            AgeSettingsRows(age, global) { age = it }
+                            Text(
+                                stringResource(R.string.engine_settings_age_module_description),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
                         }
                     }
                     EngineType.EASYRPG -> item {
@@ -2436,53 +2317,15 @@ private fun PerGameSettingsView(
                                 globalYuris.patch,
                                 yuris.patch,
                             ) { yurisOverride = yuris.copy(patch = it) }
-                            Text(
-                                stringResource(R.string.engine_settings_yuris_translate_section),
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            )
-                            SwitchPreference(
-                                checked = yuris.translate == true,
-                                onCheckedChange = { enabled ->
-                                    if (enabled && yuris.translateFile.isNullOrBlank()) {
-                                        // 无文件就拒绝开启翻译：操作被拒的说明，显式 Limit（资源名
-                                        // 的 need 不在推断关键词表里，不传会落 Info）
-                                        AppNotice.makeText(
-                                            ctx,
-                                            R.string.engine_settings_yuris_translate_need_file,
-                                            android.widget.Toast.LENGTH_SHORT,
-                                            AppNotice.Kind.Limit,
-                                        ).show()
-                                    } else {
-                                        yurisOverride = yuris.copy(translate = enabled)
-                                    }
-                                },
-                                title = stringResource(R.string.engine_settings_yuris_translate_enable),
-                                summary = stringResource(R.string.engine_settings_yuris_translate_summary),
-                            )
-                            ArrowPreference(
-                                title = stringResource(R.string.engine_settings_yuris_translate_import),
-                                summary = yuris.translateFile
-                                    ?.substringAfterLast('/')
-                                    ?.substringAfterLast('\\')
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.engine_settings_yuris_translate_none),
-                                onClick = {
-                                    if (!importingYurisTranslate) yurisTranslateLauncher.launch("*/*")
-                                },
-                                enabled = !importingYurisTranslate,
-                            )
-                            ArrowPreference(
-                                title = stringResource(R.string.engine_settings_yuris_translate_export),
-                                summary = stringResource(R.string.engine_settings_yuris_translate_export_summary),
-                                onClick = {
-                                    if (!exportingYurisTranslate) {
-                                        yurisExportPicker.launch(
-                                            YurisTranslationFiles.exportDefaultName(game.title),
-                                        )
-                                    }
-                                },
-                                enabled = !exportingYurisTranslate,
+                            OverrideFontPreference(
+                                label = stringResource(R.string.engine_settings_yuris_font),
+                                globalValue = globalYuris.fontFile,
+                                override = yuris.fontFile,
+                                // 宿主语义：font_file 为空 = 未选择字体（不加载自定义字体）。
+                                followGameDefaultLabel = stringResource(R.string.engine_settings_yuris_font_none),
+                                onSet = { yurisOverride = yuris.copy(fontFile = it) },
+                                onPick = { if (!importingYurisFont) yurisFontLauncher.launch("*/*") },
+                                enabled = !importingYurisFont,
                             )
                             OverrideSwitch(
                                 stringResource(R.string.engine_settings_yuris_show_fps),
@@ -2499,6 +2342,17 @@ private fun PerGameSettingsView(
                                 globalYuris.fontFallback,
                                 yuris.fontFallback,
                             ) { yurisOverride = yuris.copy(fontFallback = it) }
+                            OverrideSwitch(
+                                stringResource(R.string.engine_settings_yuris_font_lock),
+                                globalYuris.fontLock,
+                                yuris.fontLock,
+                            ) { yurisOverride = yuris.copy(fontLock = it) }
+                            OverrideChoice(
+                                stringResource(R.string.engine_settings_yuris_compat_mode),
+                                yurisCompatMap,
+                                globalYuris.compatMode,
+                                yuris.compatMode,
+                            ) { yurisOverride = yuris.copy(compatMode = it) }
                             OverrideChoice(
                                 stringResource(R.string.engine_settings_yuris_movie_backend),
                                 yurisMovieBackendMap,
@@ -2720,13 +2574,11 @@ private fun PerGameSettingsView(
                     )
                 }
             },
-            buttonArrangement = Arrangement.SpaceBetween,
-            dismissButton = {
-                DialogTextButton(text = stringResource(R.string.common_close), onClick = onDismiss)
-            },
-            confirmButton = {
-                DialogTextButton(text = stringResource(R.string.common_save), onClick = ::commitPerGameSettings)
-            },
+            // 书页内弹窗：主操作在前、关闭在后（原两端对齐布局由角色顺序统一）
+            actions = listOf(
+                DialogActionButton(stringResource(R.string.common_save), DialogActionRole.Primary, onClick = ::commitPerGameSettings),
+                DialogActionButton(stringResource(R.string.common_close), DialogActionRole.Cancel) { onDismiss() },
+            ),
         )
     } else {
         MiuixSettingsTheme {
@@ -2784,12 +2636,14 @@ private fun PerGameSettingsView(
                 )
             },
             text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                DialogTextButton(
+            // 结论文案只关窗：保留原单按钮「先退场再移除」的语义
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
-                    onClick = { artPatchResult = null },
-                )
-            },
+                    role = DialogActionRole.Primary,
+                    closeBeforeClick = true,
+                ) { artPatchResult = null },
+            ),
         )
     }
 }
@@ -2976,26 +2830,35 @@ internal fun OverrideSwitch(
     global: Boolean,
     override: Boolean?,
     enabled: Boolean = true,
+    followSummary: String = stringResource(R.string.engine_settings_follow_global),
+    restoreText: String = stringResource(R.string.engine_settings_restore_follow_global),
+    modifier: Modifier = Modifier,
     onSet: (Boolean?) -> Unit,
 ) {
     Column {
         SwitchPreference(
+            modifier = modifier,
             checked = override ?: global,
             onCheckedChange = { onSet(it) },
             title = label,
-            summary = if (override == null) stringResource(R.string.engine_settings_follow_global) else null,
+            summary = if (override == null) followSummary else null,
             enabled = enabled,
         )
-        OverrideRestore(visible = override != null, enabled = enabled) { onSet(null) }
+        OverrideRestore(visible = override != null, enabled = enabled, text = restoreText) { onSet(null) }
     }
 }
 
 /** 单独设置后展开的「恢复跟随全局」，开关行与滑条行共用。 */
 @Composable
-private fun OverrideRestore(visible: Boolean, enabled: Boolean, onRestore: () -> Unit) {
+private fun OverrideRestore(
+    visible: Boolean,
+    enabled: Boolean,
+    text: String = stringResource(R.string.engine_settings_restore_follow_global),
+    onRestore: () -> Unit,
+) {
     ExpandVisibility(visible) {
         NoRippleTextButton(
-            text = stringResource(R.string.engine_settings_restore_follow_global),
+            text = text,
             enabled = enabled,
             onClick = onRestore,
         )
@@ -3003,8 +2866,10 @@ private fun OverrideRestore(visible: Boolean, enabled: Boolean, onRestore: () ->
 }
 
 /**
- * 覆盖版字体行（FVP）：三态——跟随全局（展示全局值）/ 跟随游戏默认 / 选择字体文件。
- * 覆盖值语义：null=跟随全局，""=跟随游戏默认，路径=自定义（App 私有字体）。
+ * 覆盖版字体行（FVP / CMVS / YU-RIS）：三态——跟随全局（展示全局值）/
+ * [followGameDefaultLabel] / 选择字体文件。覆盖值语义：null=跟随全局，
+ * ""=[followGameDefaultLabel]（FVP 等为跟随游戏默认，YU-RIS 为未选择），
+ * 路径=自定义（App 私有导入副本或原始共享存储路径，由调用方定义）。
  */
 @Composable
 private fun OverrideFontPreference(
@@ -3027,7 +2892,7 @@ private fun OverrideFontPreference(
         title = label,
         summary = summary,
         // 值落定（跟随全局 / 游戏默认 / 选中字体）时整行轻轻弹一下；
-        // 导入字体期间（调用方以 enabled = false 表示）缓缓明灭，表示正在处理
+        // 字体文件处理期间（调用方以 enabled = false 表示）缓缓明灭，表示正在处理
         modifier = Modifier
             .bounceOnChange(summary, depth = ROW_SETTLE_DEPTH)
             .breathing(active = !enabled, minAlpha = 0.6f),
@@ -3073,12 +2938,9 @@ private fun OverrideFontPreference(
                     }
                 }
             },
-            confirmButton = {
-                DialogTextButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = { open = false },
-                )
-            },
+            actions = listOf(
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { open = false },
+            ),
         )
     }
 }
@@ -3126,6 +2988,251 @@ private fun WinlatorContainerRows(
     ) { onContainerNameChange(it) }
 }
 
+/** Keep System4's draft together so the common settings page does not capture each field. */
+private class Xs4OverrideDraft(snapshot: JSONObject) {
+    var scoped by mutableStateOf(PerGameSettingsStore.boolFrom(snapshot, PerGameSettingsStore.F_XSYS4_SCOPED_SAVE_DIR))
+    var encoding by mutableStateOf(PerGameSettingsStore.strFrom(snapshot, PerGameSettingsStore.F_XSYS4_ENCODING))
+    var fontGothic by mutableStateOf(PerGameSettingsStore.strFrom(snapshot, PerGameSettingsStore.F_XSYS4_FONT_GOTHIC_PATH))
+    var fontMincho by mutableStateOf(PerGameSettingsStore.strFrom(snapshot, PerGameSettingsStore.F_XSYS4_FONT_MINCHO_PATH))
+    var joypad by mutableStateOf(PerGameSettingsStore.strFrom(snapshot, PerGameSettingsStore.F_XSYS4_JOYPAD))
+    var msgskip by mutableStateOf(PerGameSettingsStore.strFrom(snapshot, PerGameSettingsStore.F_XSYS4_MSGSKIP_DELAY))
+    var advanced by mutableStateOf(PerGameSettingsStore.xs4AdvancedFrom(snapshot))
+
+    fun save(ctx: Context, gid: String) {
+        PerGameSettingsStore.setBool(ctx, gid, PerGameSettingsStore.F_XSYS4_SCOPED_SAVE_DIR, scoped)
+        PerGameSettingsStore.setStr(
+            ctx,
+            gid,
+            PerGameSettingsStore.F_XSYS4_ENCODING,
+            encoding?.takeIf { it in EngineSettingsStore.XSYS4_ENCODING_VALUES },
+        )
+        PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_XSYS4_FONT_GOTHIC_PATH, fontGothic)
+        PerGameSettingsStore.setStr(ctx, gid, PerGameSettingsStore.F_XSYS4_FONT_MINCHO_PATH, fontMincho)
+        PerGameSettingsStore.setStr(
+            ctx,
+            gid,
+            PerGameSettingsStore.F_XSYS4_JOYPAD,
+            joypad?.takeIf { it in EngineSettingsStore.XSYS4_JOYPAD_VALUES },
+        )
+        PerGameSettingsStore.setStr(
+            ctx,
+            gid,
+            PerGameSettingsStore.F_XSYS4_MSGSKIP_DELAY,
+            msgskip?.toIntOrNull()?.takeIf { it in EngineSettingsStore.XSYS4_MSGSKIP_DELAY_VALUES }?.toString(),
+        )
+        PerGameSettingsStore.setXs4Advanced(ctx, gid, advanced)
+    }
+}
+
+@Composable
+private fun Xs4SettingsSection(
+    game: ScanGame,
+    draft: Xs4OverrideDraft,
+    saveLocation: GameSaveManager.SaveLocation?,
+    importingFont: Boolean,
+    onGothicPick: () -> Unit,
+    onMinchoPick: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val globalXs4Scoped = EngineSettingsStore.isXs4ScopedSaveDir(ctx)
+    val globalXs4Encoding = EngineSettingsStore.getXs4Encoding(ctx)
+    val globalXs4FontGothic = EngineSettingsStore.getXs4FontGothicPath(ctx)
+    val globalXs4FontMincho = EngineSettingsStore.getXs4FontMinchoPath(ctx)
+    val globalXs4Joypad = EngineSettingsStore.getXs4Joypad(ctx)
+    val globalXs4Msgskip = EngineSettingsStore.getXs4MsgskipDelay(ctx)
+    val xs4EncodingMap = xsys4EncodingOptionsMap()
+    val xs4JoypadMap = xsys4JoypadOptionsMap()
+    val xs4MsgskipMap = xsys4MsgskipOptionsMap()
+    SectionCard(stringResource(R.string.engine_settings_xsys4_title)) {
+        OverrideSwitch(stringResource(R.string.engine_settings_scoped_save_dir), globalXs4Scoped, draft.scoped) { draft.scoped = it }
+        OverrideChoice(stringResource(R.string.engine_settings_xsys4_encoding_title), xs4EncodingMap, globalXs4Encoding, draft.encoding) { draft.encoding = it }
+        OverrideFontPreference(
+            label = stringResource(R.string.engine_settings_xsys4_font_gothic_title),
+            globalValue = globalXs4FontGothic,
+            override = draft.fontGothic,
+            followGameDefaultLabel = stringResource(R.string.engine_settings_xsys4_game_config),
+            onSet = { draft.fontGothic = it },
+            onPick = onGothicPick,
+            enabled = !importingFont,
+        )
+        OverrideFontPreference(
+            label = stringResource(R.string.engine_settings_xsys4_font_mincho_title),
+            globalValue = globalXs4FontMincho,
+            override = draft.fontMincho,
+            followGameDefaultLabel = stringResource(R.string.engine_settings_xsys4_game_config),
+            onSet = { draft.fontMincho = it },
+            onPick = onMinchoPick,
+            enabled = !importingFont,
+        )
+        OverrideChoice(stringResource(R.string.engine_settings_xsys4_joypad_title), xs4JoypadMap, globalXs4Joypad, draft.joypad) { draft.joypad = it }
+        OverrideChoice(stringResource(R.string.engine_settings_xsys4_msgskip_title), xs4MsgskipMap, globalXs4Msgskip.toString(), draft.msgskip) { draft.msgskip = it }
+        Text(
+            stringResource(R.string.engine_settings_xsys4_note),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+        Text(
+            stringResource(R.string.engine_settings_xsys4_uninstall_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+        Text(
+            stringResource(R.string.engine_settings_xsys4_compat_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+        // 当前生效存档路径（与存档管理同源）：独立存档 = 应用外部存档目录，关闭 = 游戏根 SaveFolder
+        ExpandVisibility(saveLocation != null) {
+            Column {
+                saveLocation?.let { location ->
+                    // 保存后按新设置重解：说明与路径换成新值时模糊替换（高度弹簧过渡），值未变不播放
+                    BlurCrossfade(
+                        targetState = location.description(game.engine.displayName) to location.directory?.absolutePath,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { (description, path) ->
+                        Column {
+                            Text(
+                                description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                            path?.let { absolutePath ->
+                                Text(
+                                    absolutePath,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Xs4AdvancedSection(
+    game: ScanGame,
+    settings: Xs4AdvancedSettings,
+    onChange: (Xs4AdvancedSettings) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val gameConfig = stringResource(R.string.engine_settings_xsys4_game_config)
+    val optDescription = stringResource(R.string.engine_settings_xsys4_audit_description)
+    val fnlError = stringResource(R.string.engine_settings_xsys4_fnl_error)
+    val latestSettings by rememberUpdatedState(settings)
+    var importing by remember { mutableStateOf(false) }
+    var auditing by remember { mutableStateOf(false) }
+    var auditError by remember { mutableStateOf<LaunchErrorState?>(null) }
+    val pickFnl = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && !importing) {
+            importing = true
+            scope.launch {
+                try {
+                    val imported = FontImport.importToPrivate(context, uri, fnl = true)
+                    if (imported != null) onChange(latestSettings.copy(fnlPath = imported))
+                    else AppNotice.makeText(context, fnlError, android.widget.Toast.LENGTH_SHORT).show()
+                } finally {
+                    importing = false
+                }
+            }
+        }
+    }
+
+    SectionCard(stringResource(R.string.engine_settings_xsys4_advanced)) {
+        for (gothic in listOf(true, false)) {
+            val label = stringResource(
+                if (gothic) R.string.engine_settings_xsys4_gothic_index else R.string.engine_settings_xsys4_mincho_index,
+            )
+            val value = if (gothic) settings.gothicIndex else settings.minchoIndex
+            OverrideText(
+                label = label,
+                globalValue = "",
+                override = value?.toString(),
+                hint = stringResource(R.string.engine_settings_xsys4_face_hint),
+                allowEmpty = false,
+                validate = { Xs4AdvancedSettings.parseIndex(it) != null },
+                keyboardType = KeyboardType.Number,
+                summaryOverride = value?.toString() ?: gameConfig,
+                resetLabel = gameConfig,
+            ) { raw ->
+                val index = raw?.let { Xs4AdvancedSettings.parseIndex(it) }
+                onChange(if (gothic) settings.copy(gothicIndex = index) else settings.copy(minchoIndex = index))
+            }
+        }
+        FontPreference(
+            label = stringResource(R.string.engine_settings_xsys4_fnl),
+            value = settings.fnlPath?.substringAfterLast('/') ?: gameConfig,
+            followLabel = gameConfig,
+            onFollow = { onChange(settings.copy(fnlPath = null)) },
+            onPick = { pickFnl.launch("*/*") },
+            enabled = !importing,
+        )
+        OverrideText(
+            label = stringResource(R.string.engine_settings_xsys4_font_scale),
+            globalValue = "",
+            override = settings.fontScale?.toString(),
+            hint = stringResource(R.string.engine_settings_xsys4_font_scale_hint),
+            allowEmpty = false,
+            validate = { Xs4AdvancedSettings.parseScale(it) != null },
+            keyboardType = KeyboardType.Text,
+            summaryOverride = settings.fontScale?.toString() ?: gameConfig,
+            resetLabel = gameConfig,
+        ) { raw -> onChange(settings.copy(fontScale = raw?.let { Xs4AdvancedSettings.parseScale(it) })) }
+        DropdownRow(
+            stringResource(R.string.engine_settings_xsys4_proportional),
+            listOf("" to gameConfig, "true" to stringResource(R.string.engine_settings_xsys4_joypad_on),
+                "false" to stringResource(R.string.engine_settings_xsys4_joypad_off)),
+            settings.proportional?.toString().orEmpty(),
+        ) { onChange(settings.copy(proportional = it.toBooleanStrictOrNull())) }
+        DropdownRow(
+            stringResource(R.string.engine_settings_xsys4_save_format),
+            listOf("" to gameConfig, "rsm" to "RSM", "json" to "JSON"),
+            settings.saveFormat.orEmpty(),
+        ) { onChange(settings.copy(saveFormat = it.ifEmpty { null })) }
+        OverrideText(
+            label = stringResource(R.string.engine_settings_xsys4_custom_delay),
+            globalValue = "",
+            override = settings.messageDelay?.toString(),
+            hint = stringResource(R.string.engine_settings_xsys4_custom_delay_hint),
+            allowEmpty = false,
+            validate = { Xs4AdvancedSettings.parseDelay(it) != null },
+            keyboardType = KeyboardType.Number,
+            summaryOverride = settings.messageDelay?.toString()
+                ?: stringResource(R.string.engine_settings_xsys4_use_skip_preset),
+            resetLabel = stringResource(R.string.engine_settings_xsys4_use_skip_preset),
+        ) { raw -> onChange(settings.copy(messageDelay = raw?.let { Xs4AdvancedSettings.parseDelay(it) })) }
+        SwitchPreference(
+            title = stringResource(R.string.engine_settings_xsys4_echo),
+            checked = settings.echoMessage,
+            onCheckedChange = { onChange(settings.copy(echoMessage = it)) },
+        )
+        ArrowPreference(
+            title = stringResource(R.string.engine_settings_xsys4_audit),
+            summary = optDescription,
+            enabled = !auditing,
+            onClick = {
+                auditing = true
+                scope.launch {
+                    try {
+                        auditError = EngineLauncher.auditXs4(context, game).toErrorState(context)
+                    } finally {
+                        auditing = false
+                    }
+                }
+            },
+        )
+    }
+    auditError?.let { LaunchErrorDialog(it) { auditError = null } }
+}
+
 @Composable
 private fun OverrideText(
     label: String,
@@ -3138,6 +3245,7 @@ private fun OverrideText(
     keyboardType: KeyboardType = KeyboardType.Text,
     summaryOverride: String? = null,
     emptyLabel: String = stringResource(R.string.engine_settings_winlator_follow_container),
+    resetLabel: String = stringResource(R.string.engine_settings_follow_global),
     onSet: (String?) -> Unit,
 ) {
     var showDialog by remember { mutableStateOf(false) }
@@ -3162,6 +3270,7 @@ private fun OverrideText(
         AppAlertDialog(
             onDismissRequest = { showDialog = false },
             title = { Text(label, style = MaterialTheme.typography.titleMedium) },
+            textScrollEnabled = true,
             text = {
                 // 弹窗点击反馈规范：输入区内禁用全部点击/按压反馈（无涟漪）
                 CompositionLocalProvider(LocalIndication provides NoIndication) {
@@ -3197,9 +3306,10 @@ private fun OverrideText(
                     }
                 }
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_save),
+                    role = DialogActionRole.Primary,
                     enabled = canConfirm,
                     // 「增强」档：点到灰掉的保存（当前内容无效）时把拒绝反馈给到输入框；
                     // 可用时不挂任何手势，「普通」档与原版一致
@@ -3208,21 +3318,14 @@ private fun OverrideText(
                     } else {
                         Modifier
                     },
-                    onClick = { onSet(normalized); showDialog = false },
-                )
-            },
-            dismissButton = {
-                Row {
-                    DialogTextButton(
-                        text = stringResource(R.string.engine_settings_follow_global),
-                        onClick = { onSet(null); showDialog = false },
-                    )
-                    DialogTextButton(
-                        text = stringResource(R.string.common_cancel),
-                        onClick = { showDialog = false },
-                    )
-                }
-            },
+                ) { onSet(normalized); showDialog = false },
+                DialogActionButton(
+                    text = resetLabel,
+                    role = DialogActionRole.Secondary,
+                    closeBeforeClick = true,
+                ) { onSet(null); showDialog = false },
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { showDialog = false },
+            ),
         )
     }
 }

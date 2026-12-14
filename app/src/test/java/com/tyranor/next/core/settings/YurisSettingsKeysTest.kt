@@ -5,13 +5,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * YU-RIS 外置宿主设置的键 / 默认值 / 覆盖解析 / 三级合并回归。
  * 键名同时锚定全局 prefs（EngineSettingsStore）与单游戏覆盖键（PerGameSettingsStore）。
  */
 class YurisSettingsKeysTest {
+
+    @get:Rule val temporary = TemporaryFolder()
 
     @Test
     fun perGameKeysShareGlobalLiterals() {
@@ -22,8 +26,9 @@ class YurisSettingsKeysTest {
             EngineSettingsStore.KEY_YURIS_MOVIE_BACKEND to PerGameSettingsStore.F_YURIS_MOVIE_BACKEND,
             EngineSettingsStore.KEY_YURIS_SAVE_CODEC to PerGameSettingsStore.F_YURIS_SAVE_CODEC,
             EngineSettingsStore.KEY_YURIS_PATCH to PerGameSettingsStore.F_YURIS_PATCH,
-            EngineSettingsStore.KEY_YURIS_TRANSLATE to PerGameSettingsStore.F_YURIS_TRANSLATE,
-            EngineSettingsStore.KEY_YURIS_TRANSLATE_FILE to PerGameSettingsStore.F_YURIS_TRANSLATE_FILE,
+            EngineSettingsStore.KEY_YURIS_FONT_FILE to PerGameSettingsStore.F_YURIS_FONT_FILE,
+            EngineSettingsStore.KEY_YURIS_COMPAT_MODE to PerGameSettingsStore.F_YURIS_COMPAT_MODE,
+            EngineSettingsStore.KEY_YURIS_FONT_LOCK to PerGameSettingsStore.F_YURIS_FONT_LOCK,
             EngineSettingsStore.KEY_YURIS_SHOW_FPS to PerGameSettingsStore.F_YURIS_SHOW_FPS,
             EngineSettingsStore.KEY_YURIS_SHOW_VERSION to PerGameSettingsStore.F_YURIS_SHOW_VERSION,
             EngineSettingsStore.KEY_YURIS_BILINEAR_SCALE to PerGameSettingsStore.F_YURIS_BILINEAR_SCALE,
@@ -36,7 +41,7 @@ class YurisSettingsKeysTest {
         )
         pairs.forEach { (global, perGame) -> assertEquals(global, perGame) }
         pairs.forEach { (global, _) -> assertTrue(global, global.startsWith("yuris_")) }
-        assertEquals(17, pairs.map { it.first }.toSet().size)
+        assertEquals(18, pairs.map { it.first }.toSet().size)
     }
 
     @Test
@@ -48,9 +53,9 @@ class YurisSettingsKeysTest {
         assertEquals("auto", d.movieBackend)
         assertEquals("auto", d.saveCodec)
         assertEquals("auto", d.patch)
+        assertEquals("auto", d.compatMode)
+        assertTrue(d.fontLock)
         assertEquals("", d.fontFile)
-        assertFalse(d.translate)
-        assertEquals("", d.translateFile)
         assertTrue(d.showFps)
         assertTrue(d.showVersion)
         assertTrue(d.bilinearScale)
@@ -72,6 +77,7 @@ class YurisSettingsKeysTest {
             listOf("auto", "original", "gbk", "big5", "cp949", "cp1252", "tunnel", "utf8"),
             EngineSettingsStore.YURIS_PATCHES.toList(),
         )
+        assertEquals(listOf("auto", "strict", "loose"), EngineSettingsStore.YURIS_COMPAT_MODES.toList())
         assertEquals(30..120, EngineSettingsStore.YURIS_FPS_RANGE)
 
         assertEquals("soft", EngineSettingsStore.normalizeYurisBackend(" SOFT "))
@@ -86,12 +92,19 @@ class YurisSettingsKeysTest {
         assertEquals("gbk", EngineSettingsStore.normalizeYurisPatch(" GBK "))
         assertEquals("utf8", EngineSettingsStore.normalizeYurisPatch(" UTF8 "))
         assertEquals("auto", EngineSettingsStore.normalizeYurisPatch("euc-jp"))
+        assertEquals("strict", EngineSettingsStore.normalizeYurisCompatMode(" STRICT "))
+        assertEquals("loose", EngineSettingsStore.normalizeYurisCompatMode("loose"))
+        assertEquals("auto", EngineSettingsStore.normalizeYurisCompatMode("hard"))
         assertEquals(120, EngineSettingsStore.normalizeYurisFps(120))
         assertEquals(60, EngineSettingsStore.normalizeYurisFps(0))
         assertEquals(60, EngineSettingsStore.normalizeYurisFps(20))
         assertEquals(60, EngineSettingsStore.normalizeYurisFps(null))
         assertEquals("", EngineSettingsStore.normalizeYurisPath("   "))
         assertEquals("/sdcard/fonts/a.ttf", EngineSettingsStore.normalizeYurisPath("  /sdcard/fonts/a.ttf  "))
+        val max = EngineSettingsStore.YURIS_FONT_MAX_LENGTH
+        val truncated = EngineSettingsStore.normalizeYurisPath("a".repeat(max - 1) + "\uD83D\uDE00")
+        assertEquals(max - 1, truncated.length)
+        assertFalse(truncated.last().isHighSurrogate())
     }
 
     @Test
@@ -100,7 +113,6 @@ class YurisSettingsKeysTest {
             fps = 90,
             backend = "soft",
             patch = "original",
-            translate = false,
             showFps = true,
             showVersion = true,
             audio = false,
@@ -110,8 +122,9 @@ class YurisSettingsKeysTest {
                 .put(PerGameSettingsStore.F_YURIS_FPS, " 120 ")
                 .put(PerGameSettingsStore.F_YURIS_BACKEND, " WGPU ")
                 .put(PerGameSettingsStore.F_YURIS_PATCH, " GBK ")
-                .put(PerGameSettingsStore.F_YURIS_TRANSLATE, true)
-                .put(PerGameSettingsStore.F_YURIS_TRANSLATE_FILE, "  /sdcard/translate.json  ")
+                .put(PerGameSettingsStore.F_YURIS_FONT_FILE, "  /sdcard/game.ttf  ")
+                .put(PerGameSettingsStore.F_YURIS_COMPAT_MODE, " LOOSE ")
+                .put(PerGameSettingsStore.F_YURIS_FONT_LOCK, false)
                 .put(PerGameSettingsStore.F_YURIS_SHOW_FPS, false)
                 .put(PerGameSettingsStore.F_YURIS_SHOW_VERSION, false),
         )
@@ -120,31 +133,32 @@ class YurisSettingsKeysTest {
         assertEquals(120, merged.fps)
         assertEquals("wgpu", merged.backend)
         assertEquals("gbk", merged.patch)
-        assertTrue(merged.translate)
-        assertEquals("/sdcard/translate.json", merged.translateFile)
+        assertEquals("/sdcard/game.ttf", merged.fontFile)
+        assertEquals("loose", merged.compatMode)
+        assertFalse(merged.fontLock)
         assertFalse(merged.showFps)
         assertFalse(merged.showVersion)
         // 未覆盖的字段继续跟随全局
         assertFalse(merged.audio)
         assertEquals(global.bilinearScale, merged.bilinearScale)
-        // 字体是全局设置；翻译文件改为单游戏覆盖
-        assertEquals(global.fontFile, merged.fontFile)
     }
 
     @Test
-    fun nullOverrideFallsBackToGlobalExceptTranslation() {
+    fun nullOverrideFallsBackToGlobal() {
         val global = EngineSettingsStore.Yuris(fps = 75, backend = "soft", patch = "big5")
         assertEquals(global, EffectiveEngineSettings.mergeYuris(global, null))
         assertNull(PerGameSettingsStore.toYurisOverride(null))
 
-        // 翻译是单游戏专属：无覆盖时即使全局有值也必须清零，否则上一部作品的翻译会串到这一部。
-        val globalWithTranslate = global.copy(translate = true, translateFile = "/sdcard/old.json")
-        val cleared = EffectiveEngineSettings.mergeYuris(globalWithTranslate, null)
-        assertFalse(cleared.translate)
-        assertEquals("", cleared.translateFile)
-        // 其余字段仍跟随全局
-        assertEquals(globalWithTranslate.fps, cleared.fps)
-        assertEquals(globalWithTranslate.fontFile, cleared.fontFile)
+        // 字体三态：空串 = 显式未选择（不落回全局），null = 跟随全局。
+        val builtin = PerGameSettingsStore.toYurisOverride(
+            JSONObject().put(PerGameSettingsStore.F_YURIS_FONT_FILE, ""),
+        )
+        assertEquals("", EffectiveEngineSettings.mergeYuris(global, builtin).fontFile)
+        val follow = PerGameSettingsStore.toYurisOverride(
+            JSONObject().put(PerGameSettingsStore.F_YURIS_FPS, "90"),
+        )
+        assertNull(follow?.fontFile)
+        assertEquals(global.fontFile, EffectiveEngineSettings.mergeYuris(global, follow).fontFile)
 
         val invalid = PerGameSettingsStore.toYurisOverride(
             JSONObject()
@@ -156,5 +170,17 @@ class YurisSettingsKeysTest {
         assertEquals(75, merged.fps)
         assertEquals("soft", merged.backend)
         assertEquals("big5", merged.patch)
+    }
+
+    @Test
+    fun legacyPrivateFontPathsAreSanitizedToNoFont() {
+        val filesDir = temporary.newFolder("files")
+        val fonts = java.io.File(filesDir, "fonts").apply { mkdirs() }
+        val legacy = java.io.File(fonts, "simsun.ttc").absolutePath
+        assertEquals("", EngineSettingsStore.sanitizeYurisFontPath(fonts, legacy))
+        assertEquals("", EngineSettingsStore.sanitizeYurisFontPath(fonts, "  "))
+        assertNull(EngineSettingsStore.sanitizeYurisFontPath(fonts, null))
+        val shared = "/storage/emulated/0/krkr/simsun.ttc"
+        assertEquals(shared, EngineSettingsStore.sanitizeYurisFontPath(fonts, shared))
     }
 }

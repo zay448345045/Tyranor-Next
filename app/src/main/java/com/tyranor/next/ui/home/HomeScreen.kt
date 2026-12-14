@@ -51,7 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -76,7 +75,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -107,7 +105,6 @@ import com.tyranor.next.theme.QuickLaunchFallback
 import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.ui.common.AppTopBar
-import com.tyranor.next.ui.common.coachAnchor
 import com.tyranor.next.ui.common.TopBarIcon
 import com.tyranor.next.ui.common.boxBlurArgb
 import com.tyranor.next.ui.common.glassNavBottomInset
@@ -162,8 +159,7 @@ fun HomeScreen(
     onGameDeleted: (ScanGame) -> Unit,
     onRecentRemoved: (ScanGame) -> Unit,
     onQuickLaunchToggle: (ScanGame) -> Boolean,
-    onCoachAnchorChanged: (Rect) -> Unit = {},
-    /** 首页 Tab 是否处于前台（四页常驻：Web 首页据此暂停/恢复，避免后台耗电）。 */
+    /** 首页 Tab 是否处于前台（Web 首页据此暂停/恢复，避免后台耗电）。 */
     isActive: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -179,10 +175,6 @@ fun HomeScreen(
         } catch (_: Exception) {
             // Refresh is best-effort; the recent list remains available if stats storage fails.
         }
-    }
-    // 锚点生命周期跟随页面，而不是 LazyColumn 首项；拖动时保留上一帧目标，避免立即退化为全屏拦截。
-    DisposableEffect(homeStyle, isActive) {
-        onDispose { onCoachAnchorChanged(Rect.Zero) }
     }
     val homeWebUrl by AppSettingsStore.homeWebUrlState.collectSettingAsState()
     var webReloadSignal by remember { mutableIntStateOf(0) }
@@ -229,8 +221,7 @@ fun HomeScreen(
                 // 悬浮玻璃底栏不占布局：网页底部留白避免内容被永久遮挡（侧栏布局该函数返回 0）
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = glassNavBottomInset())
-                    .coachAnchor(isActive, onCoachAnchorChanged),
+                    .padding(bottom = glassNavBottomInset()),
             )
         }
         return
@@ -244,8 +235,6 @@ fun HomeScreen(
         // 长按不再直接启动：打开统一操作弹窗（快捷启动 / 桌面快捷方式 / 改名 / 改封面 / 删除）
         onGameLongClick = { quickActions.open(it.uri) },
         onRecentRemoved = onRecentRemoved,
-        onCoachAnchorChanged = onCoachAnchorChanged,
-        isActive = isActive,
     )
 
     // ===== 与游戏页统一：点按打开操作抽屉，长按打开操作弹窗 =====
@@ -297,8 +286,6 @@ private fun NativeHomeContent(
     onGameClick: (ScanGame) -> Unit,
     onGameLongClick: (ScanGame) -> Unit,
     onRecentRemoved: (ScanGame) -> Unit,
-    onCoachAnchorChanged: (Rect) -> Unit,
-    isActive: Boolean,
 ) {
     val tablet = isTabletScreen()
     val layoutState = rememberSaveableStateHolder()
@@ -311,8 +298,6 @@ private fun NativeHomeContent(
                     onGameClick = onGameClick,
                     onGameLongClick = onGameLongClick,
                     onRecentRemoved = onRecentRemoved,
-                    onCoachAnchorChanged = onCoachAnchorChanged,
-                    isActive = isActive,
                 )
             } else {
                 CompactHomeContent(
@@ -320,8 +305,6 @@ private fun NativeHomeContent(
                     onGameClick = onGameClick,
                     onGameLongClick = onGameLongClick,
                     onRecentRemoved = onRecentRemoved,
-                    onCoachAnchorChanged = onCoachAnchorChanged,
-                    isActive = isActive,
                 )
             }
         }
@@ -334,8 +317,6 @@ private fun CompactHomeContent(
     onGameClick: (ScanGame) -> Unit,
     onGameLongClick: (ScanGame) -> Unit,
     onRecentRemoved: (ScanGame) -> Unit,
-    onCoachAnchorChanged: (Rect) -> Unit,
-    isActive: Boolean,
 ) {
     val quickLaunch = libraryState.quickLaunch
     val wideScreen = isWideScreen()
@@ -384,8 +365,6 @@ private fun CompactHomeContent(
                 quickLaunch = quickLaunch,
                 onGameClick = onGameClick,
                 onGameLongClick = onGameLongClick,
-                onCoachAnchorChanged = onCoachAnchorChanged,
-                isActive = isActive,
                 jelly = scrollJelly,
             )
         }
@@ -449,8 +428,6 @@ private fun TabletHomeContent(
     onGameClick: (ScanGame) -> Unit,
     onGameLongClick: (ScanGame) -> Unit,
     onRecentRemoved: (ScanGame) -> Unit,
-    onCoachAnchorChanged: (Rect) -> Unit,
-    isActive: Boolean,
 ) {
     val recentGames = libraryState.recentGames
     val scrollJelly = rememberScrollJellyState()
@@ -498,8 +475,6 @@ private fun TabletHomeContent(
                 onGameClick = onGameClick,
                 onGameLongClick = onGameLongClick,
                 modifier = listItemMotion(),
-                onCoachAnchorChanged = onCoachAnchorChanged,
-                isActive = isActive,
                 jelly = scrollJelly,
                 tabletLayout = true,
             )
@@ -595,14 +570,11 @@ private fun QuickLaunchSection(
     onGameClick: (ScanGame) -> Unit,
     onGameLongClick: (ScanGame) -> Unit,
     modifier: Modifier = Modifier,
-    onCoachAnchorChanged: (Rect) -> Unit = {},
-    isActive: Boolean = true,
     jelly: ScrollJellyState? = null,
     tabletLayout: Boolean = false,
 ) {
     BoxWithConstraints(
-        modifier = modifier.fillMaxWidth().staggeredEntrance(if (tabletLayout) 1 else 0)
-            .coachAnchor(isActive, onCoachAnchorChanged),
+        modifier = modifier.fillMaxWidth().staggeredEntrance(if (tabletLayout) 1 else 0),
         contentAlignment = Alignment.Center,
     ) {
         if (tabletLayout || maxWidth >= 600.dp) {

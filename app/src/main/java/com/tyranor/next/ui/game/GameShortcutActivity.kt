@@ -110,6 +110,8 @@ class GameShortcutActivity : ComponentActivity() {
                                 localizedContext.getString(R.string.save_format_converted_with_failures),
                                 localizedContext.getString(R.string.save_format_convert_failed),
                                 localizedContext.getString(R.string.save_busy_engine_running),
+                                localizedContext.getString(R.string.save_format_convert_skipped),
+                                localizedContext.getString(R.string.save_format_convert_noop),
                             )
                             Toast.makeText(localizedContext, message, Toast.LENGTH_LONG).show()
                         }

@@ -1,5 +1,7 @@
 package com.core.xsys35;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticTermination;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -56,9 +58,11 @@ public final class Xs35Activity extends SDLActivity {
     private volatile boolean titleWrittenBack = false;
 
     private EngineSurfaceStartupController startupController;
+    private boolean userRequestedExit;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        EngineHostDiagnostic.bind(this);
         // 先解析 Intent：缺失游戏目录或缺少场景档时必须尽早失败并结束，不进入 SDL 主循环。
         String rawGameRoot = firstNonEmpty(
                 getIntent().getStringExtra(LaunchContract.PATH),
@@ -69,6 +73,7 @@ public final class Xs35Activity extends SDLActivity {
         // 与缺失同样按「缺少游戏目录」处理，避免把引擎 chdir 到进程当前目录下的任意位置。
         if (rawGameRoot == null || rawGameRoot.trim().isEmpty()
                 || !new File(rawGameRoot.trim()).isAbsolute()) {
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
             Toast.makeText(this, uiString(R.string.engine_xsys35_missing_game_dir),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -83,6 +88,7 @@ public final class Xs35Activity extends SDLActivity {
         // 引擎硬性要求：游戏目录（= chdir 后的 CWD）必须存在场景档 S*.ALD（或 adisk.ald），
         // 否则 native main() 会打印 usage 退出、表现为 SDL 线程结束后的黑白屏。宿主在进入主循环前兜底。
         if (!containsScenarioScript(gameRoot)) {
+            EngineHostDiagnostic.ENGINE_ENTRY_MISSING.record(this);
             Toast.makeText(this, uiString(R.string.engine_xsys35_init_failed),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -170,6 +176,8 @@ public final class Xs35Activity extends SDLActivity {
                     midi = null;
                 }
             } finally {
+                if (mBrokenLibraries) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.STARTUP_FAILED);
+                else if (userRequestedExit) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.NORMAL);
                 android.os.Process.killProcess(android.os.Process.myPid());
             }
         }
@@ -199,6 +207,7 @@ public final class Xs35Activity extends SDLActivity {
         // 本覆写仅覆盖系统直接调用 onBackPressed 的路径（引擎启动早期等）：
         // 对齐其它宿主，单击提示、窗口期内再次返回才真正退出（与既有 2.26.3 接入同款安全兜底）。
         if (DoubleBackExit.shouldExit(this)) {
+            userRequestedExit = true;
             superOnBackPressed();
             return;
         }
@@ -209,6 +218,7 @@ public final class Xs35Activity extends SDLActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        EngineHostDiagnostic.recordAdmission(intent, true);
         // singleInstance：游戏运行中再次收到启动请求时不叠加新引擎实例。
         Toast.makeText(this, uiString(R.string.engine_another_game_running),
                 Toast.LENGTH_SHORT).show();

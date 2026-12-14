@@ -1,0 +1,480 @@
+From adccdaa3a3ee83c202cb4669f5087649f6afcb84 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=A4=A4=E5=A4=9C?= <zhouniaolan@qq.com>
+Date: Tue, 8 Dec 2026 21:23:56 +0800
+Subject: [PATCH] Detect and render GBK scenario text
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hooks the new GBK encoding into the paths that carry text, and lets the engine
+work out which of the three encodings a title actually uses.
+
+Detection happens once, at the point where a game first has enough text to judge
+by: the .ain message table when the file is loaded, the first message run that
+gets executed, and the window title. Each probe is skipped once the game has
+declared its encoding with ZU, so an explicit setting always wins and we never
+switch out from under a title that already told us what it is.
+
+The run-length decoder in cmd_check.c gains a GBK branch: a lead byte in
+0x81..0xFE is followed by one more byte, where Shift_JIS only continues the
+sequence for some lead byte ranges. Without it a GBK run is cut in half and the
+tail is executed as commands.
+
+Fonts need matching work. The bundled gothic and mincho faces only carry
+Japanese glyphs, so Chinese text drawn from them comes out blank. When the
+scenario is GBK or UTF-8 the renderer now prefers a system font with Simplified
+Chinese coverage, identified by whether it has a glyph for 这 (U+8FD9) - a common
+Simplified-only ideograph that Japanese faces do not carry. Collections (.ttc)
+are searched for the face that answers yes.
+
+Verified on PDVM00 (Android 11) with two real Chinese releases that previously
+crashed with "scenario jump out of range": both now reach the title screen and
+render their Chinese text, one of them through in-game text. The UTF-8 fixture
+and the upstream testSA fixture still behave as before.
+---
+ src/cmd_check.c | 41 ++++++++++++++++++++++
+ src/cmdm.c      |  4 +++
+ src/font.c      | 90 +++++++++++++++++++++++++++++++++++++++++++++++++
+ src/font.h      |  3 ++
+ src/message.c   |  1 +
+ src/nact.c      | 28 +++++++++++++--
+ src/nact.h      |  3 ++
+ src/s39ain.c    | 64 +++++++++++++++++++++++++++++++++++
+ src/scenario.c  |  2 +-
+ 9 files changed, 233 insertions(+), 3 deletions(-)
+
+diff --git a/src/cmd_check.c b/src/cmd_check.c
+index 81094f2..9b5c2a9 100644
+--- a/src/cmd_check.c
++++ b/src/cmd_check.c
+@@ -28,6 +28,7 @@
+ #include "cmd_check.h"
+ #include "debugger.h"
+ #include "scenario.h"
++#include "utfsjis.h"
+ #include "xsystem35.h"
+ #include "selection.h"
+ #include "message.h"
+@@ -155,7 +156,43 @@ static void undeferr() {
+ 	SYSERROR("Undefined Command:@ %03d,%05x", sl_getPage(), sl_getIndex());
+ }
+ 
++/*
++ * Decide the scenario text encoding from the first message run we execute.
++ *
++ * Shift_JIS is the original encoding and assumes byte values below 0xA0 are
++ * single-byte half-width kana. A GBK translation reuses those same values as
++ * lead bytes, so a run that starts with them is a strong hint: collect the run
++ * and score it. A game that already declared its encoding (the ZU command) is
++ * left alone, and so is a run we have already decoded under UTF-8.
++ */
++static void probe_message_encoding(int c0) {
++	if (sys_isCharacterEncodingLocked() || nact->encoding != SHIFT_JIS)
++		return;
++	int page_size = sl_sco_size;
++	int pos = sl_getIndex();
++	uint8_t probe[512];
++	size_t n = 0;
++	int b = c0;
++	while ((b == 0x20 || b >= 0x80) && n + 3 < sizeof(probe)) {
++		probe[n++] = (uint8_t)b;
++		if (CHECKGBK1BYTE(b)) {
++			if (pos >= page_size)
++				break;
++			probe[n++] = (uint8_t)sl_getcAt(pos++);
++		}
++		if (pos >= page_size)
++			break;
++		b = sl_getcAt(pos++);
++	}
++	probe[n] = '\0';
++	if (cjk_looks_like_gbk(probe)) {
++		sys_setDefaultCharacterEncoding(GBK, false);
++	}
++}
++
+ static void message(int c0) {
++	probe_message_encoding(c0);
++
+ 	// The run length is bounded by the page size, not by a fixed 512 bytes:
+ 	// a page that decodes into a long run must not overflow a stack buffer.
+ 	static char *buf;
+@@ -180,6 +217,10 @@ static void message(int c0) {
+ 			buf[len++] = (char)c0;
+ 		} else if (c0 == 0x20) {
+ 			buf[len++] = (char)c0;
++		} else if (nact->encoding == GBK) {
++			buf[len++] = (char)c0;
++			if (CHECKGBK1BYTE(c0))
++				buf[len++] = (char)sl_getc();
+ 		} else if (c0 >= 0xe0) {
+ 			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+ 		} else if (c0 >= 0xa0) {
+diff --git a/src/cmdm.c b/src/cmdm.c
+index 3ff73cf..a73b660 100644
+--- a/src/cmdm.c
++++ b/src/cmdm.c
+@@ -55,6 +55,7 @@ void commandMP() {
+ 	const char *fullwidth_blank[CHARACTER_ENCODING_MAX + 1] = {
+ 		[SHIFT_JIS] = "\x81\x40",
+ 		[UTF8] = "　",
++		[GBK] = "\xa1\xa1",
+ 	};
+ 	const char *src = svar_get(num1);
+ 	int chars = num2;
+@@ -152,6 +153,9 @@ void commandMT(char terminator) {
+ 	/* ウインドウのタイトル文字列を設定する */
+ 	const char *str = sl_getString(terminator);
+ 	
++	if (!sys_isCharacterEncodingLocked() && nact->encoding == SHIFT_JIS && cjk_looks_like_gbk((const uint8_t *)str)) {
++		sys_setDefaultCharacterEncoding(GBK, false);
++	}
+ 	if (nact->game_title_utf8)
+ 		free(nact->game_title_utf8);
+ 	nact->game_title_utf8 = toUTF8(str);
+diff --git a/src/font.c b/src/font.c
+index 2c03800..d5291e0 100644
+--- a/src/font.c
++++ b/src/font.c
+@@ -77,6 +77,7 @@ static struct {
+ 	const char *name[FONTTYPEMAX];
+ 	int index[FONTTYPEMAX];
+ 	FT_Face face[FONTTYPEMAX];  // opened on first use, shared between all sizes
++	CharacterEncoding encoding;
+ } this;
+ 
+ #if defined(_WIN32) || defined(__ANDROID__)
+@@ -143,6 +144,72 @@ static FT_Face open_face(const char *name, int index) {
+ 	return face;
+ }
+ 
++/*
++ * A face with Simplified Chinese coverage, used when the scenario text is
++ * encoded as GBK or UTF-8. The bundled gothic/mincho fonts only have Japanese
++ * glyphs, so without this the translated text renders as blanks.
++ *
++ * The probe character is 这 (U+8FD9): a common Simplified-only ideograph that
++ * Japanese fonts do not carry, so its presence tells the faces apart. Collection
++ * files (.ttc) are searched for the face that reports Simplified Chinese.
++ */
++#define CJK_PROBE_CHAR 0x8fd9
++
++static FT_Face cjk_fallback;
++static bool cjk_fallback_probed;
++
++static bool face_has_cjk(FT_Face face) {
++	return face && FT_Get_Char_Index(face, CJK_PROBE_CHAR) != 0;
++}
++
++/* Opens `path`, picking the face inside a collection that carries CJK glyphs. */
++static FT_Face open_cjk_face(const char *path) {
++	FT_Face base = NULL;
++	if (FT_New_Face(ft_library, path, 0, &base) || !base)
++		return NULL;
++	if (face_has_cjk(base))
++		return base;
++
++	for (FT_Long i = 1; i < base->num_faces; i++) {
++		FT_Face cand = NULL;
++		if (FT_New_Face(ft_library, path, i, &cand) || !cand)
++			continue;
++		if (!face_has_cjk(cand)) {
++			FT_Done_Face(cand);
++			continue;
++		}
++		FT_Done_Face(base);
++		return cand;
++	}
++	// Nothing ideal; the first face still beats having no face at all.
++	return base;
++}
++
++static FT_Face cjk_fallback_face(void) {
++	if (cjk_fallback_probed)
++		return cjk_fallback;
++	cjk_fallback_probed = true;
++
++	static const char *const candidates[] = {
++#ifdef __ANDROID__
++		"/system/fonts/NotoSansSC-Regular.otf",
++		"/system/fonts/NotoSansSC-VF.ttf",
++		"/system/fonts/NotoSansCJK-Regular.ttc",
++		"/system/fonts/DroidSansFallback.ttf",
++#endif
++		NULL
++	};
++	for (int i = 0; candidates[i]; i++) {
++		FT_Face face = open_cjk_face(candidates[i]);
++		if (face) {
++			FT_Select_Charmap(face, FT_ENCODING_UNICODE);
++			cjk_fallback = face;
++			break;
++		}
++	}
++	return cjk_fallback;
++}
++
+ // Since a face is shared between all sizes of a FontType, the size has to be
+ // applied on every call.
+ static bool font_select(FontSpec spec, Font *font) {
+@@ -156,6 +223,13 @@ static bool font_select(FontSpec spec, Font *font) {
+ 			SYSERROR("Cannot open font %s", this.name[spec.type]);
+ 	}
+ 	FT_Face face = this.face[spec.type];
++	// The bundled fonts only carry Japanese glyphs. Scenario text decoded as GBK
++	// or UTF-8 needs Simplified Chinese coverage, which the system fonts provide.
++	if (this.encoding == GBK || this.encoding == UTF8) {
++		FT_Face cjk = cjk_fallback_face();
++		if (cjk)
++			face = cjk;
++	}
+ 
+ 	// With a resolution of 0 (i.e. the default 72dpi), 1pt equals 1px.
+ 	if (FT_Set_Char_Size(face, 0, spec.size * 64, 0, 0) &&
+@@ -387,6 +461,7 @@ void font_measure_text(FontSpec spec, const char *str_utf8, int len, bool antial
+ void font_init(void) {
+ 	cache_clear(glyph_cache);
+ 	this.antialiase_on = false;
++	this.encoding = SHIFT_JIS;
+ 
+ 	if (FT_Init_FreeType(&ft_library))
+ 		SYSERROR("Failed to initialize FreeType");
+@@ -401,6 +476,21 @@ void font_init(void) {
+ 	}
+ }
+ 
++void font_clear_cache(void) {
++	if (glyph_cache)
++		cache_clear(glyph_cache);
++}
++
++// Cached glyphs are keyed by code point only, so a change of the scenario text
++// encoding must drop them: the same byte sequence decodes to different
++// characters under Shift_JIS and GBK.
++void font_set_encoding(CharacterEncoding encoding) {
++	if (this.encoding != encoding) {
++		this.encoding = encoding;
++		font_clear_cache();
++	}
++}
++
+ void font_set_name_and_index(FontType type, const char *name, int index) {
+ 	if (type >= FONTTYPEMAX) {
+ 		WARNING("Invalid font type %d", type);
+diff --git a/src/font.h b/src/font.h
+index f308ede..c2dc4de 100644
+--- a/src/font.h
++++ b/src/font.h
+@@ -26,6 +26,7 @@
+ 
+ #include "sdl_compat.h"
+ #include "cache.h"
++#include "utfsjis.h"
+ #include "config.h"
+ #include "portab.h"
+ 
+@@ -48,6 +49,8 @@ typedef struct {
+ 
+ extern void font_init(void);
+ extern void font_set_name_and_index(FontType type, const char *name, int index);
++extern void font_set_encoding(CharacterEncoding encoding);
++extern void font_clear_cache(void);
+ extern void font_set_antialias(bool enable);
+ extern bool font_get_antialias(void);
+ extern struct SDL_Surface *font_render_text(FontSpec spec, const char *str_utf8, SDL_Color color, bool antialias);
+diff --git a/src/message.c b/src/message.c
+index 6c38c6d..5afa1a1 100644
+--- a/src/message.c
++++ b/src/message.c
+@@ -285,6 +285,7 @@ void msg_hitAnyKey() {
+ 	const char *prompt[CHARACTER_ENCODING_MAX + 1] = {
+ 		[SHIFT_JIS] = "\x81\xa5",
+ 		[UTF8] = "▼",
++		[GBK] = "\xa8\x8b",
+ 	};
+ 	
+ 	SDL_Rect r;
+diff --git a/src/nact.c b/src/nact.c
+index 902ef47..0c3380e 100644
+--- a/src/nact.c
++++ b/src/nact.c
+@@ -34,6 +34,7 @@
+ #include "gfx.h"
+ #include "scheduler.h"
+ #include "ags.h"
++#include "font.h"
+ #include "nact.h"
+ #include "debugger.h"
+ #include "selection.h"
+@@ -57,6 +58,8 @@ MG コマンド: 表示時の ZH に依存
+ 
+ /* 半角モード */
+ static int msg_msgHankakuMode = 0; /* 0:全角 1:半角, 2: 無変換 */
++static CharacterEncoding default_encoding = SHIFT_JIS;
++static bool encoding_locked = false;
+ 
+ /* ゲームシステム情報 */
+ static NACTINFO nactprv;
+@@ -68,14 +71,35 @@ void sys_setHankakuMode(int mode) {
+ }
+ 
+ void sys_setCharacterEncoding(CharacterEncoding encoding) {
++	font_set_encoding(encoding);
+ 	nact->encoding = encoding;
+ 	v_set_encoding(encoding);
+ }
+ 
++void sys_setDefaultCharacterEncoding(CharacterEncoding encoding, bool locked) {
++	default_encoding = encoding;
++	if (locked)
++		encoding_locked = true;
++	sys_setCharacterEncoding(encoding);
++}
++
++bool sys_isCharacterEncodingLocked(void) {
++	return encoding_locked;
++}
++
++void sys_resetCharacterEncoding(void) {
++	encoding_locked = false;
++	sys_setDefaultCharacterEncoding(SHIFT_JIS, false);
++}
++
+ /* 選択肢・通常メッセージ振り分け */
+ void sys_addMsg(const char *str) {
+ 	const char *msg = NULL;
+ 
++	if (!encoding_locked && nact->encoding == SHIFT_JIS && cjk_looks_like_gbk((const uint8_t *)str)) {
++		sys_setDefaultCharacterEncoding(GBK, false);
++	}
++
+ 	switch(msg_msgHankakuMode) {
+ 	case 0:
+ 		msg = han2zen(str, nact->encoding); break;
+@@ -146,8 +170,8 @@ void nact_init() {
+ 	nact->callback = nact_callback;
+ 	nact->is_va_animation = false;
+ 	nact->is_cursor_animation = false;
+-	nact->encoding = SHIFT_JIS;
+-	v_set_encoding(SHIFT_JIS);
++	nact->encoding = default_encoding;
++	v_set_encoding(default_encoding);
+ 
+ 	free(nact->game_title_utf8);
+ 	nact->game_title_utf8 = NULL;
+diff --git a/src/nact.h b/src/nact.h
+index 4736fd0..20d9f75 100644
+--- a/src/nact.h
++++ b/src/nact.h
+@@ -42,6 +42,9 @@
+ extern void sys_addMsg(const char *str);
+ extern void sys_setHankakuMode(int mode);
+ extern void sys_setCharacterEncoding(CharacterEncoding encoding);
++extern void sys_setDefaultCharacterEncoding(CharacterEncoding encoding, bool locked);
++extern void sys_resetCharacterEncoding(void);
++extern bool sys_isCharacterEncodingLocked(void);
+ 
+ extern void nact_main();
+ extern void nact_init();
+diff --git a/src/s39ain.c b/src/s39ain.c
+index 835befb..c99be6d 100644
+--- a/src/s39ain.c
++++ b/src/s39ain.c
+@@ -31,6 +31,7 @@
+ #include "system.h"
+ #include "LittleEndian.h"
+ #include "s39ain.h"
++#include "utfsjis.h"
+ #include "xsystem35.h"
+ #include "modules.h"
+ 
+@@ -98,6 +99,31 @@ static bool ain_discard(char *buf, S39AIN *ain) {
+ 	return false;
+ }
+ 
++/* Is `s` well-formed UTF-8? Reports whether it carries any non-ASCII byte. */
++static bool s39ain_msg_is_valid_utf8(const uint8_t *s, bool *has_non_ascii) {
++	while (*s) {
++		if (*s < 0x80) {
++			s++;
++		} else if ((s[0] & 0xe0) == 0xc0 && s[0] >= 0xc2 && (s[1] & 0xc0) == 0x80) {
++			*has_non_ascii = true;
++			s += 2;
++		} else if ((s[0] & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
++			if ((s[0] == 0xe0 && s[1] < 0xa0) || (s[0] == 0xed && s[1] >= 0xa0))
++				return false;
++			*has_non_ascii = true;
++			s += 3;
++		} else if ((s[0] & 0xf8) == 0xf0 && s[0] <= 0xf4 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
++			if ((s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] >= 0x90))
++				return false;
++			*has_non_ascii = true;
++			s += 4;
++		} else {
++			return false;
++		}
++	}
++	return true;
++}
++
+ /*
+   system39.ain の読み込み
+ */
+@@ -273,6 +299,44 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 		}
+ 	}
+ 
++	/*
++	 * The message table is the largest body of text in the file, so it is a
++	 * good sample for deciding which encoding the scenario was written in:
++	 * Shift_JIS is the original, but fan translations ship as UTF-8 or GBK.
++	 * A game that already declared its encoding (the ZU command) is left alone.
++	 */
++	if (!sys_isCharacterEncodingLocked() && ain->msgnum > 0) {
++		int sjis_err = 0, gbk_err = 0, gbk_valid = 0, gb2312_valid = 0;
++		int utf8_non_ascii = 0, utf8_err = 0;
++		int step = ain->msgnum > 2000 ? ain->msgnum / 2000 : 1;
++		for (int m = 0; m < ain->msgnum; m += step) {
++			const uint8_t *msg = (const uint8_t *)ain->msg[m];
++			bool has_non_ascii = false;
++			if (s39ain_msg_is_valid_utf8(msg, &has_non_ascii)) {
++				if (has_non_ascii) utf8_non_ascii++;
++			} else {
++				utf8_err++;
++			}
++			cjk_score_sample(msg, &sjis_err, &gbk_err, &gbk_valid);
++			for (const uint8_t *q = msg; *q;) {
++				if (*q < 0x80) {
++					q++;
++				} else if (*q >= 0xa1 && *q <= 0xf7 && q[1] >= 0xa1 && q[1] <= 0xfe) {
++					gb2312_valid++;
++					q += 2;
++				} else if (*q >= 0x81 && *q <= 0xfe && q[1] >= 0x40 && q[1] <= 0xfe && q[1] != 0x7f) {
++					q += 2;
++				} else {
++					q++;
++				}
++			}
++		}
++		if (utf8_non_ascii > 0 && (utf8_err == 0 || (utf8_non_ascii >= 8 && utf8_non_ascii > utf8_err * 4)))
++			sys_setDefaultCharacterEncoding(UTF8, false);
++		else if (gb2312_valid >= 16 && gbk_valid > 0 && sjis_err > gbk_err)
++			sys_setDefaultCharacterEncoding(GBK, false);
++	}
++
+ 	for (i = 0; i < ain->dllnum; i++)
+ 		resolve_module(&ain->dll[i]);
+ 
+diff --git a/src/scenario.c b/src/scenario.c
+index bd64b42..7156758 100644
+--- a/src/scenario.c
++++ b/src/scenario.c
+@@ -151,7 +151,7 @@ int sl_getw(void) {
+  */
+ static const char *const out_of_range_hint =
+ 	"the scenario data may be damaged or re-encoded in an unsupported encoding "
+-	"(only Shift_JIS and UTF-8 are supported)";
++	"(supported: Shift_JIS, UTF-8, GBK)";
+ 
+ /* True if `n` bytes starting at `adr` lie inside the current page. */
+ static bool in_page(int adr, int n) {

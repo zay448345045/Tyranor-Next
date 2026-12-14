@@ -2,7 +2,7 @@
 # xsystem35 Android 预构建剧本（android-host）
 #
 # 等价于上游 `xsystem35-sdl2` 的 `android/app/jni/CMakeLists.txt`（基线 commit
-# 18af9be92dbe811b783c81393ca2307ccc50efd5，XSYSTEM35_VERSION 2.20.0），差异如下：
+# 021536ffe8a0ec09cfd2ff6a75d276fe1744c290（XSYSTEM35_VERSION 2.20.0），差异如下：
 #
 #   1) 源码与依赖均**不随 TyranorNext 主仓分发**：xsystem35 源码由 `XSYS35_SRC`
 #      指向 fork checkout（https://github.com/Weiss-UltimateSavior/xsystem35-sdl2），
@@ -42,7 +42,7 @@ project(xsystem35-android-host LANGUAGES C CXX)
 if (NOT DEFINED XSYS35_SRC OR XSYS35_SRC STREQUAL "")
   message(FATAL_ERROR
     "XSYS35_SRC 未设置：请用 -DXSYS35_SRC=<xsystem35 源码目录> 指向 fork checkout "
-    "(Weiss-UltimateSavior/xsystem35-sdl2 @ 18af9be92dbe811b783c81393ca2307ccc50efd5)。"
+"(Weiss-UltimateSavior/xsystem35-sdl2 @ 021536ffe8a0ec09cfd2ff6a75d276fe1744c290)。"
     " 推荐直接运行 engine/xsystem35/scripts/build-xsys35.sh（自动准备源码与依赖）。")
 endif()
 get_filename_component(XSYS35_SRC "${XSYS35_SRC}" ABSOLUTE)

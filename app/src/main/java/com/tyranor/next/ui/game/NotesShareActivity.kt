@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.Manifest
 import android.content.ClipData
 import android.content.BroadcastReceiver
@@ -149,7 +151,6 @@ import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.ArrowPreference
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.NoRippleTextButton
@@ -1601,8 +1602,10 @@ private fun ShareTextEditDialog(
                 )
             }
         },
-        confirmButton = { DialogTextButton(stringResource(R.string.common_confirm), onClick = onConfirm) },
-        dismissButton = { DialogTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
+        actions = listOf(
+            DialogActionButton(stringResource(R.string.common_confirm), role = DialogActionRole.Primary, onClick = onConfirm),
+            DialogActionButton(stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = onDismiss),
+        ),
     )
 }
 

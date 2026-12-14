@@ -1,5 +1,8 @@
 package org.libsdl3.app;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticTermination;
 import android.app.Activity;
 import android.app.UiModeManager;
 import android.content.ActivityNotFoundException;
@@ -252,7 +255,8 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
         String[] arguments = SDLActivity.mSingleton.getArguments();
 
         Log.v("SDL", "Running main function " + function + " from library " + library);
-        SDLActivity.nativeRunMain(library, function, arguments);
+        int status = SDLActivity.nativeRunMain(library, function, arguments);
+        if (status != 0) EngineHostDiagnostic.ENGINE_NATIVE_MAIN_RETURNED_NONZERO.record(this, new DiagnosticDetails(status));
         Log.v("SDL", "Finished main function");
     }
 
@@ -332,6 +336,11 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
         mCurrentNativeState = NativeState.INIT;
     }
 
+    private void finishUnsupportedRecreation() {
+        EngineHostDiagnostic.ENGINE_SDL_UNSUPPORTED_RECREATION.record(this);
+        EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.STARTUP_FAILED);
+    }
+
     protected SDLSurface createSDLSurface(Context context) {
         return new SDLSurface(context);
     }
@@ -356,11 +365,13 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
                   Log.v(TAG, "activity re-created");
               } else {
                   Log.v(TAG, "activity finished");
+                  finishUnsupportedRecreation();
                   System.exit(0);
                   return;
               }
         }
 
+        EngineHostDiagnostic.bind(this);
         mActivityCreated = true;
 
         try {
@@ -413,6 +424,7 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
                     Log.v(TAG, "activity re-created // run_count: " + run_count);
                 } else {
                     Log.v(TAG, "activity finished // run_count: " + run_count);
+                    finishUnsupportedRecreation();
                     System.exit(0);
                     return;
                 }

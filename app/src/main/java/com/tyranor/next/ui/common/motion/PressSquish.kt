@@ -8,10 +8,14 @@ import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
@@ -23,10 +27,12 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.TraversableNode
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.traverseDescendants
 import androidx.compose.ui.node.traverseAncestors
@@ -36,8 +42,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.max
@@ -149,6 +158,9 @@ private const val MAX_STRETCH = 0.04f
 private val GROUP_MAX_HEIGHT = 112.dp
 private const val TRAVERSE_KEY = "com.tyranor.next.motion.PressSquish"
 
+/** 同窗口宿主在基座被完全遮住时允许回弹等待，返回侧推开始时提前恢复原帧时钟。 */
+internal val LocalPageReleaseNeedsFrame = compositionLocalOf<(() -> Boolean)?> { null }
+
 private data class PressSquishElement(
     val scale: Float,
     val follow: Dp,
@@ -182,7 +194,7 @@ private class PressSquishNode(
     var group: Boolean,
     var charge: Boolean,
     var refuse: Boolean,
-) : DelegatingNode(), LayoutModifierNode, TraversableNode {
+) : DelegatingNode(), LayoutModifierNode, TraversableNode, CompositionLocalConsumerModifierNode {
 
     override val traverseKey: Any = TRAVERSE_KEY
 
@@ -211,9 +223,15 @@ private class PressSquishNode(
         shiftAnim ?: Animatable(Offset.Zero, Offset.VectorConverter).also { shiftAnim = it }
 
     /** 常驻图层块（只存一份，放置时不再分配）：动画值在这里读取，变化只失效图层。 */
-    private val layerBlock: GraphicsLayerScope.() -> Unit = {
-        val k = pressAnim?.value ?: 1f
-        val s = shiftAnim?.value ?: Offset.Zero
+    private val layerBlock: GraphicsLayerScope.() -> Unit = layer@{
+        val press = pressAnim
+        val shift = shiftAnim
+        if (press == null && shift == null) return@layer
+        // 页面完全被覆盖时不改图层（内容本来也不画）：重新露出时读当帧的形变
+        // （回弹在隐藏期间的帧请求由 [SceneVisibleFrameClock] 挂起，绝对帧时间会把跳过的时间追平）
+        if (!currentValueOf(LocalSceneVisible)()) return@layer
+        val k = press?.value ?: 1f
+        val s = shift?.value ?: Offset.Zero
         // 朝手指那侧略微拉长：偏移越大拉得越多（最多约 2%）
         val stretchX = 1f + (abs(s.x) / width.coerceAtLeast(1f) * 0.6f).coerceAtMost(MAX_STRETCH)
         val stretchY = 1f + (abs(s.y) / height.coerceAtLeast(1f) * 0.6f).coerceAtMost(MAX_STRETCH)
@@ -477,6 +495,12 @@ private class PressSquishNode(
         chargeJob?.cancel()
         chargeJob = null
         pressJob?.cancel()
+        // 只有「整卡点击回弹」需要门控；普通拖动 / 取消 / 长按 / 单控件连可见性判据都不读，保持原样。
+        val needsFrame = if (group && bouncy && !longFired && isAttached) {
+            currentValueOf(LocalPageReleaseNeedsFrame)
+        } else {
+            null
+        }
         pressJob = coroutineScope.launch {
             if (longFired) {
                 // 长按已经成立并弹回过：抬手只平静归位，不再补按压深度
@@ -490,7 +514,12 @@ private class PressSquishNode(
                 if (reached < 0.85f) {
                     p.animateTo(pressTarget, MotionSprings.response(0.08f, 1f, 0.0005f))
                 }
-                p.animateTo(1f, MotionSprings.response(0.46f, 0.36f, 0.0005f))
+                val bounce = MotionSprings.response(0.46f, 0.36f, 0.0005f)
+                // 同窗口侧推遮住整卡后，最后这段回弹由宿主控制帧请求，继续使用原弹簧和原帧时间。
+                val gate = needsFrame?.let { demand ->
+                    currentCoroutineContext()[MonotonicFrameClock]?.let { clock -> SceneVisibleFrameClock(clock, demand) }
+                }
+                if (gate == null) p.animateTo(1f, bounce) else withContext(gate) { p.animateTo(1f, bounce) }
             } else {
                 press().animateTo(1f, MotionSprings.response(0.3f, 1f, 0.0005f))
             }
@@ -529,5 +558,36 @@ private class PressSquishNode(
         return layout(placeable.width, placeable.height) {
             placeable.placeWithLayer(0, 0, layerBlock = layerBlock)
         }
+    }
+}
+
+/**
+ * 松手回弹的帧请求门控：原样委托当前 Compose 帧时钟（[MonotonicFrameClock]），只在「确有场景可见性判据、且此刻确实不可见」时
+ * 先不向原时钟要帧。
+ *
+ * 为什么只包整卡回弹的最后一段：单控件入口卡被点开时，页面经常在回弹还没走完时就被盖住（同窗口侧推停稳后
+ * [skipDrawWhenHidden] 不再绘制），回弹却仍每个 vsync 要一帧，画面零变化地空转约半秒。
+ *
+ * 跳过的帧不改变弹簧：`Animatable.animateTo` 的播放时间 =（本帧绝对帧时间 − 起始帧时间）/ 动画时长缩放，帧时间仍来自同一个原时钟，
+ * 恢复收到原时钟的第一帧后，取值与相同帧时间一直运行的回弹相同。宿主在真正露出基座之前恢复请求。
+ * 第一帧负责记录弹簧起点，即使已经盖住也照常请求。倍率为 0 或发生变化时也放行帧，让 Compose 应用倍率和到达终点。
+ */
+internal class SceneVisibleFrameClock(
+    private val delegate: MonotonicFrameClock,
+    private val needsFrame: () -> Boolean,
+) : MonotonicFrameClock {
+
+    /** 上一次向原时钟要帧时的动画倍率：动画在请求一帧之前取样倍率，改倍率后的下一帧才用上新值。 */
+    private var lastScale: Float? = null
+
+    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+        val scale = currentCoroutineContext()[MotionDurationScale]
+        val currentScale = scale?.scaleFactor ?: 1f
+        val canWait = lastScale == currentScale && currentScale != 0f
+        lastScale = currentScale
+        if (canWait && !needsFrame()) {
+            snapshotFlow { needsFrame() || (scale?.scaleFactor ?: 1f) != currentScale }.first { it }
+        }
+        return delegate.withFrameNanos(onFrame)
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
@@ -60,8 +61,11 @@ import kotlin.math.sin
  * onSelectedIndexChange = { themeSwitch { AppSettingsStore.setThemeMode(ctx, mode); AppThemeColors.refresh(ctx) } }
  * ```
  * 系统主题自动变化见 [SystemThemeSync]（页面原地接收 uiMode 变化而不重建，保持旧主题直到截完旧画面）。
- * 宿主挂在 [ProvideMotionEnvironment]（每个页面根部），新页面自动具备；「普通」档、系统关闭动画、截屏失败时直接应用，
- * 没有过渡。过渡期间不拦截触摸；揭开途中再次触发会接管：以当前合成画面重新截屏、从新的按压点重新扩散（同一时间只有一个揭开在播放）。
+ * 宿主挂在 [ProvideMotionEnvironment]（每个窗口根部，负责记录触摸与系统换肤的整窗揭开），新页面自动具备；
+ * 同窗口二级页栈在每一层里再挂一个 [ThemeRevealHost]（`layer` = 该层的稳定身份，`recordTouch = false`），
+ * 手动换肤的旧画面 / 缩放 / 光环就画在发起切换的那一层里，随该层推入 / 返回移动，基座只收回自己的景深。
+ * 「普通」档、系统关闭动画、截屏失败时直接应用，没有过渡。过渡期间不拦截触摸；揭开途中再次触发会接管：
+ * 以当前合成画面重新截屏、从新的按压点重新扩散（同一时间只有一个揭开在播放）。
  *
  * 快照与动画放在不依赖组合的全局控制器里：主题一变，页面根部的组合可能整棵重建，宿主随之销毁，
  * 动画和旧画面必须在重建后继续，否则会被中途取消；进度用 Choreographer 帧回调驱动（不依赖 Compose 帧时钟，且每帧推进量有上限）。
@@ -70,7 +74,8 @@ private object ThemeRevealController {
     var snapshot by mutableStateOf<ImageBitmap?>(null)
     var progress by mutableFloatStateOf(0f)
     var origin: Offset = Offset.Zero
-    var owner: WeakReference<Activity>? = null
+    /** 这次揭开的绘制归属（窗口 + 层）：只有匹配的宿主才绘制旧画面与缩放。 */
+    var owner: ThemeRevealOwner? = null
     /** 进度时钟的代数：揭开途中再次触发（重入）会换新一代，旧时钟的帧回调看到代数不符就自行结束。 */
     private var clockGeneration = 0
 
@@ -104,9 +109,11 @@ private object ThemeRevealController {
     }
 
     /**
+     * @param layer 这次揭开发起在哪一层：null = 窗口层（系统换肤 / 独立 Activity 页面）；
+     *   同窗口二级页栈传该层的稳定身份对象，旧画面、缩放与光环就画在这一层里。
      * @param origin 揭开圆心；[Offset.Unspecified] 时：[fromTop] 为 true 取屏幕顶部中央（系统切换：下拉通知栏的位置），否则取屏幕中心
      */
-    fun run(activity: Activity?, origin: Offset, fromTop: Boolean, apply: () -> Unit) {
+    fun run(activity: Activity?, layer: Any?, origin: Offset, fromTop: Boolean, apply: () -> Unit) {
         val window = activity?.window
         // 系统关闭动画（动画时长缩放 = 0）时同样直接应用，与其它动效一致。
         // 揭开途中再次触发（连续切换深浅色 / 外观）不再直接应用：下面会把「当前合成画面」（含进行中的揭开）重新截下来
@@ -143,7 +150,7 @@ private object ThemeRevealController {
         try {
             PixelCopy.request(window, bitmap, { result ->
                 if (result == PixelCopy.SUCCESS) {
-                    this.owner = WeakReference(activity)
+                    this.owner = ThemeRevealOwner(activity, layer)
                     this.origin = center
                     progress = 0f
                     // 应用新主题与显示旧画面在同一帧：先有覆盖层再换皮，不会闪一下
@@ -164,19 +171,50 @@ private object ThemeRevealController {
     }
 }
 
-/** 通过揭开过渡应用「系统主题变化」引起的换皮；[origin] 为 null 时从屏幕顶部中央揭开。供 [SystemThemeSync] 使用。 */
-internal fun runThemeReveal(activity: Activity, origin: Offset? = null, apply: () -> Unit) {
-    ThemeRevealController.run(activity, origin ?: Offset.Unspecified, fromTop = true, apply = apply)
+/**
+ * 一次揭开的绘制归属：窗口（Activity）与页面层。
+ *
+ * 手动换肤（语言 / 深浅色 / 主题色 / 外观风格 / 自定义背景）的旧画面、缩放与光环只画在**发起切换的那一层**里：
+ * 同窗口二级页推入 / 返回时，它们随那一层一起移动；基座只收回自己的景深，不会被旧画面盖住并整体缩放。
+ * [layer] 为 null 表示窗口层（系统换肤与独立 Activity 页面），它只匹配没有层的宿主。
+ * 层身份用对象身份比较（Long 装箱后 `===` 永不成立），窗口与层都用弱引用，揭开结束不拖住已离开的页面。
+ */
+internal class ThemeRevealOwner(activity: Any?, layer: Any?) {
+    private val activityRef = WeakReference(activity)
+    private val layerRef = layer?.let { WeakReference(it) }
+
+    fun matches(activity: Any?, layer: Any?): Boolean {
+        if (activity == null || activityRef.get() !== activity) return false
+        // 窗口层只匹配没有层的宿主；有层时用对象身份比较（弱引用已被回收同样不匹配）
+        if (layer == null) return layerRef == null
+        return layerRef?.get() === layer
+    }
 }
 
-/** 当前页面根部的主题揭开入口；没有宿主（如部分独立窗口）时为 null，调用方直接应用即可。 */
+/** 通过揭开过渡应用「系统主题变化」引起的换皮；[origin] 为 null 时从屏幕顶部中央揭开。供 [SystemThemeSync] 使用。 */
+internal fun runThemeReveal(activity: Activity, origin: Offset? = null, apply: () -> Unit) {
+    ThemeRevealController.run(activity, layer = null, origin ?: Offset.Unspecified, fromTop = true, apply = apply)
+}
+
+/** 当前宿主的主题揭开入口；没有宿主（如部分独立窗口）时为 null，调用方直接应用即可。 */
 @Stable
-class ThemeRevealState internal constructor(private val activity: Activity?) {
-    /** 根容器内最近一次按下的位置：揭开的圆心（下拉弹出层渲染在根容器内，取到的是所点的那个选项）。 */
+class ThemeRevealState internal constructor(
+    private val activity: Activity?,
+    /** 本宿主所属的页面层：null = 窗口层（系统换肤 / 独立 Activity）。 */
+    private val layer: Any? = null,
+    private val touchOwner: ThemeRevealState? = null,
+) {
+    /** 窗口根部记录最近一次按下的位置，同窗口各层直接读取同一份记录。 */
     internal var lastTouch: Offset = Offset.Unspecified
 
-    /** 通过揭开过渡应用 [apply]（新主题）；不能过渡时直接调用 [apply]。 */
-    fun run(apply: () -> Unit) = ThemeRevealController.run(activity, lastTouch, fromTop = false, apply = apply)
+    /** 通过揭开过渡应用 [apply]（新主题）；不能过渡时直接调用 [apply]。圆心取窗口根部记录的最近一次按下。 */
+    fun run(apply: () -> Unit) = ThemeRevealController.run(
+        activity,
+        layer,
+        touchOwner?.lastTouch ?: lastTouch,
+        fromTop = false,
+        apply = apply,
+    )
 }
 
 val LocalThemeReveal = staticCompositionLocalOf<ThemeRevealState?> { null }
@@ -192,30 +230,46 @@ fun rememberThemeSwitch(): (apply: () -> Unit) -> Unit {
  * 主题揭开宿主：包住页面内容并在最上层绘制旧画面覆盖层；布局与不包时完全一致（不改约束、不改尺寸）。
  * 宿主本身可以随主题变化被重建：覆盖层从全局控制器读取快照与进度，重建后继续播放。
  *
+ * 同一窗口里可以有多份：窗口根部的一份（[ProvideMotionEnvironment]，`layer = null`）负责记录触摸并绘制
+ * 系统换肤 / 独立 Activity 的整窗揭开；同窗口二级页栈在每层里各挂一份，传该层的稳定身份，
+ * 手动换肤的旧画面与缩放就画在发起切换的那一层里。只有归属匹配的宿主会绘制，其余层完全不受影响。
+ *
  * 视觉：没有「一条线」的圆边——旧画面被一个**很宽的羽化前沿**渐变擦除：圆心附近完全是新主题，
  * 向外按平滑曲线一点点过渡回旧画面，前沿处叠一层主题色的柔光，像一圈光晕带着新主题向四周扩散；
  * 旧画面同时轻微放大后退，新主题则从略大的尺寸缓缓落稳（一前一后的景深），光晕里有几粒飘散的柔光点。
+ *
+ * @param layer 本宿主代表的页面层；null = 窗口层。层身份必须是稳定对象（同一次揭开由同一个对象匹配）。
+ * @param recordTouch 是否记录触摸圆心：只由窗口根部的一份记录，分层宿主传 false 共用同一份记录。
  */
 @Composable
-internal fun ThemeRevealHost(content: @Composable () -> Unit) {
+internal fun ThemeRevealHost(
+    layer: Any? = null,
+    recordTouch: Boolean = true,
+    drawOverlayWhen: () -> Boolean = { true },
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val activity = remember(context) { PageTransitions.findActivity(context) }
-    val state = remember(activity) { ThemeRevealState(activity) }
+    val touchOwner = if (recordTouch) null else LocalThemeReveal.current
+    val state = remember(activity, layer, touchOwner) { ThemeRevealState(activity, layer, touchOwner) }
     val accent = MaterialTheme.colorScheme.primary
     CompositionLocalProvider(LocalThemeReveal provides state) {
-        Box(
-            Modifier.pointerInput(state) {
-                // 只观察、不消费：记录最近一次按下的位置作为揭开圆心
+        val old = ThemeRevealController.snapshot
+        val active = old != null && ThemeRevealController.owner?.matches(activity, layer) == true
+        val modifier = when {
+            recordTouch -> Modifier.pointerInput(state) {
+                // 只观察、不消费：记录最近一次按下的位置作为揭开圆心（窗口内只此一份，各层共用）
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     state.lastTouch = down.position
                     MotionIntent.noteTouch()
                 }
-            },
-            propagateMinConstraints = true,
-        ) {
-            val old = ThemeRevealController.snapshot
-            val active = old != null && ThemeRevealController.owner?.get() === activity
+            }
+            // 模拟独立窗口边界，限制揭开时放大的页面越过侧推边缘。
+            active && layer != null -> Modifier.clipToBounds()
+            else -> Modifier
+        }
+        Box(modifier, propagateMinConstraints = true) {
             // 新主题从略大的尺寸落稳（以圆心为中心）；只在揭开期间挂这层变换，停稳时为 1
             Box(
                 if (active) {
@@ -240,6 +294,7 @@ internal fun ThemeRevealHost(content: @Composable () -> Unit) {
                         .matchParentSize()
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
                 ) {
+                    if (!drawOverlayWhen()) return@Canvas
                     val p = ThemeRevealController.progress
                     val o = ThemeRevealController.origin
                     val reach = hypot(max(o.x, size.width - o.x), max(o.y, size.height - o.y))

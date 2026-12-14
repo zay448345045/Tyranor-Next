@@ -1,5 +1,7 @@
 package com.tyranor.next.core.auth
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
@@ -104,8 +106,12 @@ object HikarinagiAuthService {
      * 映射，core 不携带本地化文案）。
      */
     suspend fun startAuthorization(activity: Activity, callbackIntent: Intent): HikarinagiAuthError? {
+        fun authStartFailure(error: HikarinagiAuthError): HikarinagiAuthError {
+            AppDiagnostics.record(AppDiagnosticOperation.AUTH, "HIKARINAGI_START", error.name)
+            return error
+        }
         val clientId = clientId()
-        if (clientId.isBlank()) return HikarinagiAuthError.CLIENT_ID_MISSING
+        if (clientId.isBlank()) return authStartFailure(HikarinagiAuthError.CLIENT_ID_MISSING)
         val appContext = activity.applicationContext
         val packageName = activity.packageName
 
@@ -169,13 +175,13 @@ object HikarinagiAuthService {
             withContext(NonCancellable + Dispatchers.IO) {
                 replaceAuthorizationService(null)
             }
-            HikarinagiAuthError.NO_BROWSER
+            authStartFailure(HikarinagiAuthError.NO_BROWSER)
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "browser launch failed: ${e.javaClass.simpleName}") }
             withContext(NonCancellable + Dispatchers.IO) {
                 replaceAuthorizationService(null)
             }
-            HikarinagiAuthError.LAUNCH_FAILED
+            authStartFailure(HikarinagiAuthError.LAUNCH_FAILED)
         }
     }
 
@@ -196,12 +202,18 @@ object HikarinagiAuthService {
         intent: Intent,
         onResult: (success: Boolean, error: HikarinagiAuthError?) -> Unit,
     ) {
+        fun deliverResult(success: Boolean, error: HikarinagiAuthError?) {
+            if (error != null && error != HikarinagiAuthError.CANCELLED) {
+                AppDiagnostics.record(AppDiagnosticOperation.AUTH, "HIKARINAGI_CALLBACK", error.name)
+            }
+            onResult(success, error)
+        }
         val appContext = activity.applicationContext
         fun completeAsyncFailure(error: HikarinagiAuthError) {
             callbackIoScope.launch {
                 replaceAuthorizationService(null)
                 withContext(Dispatchers.Main.immediate) {
-                    onResult(false, error)
+                    deliverResult(false, error)
                 }
             }
         }
@@ -258,7 +270,7 @@ object HikarinagiAuthService {
                             callbackIoScope.launch {
                                 service.dispose()
                                 withContext(Dispatchers.Main.immediate) {
-                                    onResult(false, HikarinagiAuthError.TOKEN_EXCHANGE_FAILED)
+                                    deliverResult(false, HikarinagiAuthError.TOKEN_EXCHANGE_FAILED)
                                 }
                             }
                             return@performTokenRequest
@@ -268,7 +280,7 @@ object HikarinagiAuthService {
                             callbackIoScope.launch {
                                 service.dispose()
                                 withContext(Dispatchers.Main.immediate) {
-                                    onResult(false, nonceError)
+                                    deliverResult(false, nonceError)
                                 }
                             }
                             return@performTokenRequest
@@ -279,7 +291,7 @@ object HikarinagiAuthService {
                             callbackIoScope.launch {
                                 service.dispose()
                                 withContext(Dispatchers.Main.immediate) {
-                                    onResult(false, HikarinagiAuthError.TOKEN_MISSING_FIELDS)
+                                    deliverResult(false, HikarinagiAuthError.TOKEN_MISSING_FIELDS)
                                 }
                             }
                             return@performTokenRequest
@@ -295,7 +307,7 @@ object HikarinagiAuthService {
                                 expiresAtMillis = expiresAt,
                             )
                             withContext(Dispatchers.Main.immediate) {
-                                onResult(error == null, error)
+                                deliverResult(error == null, error)
                             }
                         }
                     }
@@ -304,7 +316,7 @@ object HikarinagiAuthService {
                     callbackIoScope.launch {
                         service.dispose()
                         withContext(Dispatchers.Main.immediate) {
-                            onResult(false, HikarinagiAuthError.TOKEN_EXCHANGE_FAILED)
+                            deliverResult(false, HikarinagiAuthError.TOKEN_EXCHANGE_FAILED)
                         }
                     }
                 }
@@ -444,7 +456,12 @@ object HikarinagiAuthService {
                         if (latestRefresh.isBlank()) {
                             null
                         } else {
-                            performTokenRefresh(context, clientId, latestRefresh, latestEpoch)
+                            val session = HikarinagiAuthStore.sessionEpoch.value
+                            performTokenRefresh(context, clientId, latestRefresh, latestEpoch).also { token ->
+                                if (token == null && HikarinagiAuthStore.sessionEpoch.value == session) {
+                                    AppDiagnostics.record(AppDiagnosticOperation.AUTH, "HIKARINAGI_REFRESH")
+                                }
+                            }
                         }
                     }
                 }

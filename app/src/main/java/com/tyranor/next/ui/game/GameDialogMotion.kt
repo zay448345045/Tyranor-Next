@@ -13,12 +13,12 @@ import com.tyranor.next.ui.common.motion.staggeredEntrance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.tyranor.next.ui.common.DialogExitController
-import com.tyranor.next.ui.common.LocalDialogExit
+import com.tyranor.next.ui.common.LocalDialogBodyExit
 
 /**
  * 游戏域弹窗的「先退场再执行」句柄。
  *
- * [com.tyranor.next.ui.common.AppAlertDialog] 在按钮槽（无按钮行时在正文）提供退场控制器。
+ * [com.tyranor.next.ui.common.AppAlertDialog] 在正文提供退场控制器。
  * 在对应槽位调用 [capture]，同一弹窗的其它动作即可共用退场路径：
  * 「增强」档卡片沉下、遮罩淡出后再执行动作；「普通」档控制器本身直接执行（与原版一致）。
  * 尚未捕获到（或弹窗没有提供）时直接执行动作。
@@ -29,7 +29,7 @@ internal class GameDialogExitHandle {
     /** 在提供控制器的槽位组合时调用，记下所在弹窗的退场控制器。 */
     @Composable
     fun capture() {
-        val current = LocalDialogExit.current
+        val current = LocalDialogBodyExit.current
         if (current != null) controller = current
     }
 

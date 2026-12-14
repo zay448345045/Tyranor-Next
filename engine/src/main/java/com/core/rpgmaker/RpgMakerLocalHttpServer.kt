@@ -1028,8 +1028,24 @@ internal fun buildInjectedHtml(
 
 /** 在 [marker] 之前插入 [block]；页面没有该标记时前插（与历史行为一致）。 */
 private fun insertBeforeMarker(html: String, marker: String, block: String): String {
-    val position = html.lowercase(Locale.ROOT).indexOf(marker)
+    val position = indexOfIgnoringCase(html, marker)
     return if (position >= 0) html.substring(0, position) + block + html.substring(position) else block + html
+}
+
+/**
+ * 大小写不敏感地定位 [marker] 的起始下标，返回值是**原文**下标。
+ *
+ * 不能用 `html.lowercase(Locale.ROOT).indexOf(marker)` 再拿这个下标去切原文：
+ * 大小写折叠会改变长度（`İ` U+0130 折成 `i` + 组合点，2 个 char），一旦标记之前
+ * 出现这类字符，下标就偏移，注入块会被插进 `</head` 内部而不是标签之前。
+ */
+private fun indexOfIgnoringCase(html: String, marker: String): Int {
+    if (marker.isEmpty()) return -1
+    val lastStart = html.length - marker.length
+    for (start in 0..lastStart) {
+        if (html.regionMatches(start, marker, 0, marker.length, ignoreCase = true)) return start
+    }
+    return -1
 }
 
 /**
@@ -1072,7 +1088,7 @@ internal fun buildInjectedHtmlTwoPhase(
     val hookTag = if (script.isBlank()) "" else "\n<script type='text/javascript'>\n$script\n</script>\n"
     val injected = hookTag + injectedHtml
     if (injected.isBlank()) return withEarly.toByteArray(StandardCharsets.UTF_8)
-    val position = withEarly.lowercase(Locale.ROOT).indexOf("</body>")
+    val position = indexOfIgnoringCase(withEarly, "</body>")
     val result = if (position >= 0) {
         withEarly.substring(0, position) + injected + withEarly.substring(position)
     } else {

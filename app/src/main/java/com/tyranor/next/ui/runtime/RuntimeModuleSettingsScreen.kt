@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.runtime
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -15,7 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -62,8 +63,6 @@ import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSectionCard
 import com.tyranor.next.ui.common.AppSectionNote
 import com.tyranor.next.ui.common.AppSecondaryTopBar
-import com.tyranor.next.ui.common.DialogTextButton
-import com.tyranor.next.ui.common.LocalDialogExit
 import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.OverlayDropdownPreference
 import com.tyranor.next.ui.common.SliderRow
@@ -477,6 +476,7 @@ private fun RuntimeModuleSettingsView(
     }
 
     if (inBook) {
+        val exitHandle = rememberGameDialogExitHandle()
         AppAlertDialog(
             onDismissRequest = {
                 if (!saveRunning && pathPicker.busy) {
@@ -488,6 +488,7 @@ private fun RuntimeModuleSettingsView(
             dismissEnabledNow = { !saveRunning },
             title = { Text(stringResource(R.string.runtime_settings_title), style = MaterialTheme.typography.titleMedium) },
             text = {
+                exitHandle.capture()
                 ShelfBookLeafBackHandler(enabled = dirty || pathPicker.busy) {
                     if (pathPicker.busy) pathPicker.invalidatePendingRequest() else showUnsavedDialog = true
                 }
@@ -499,33 +500,27 @@ private fun RuntimeModuleSettingsView(
                     )
                 }
             },
-            buttonArrangement = Arrangement.SpaceBetween,
-            dismissButton = {
-                val exit = LocalDialogExit.current
-                CompositionLocalProvider(LocalDialogExit provides null) {
-                    DialogTextButton(text = stringResource(R.string.common_close), enabled = !saveRunning) {
-                        if (saveRunning) return@DialogTextButton
-                        if (pathPicker.busy) {
-                            pathPicker.invalidatePendingRequest()
-                            return@DialogTextButton
-                        }
-                        if (dirty) {
-                            showUnsavedDialog = true
-                        } else if (exit != null) {
-                            exit.closeThen(onDismiss)
-                        } else {
-                            onDismiss()
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.runtime_settings_save),
+                    role = DialogActionRole.Primary,
                     enabled = canSave,
                     onClick = ::saveNow,
-                )
-            },
+                ),
+                DialogActionButton(
+                    text = stringResource(R.string.common_close),
+                    role = DialogActionRole.Cancel,
+                    enabled = !saveRunning,
+                    closeBeforeClick = false,
+                ) {
+                    when {
+                        saveRunning -> Unit
+                        pathPicker.busy -> pathPicker.invalidatePendingRequest()
+                        dirty -> showUnsavedDialog = true
+                        else -> exitHandle.closeThen(onDismiss)
+                    }
+                },
+            ),
         )
     } else {
         MiuixSettingsTheme {
@@ -579,43 +574,38 @@ private fun RuntimeModuleSettingsView(
                     if (inputError) Text(stringResource(R.string.runtime_settings_input_invalid), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Primary,
                     onClick = {
                         val value = parseRuntimeSettingInput(item, editText)
                         if (value == null) inputError = true else { changeOverride(item, value); editItem = null }
                     },
-                )
-            },
-            dismissButton = { DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { editItem = null }) },
+                ),
+                DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = { editItem = null }),
+            ),
         )
     }
 
     if (showUnsavedDialog) {
-        val unsavedExitHandle = rememberGameDialogExitHandle()
         AppAlertDialog(
             onDismissRequest = { showUnsavedDialog = false },
             title = { Text(stringResource(R.string.runtime_settings_unsaved_title), style = MaterialTheme.typography.titleMedium) },
             text = { Text(stringResource(R.string.runtime_settings_unsaved_message)) },
-            confirmButton = {
-                DialogTextButton(text = stringResource(R.string.common_confirm), onClick = {
-                    unsavedExitHandle.closeThen {
-                        showUnsavedDialog = false
-                        pathPicker.invalidatePendingRequest()
-                        draftJson = baselineJson
-                        if (inBook) {
-                            onDismiss()
-                        } else {
-                            backRequested = true
-                        }
+            actions = listOf(
+                DialogActionButton(text = stringResource(R.string.common_confirm), role = DialogActionRole.Primary, closeBeforeClick = true, onClick = {
+                    showUnsavedDialog = false
+                    pathPicker.invalidatePendingRequest()
+                    draftJson = baselineJson
+                    if (inBook) {
+                        onDismiss()
+                    } else {
+                        backRequested = true
                     }
-                })
-            },
-            dismissButton = {
-                unsavedExitHandle.capture()
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { showUnsavedDialog = false })
-            },
+                }),
+                DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = { showUnsavedDialog = false }),
+            ),
         )
     }
 }

@@ -11,8 +11,9 @@ import java.io.File
 /**
  * SoftPAL（sena-rs）识别按 `docs/SoftPAL-sena-rs引擎接入方案.md` §3.1 的优先链：
  * `data/archive.dat`（96）→ 根 `archive.dat` / `Script.src`（92）→
- * `data.pac`/`csv.pac` + 根 `koikake.exe`/`PAL.dll`（90）→ `File/Text/Mem/Point.dat` 中 ≥3（86）。
- * `SYSTEM.INI` 与子目录中的同名文件都不是判据。
+ * `data.pac`/`csv.pac` + 根 `koikake.exe` / 根或根下 `dll/` 中的 `PAL.dll`（90）→
+ * `File/Text/Mem/Point.dat` 中 ≥3（86）。
+ * `SYSTEM.INI` 与子目录中的同名文件都不是判据；`dll/` 只对 `Pal.dll` 做单文件名探测。
  */
 class EngineScannerSoftpalTest {
 
@@ -76,13 +77,46 @@ class EngineScannerSoftpalTest {
     }
 
     @Test
-    fun pacWithoutARootExecutableIsNotSoftpal() {
+    fun rootPacWithPalDllUnderRootDllDirectoryIsDetected() {
+        // Real kanoimo sample: data.pac/csv.pac at the root, Pal.dll only under dll/.
+        assertSoftpal(folder("softpal dll subdir", "data.pac", "csv.pac", "dll/PAL.dll"), 90)
+    }
+
+    @Test
+    fun rootCsvPacOnlyWithPalDllUnderDllDirectoryIsDetected() {
+        assertSoftpal(folder("softpal csv dll subdir", "csv.pac", "dll/Pal.dll"), 90)
+    }
+
+    @Test
+    fun pacWithoutAnyPalMarkerIsNotSoftpal() {
         assertEquals(EngineType.UNKNOWN, EngineScanner.detectEngine(folder("softpal pac only", "data.pac")).engine)
-        // The real sample keeps Pal.dll under dll/, which is outside the scan whitelist and
-        // must not stand in for the root-level marker.
+    }
+
+    @Test
+    fun palDllUnderDllDirectoryAloneIsNotSoftpal() {
         assertEquals(
             EngineType.UNKNOWN,
-            EngineScanner.detectEngine(folder("softpal dll subdir", "data.pac", "dll/PAL.dll")).engine,
+            EngineScanner.detectEngine(folder("softpal dll only", "dll/Pal.dll")).engine,
+        )
+    }
+
+    @Test
+    fun otherDllsUnderDllDirectoryDoNotCount() {
+        assertEquals(
+            EngineType.UNKNOWN,
+            EngineScanner.detectEngine(folder("softpal other dll", "data.pac", "dll/other.dll")).engine,
+        )
+    }
+
+    @Test
+    fun dllDirectoryProbeOnlyAppliesAtTheGameRoot() {
+        assertEquals(
+            EngineType.UNKNOWN,
+            EngineScanner.detectEngine(folder("softpal nested dll", "data.pac", "data/dll/Pal.dll")).engine,
+        )
+        assertEquals(
+            EngineType.UNKNOWN,
+            EngineScanner.detectEngine(folder("softpal scenario dll", "data.pac", "scenario/dll/Pal.dll")).engine,
         )
     }
 
@@ -145,6 +179,7 @@ class EngineScannerSoftpalTest {
         )
         val softpalNames = listOf(
             "data/archive.dat", "archive.dat", "Script.src", "File.dat", "Text.dat", "Mem.dat",
+            "data.pac", "dll/PAL.dll",
         )
         layouts.forEach { (engine, entries) ->
             val root = folder(engine.name, *(entries + softpalNames).toTypedArray())
@@ -172,6 +207,21 @@ class EngineScannerSoftpalTest {
         assertEquals(EngineType.SOFTPAL, detection.engine)
         assertEquals(90, detection.confidence)
         assertEquals(EngineScanner.LAUNCH_TARGET_GAME_DIR, detection.launchTarget)
+    }
+
+    @Test
+    fun theGenericDetectorFindsPalDllUnderTheRootDllDirectory() {
+        // dll/ 不进通用目录白名单，只能由 SoftPAL 专用分支看到；目录名与文件名大小写不敏感。
+        val detection = detect(
+            listOf(
+                Node("data.pac"),
+                Node("csv.pac"),
+                Node("DLL", listOf(Node("pal.dll"))),
+            ),
+        )
+
+        assertEquals(EngineType.SOFTPAL, detection.engine)
+        assertEquals(90, detection.confidence)
     }
 
     @Test

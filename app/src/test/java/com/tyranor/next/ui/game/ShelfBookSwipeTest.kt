@@ -1,6 +1,5 @@
 package com.tyranor.next.ui.game
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
@@ -512,12 +511,9 @@ class ShelfBookSwipeTest {
             onDismissRequest = onDismiss,
             title = {},
             text = {},
-            confirmButton = {},
-            dismissButton = null,
-            buttonArrangement = Arrangement.End,
+            actions = emptyList(),
             textScrollEnabled = false,
             dismissEnabled = dismissEnabled,
-            showButtonRow = false,
         ),
     )
 

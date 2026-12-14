@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
@@ -69,7 +71,6 @@ import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppDialogContentVerticalPadding
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.motion.MotionHaptics
 import com.tyranor.next.ui.common.motion.PressSquishDefaults
@@ -461,7 +462,6 @@ internal fun rememberGameQuickActionsController(
         if (showDeleteConfirm) {
             val targetGame = latestGame
             // 确认删除：确认弹窗（或书内确认页）先退场/翻回，再由外层收起后删除
-            val deleteExitHandle = rememberGameDialogExitHandle()
             AppAlertDialog(
                 onDismissRequest = { showDeleteConfirm = false },
                 title = {
@@ -476,35 +476,32 @@ internal fun rememberGameQuickActionsController(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 },
-                confirmButton = {
-                    DialogTextButton(
+                actions = listOf(
+                    DialogActionButton(
                         text = stringResource(R.string.common_delete),
-                        contentColor = MaterialTheme.colorScheme.error,
+                        role = DialogActionRole.Danger,
+                        closeBeforeClick = true,
                         onClick = {
-                            deleteExitHandle.closeThen {
-                                showDeleteConfirm = false
-                                if (closeOnQuickAction) {
-                                    val complete = {
-                                        PlayStatusSummaryCache.invalidate(targetGame.uri)
-                                        latestOnDeleteGame()
-                                        latestOnDismiss()
-                                    }
-                                    if (exitHandle != null) exitHandle.closeThen(complete) else complete()
-                                } else {
+                            showDeleteConfirm = false
+                            if (closeOnQuickAction) {
+                                val complete = {
                                     PlayStatusSummaryCache.invalidate(targetGame.uri)
                                     latestOnDeleteGame()
+                                    latestOnDismiss()
                                 }
+                                if (exitHandle != null) exitHandle.closeThen(complete) else complete()
+                            } else {
+                                PlayStatusSummaryCache.invalidate(targetGame.uri)
+                                latestOnDeleteGame()
                             }
                         },
-                    )
-                },
-                dismissButton = {
-                    deleteExitHandle.capture()
-                    DialogTextButton(
+                    ),
+                    DialogActionButton(
                         text = stringResource(R.string.common_cancel),
+                        role = DialogActionRole.Cancel,
                         onClick = { showDeleteConfirm = false },
-                    )
-                },
+                    ),
+                ),
             )
         }
     }
@@ -624,9 +621,7 @@ internal fun GameQuickActionsDialog(
                 }
             }
         },
-        confirmButton = {},
         // 删除游戏即最后一行条目，不再额外显示底部按钮；遮罩/返回键关闭
-        showButtonRow = false,
         topOverhang = {
             QuickActionCover(
                 game = game,
@@ -775,13 +770,14 @@ private fun RenameGameDialog(
     val canConfirm = normalizedTitle.isNotEmpty() && normalizedTitle != game.title
     // 键盘「完成」时内容无效（空 / 未改动）：输入框抖一下，告诉用户这次没有保存
     var invalidShake by remember { mutableIntStateOf(0) }
-    // 「保存」位于确认槽、原本没有退场控制器：借取消槽捕获的控制器，保存时先沉下再回到长按弹窗
+    // 键盘「完成」复用保存按钮的退场路径。
     val exitHandle = rememberGameDialogExitHandle()
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.game_rename), style = MaterialTheme.typography.titleMedium) },
         text = {
+            exitHandle.capture()
             // 弹窗正文内的输入框禁用点击反馈（AGENTS.md「弹窗点击反馈统一规范」）
             CompositionLocalProvider(LocalIndication provides NoIndication) {
                 // 统一 Miuix 风格输入框（AppSearchField）；键盘“搜索/完成”动作直接保存（内容有效时）
@@ -803,23 +799,23 @@ private fun RenameGameDialog(
                 )
             }
         },
-        confirmButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(R.string.common_save),
+                role = DialogActionRole.Primary,
+                closeBeforeClick = true,
                 // 变为可保存的一刻轻轻弹一下（颜色本身由公共按钮决定）
                 modifier = Modifier
                     .gameDialogAction(4, confirmEnabled = canConfirm),
                 enabled = canConfirm,
-                onClick = { exitHandle.closeThen { onConfirm(normalizedTitle) } },
-            )
-        },
-        dismissButton = {
-            exitHandle.capture()
-            DialogTextButton(
+                onClick = { onConfirm(normalizedTitle) },
+            ),
+            DialogActionButton(
                 onClick = onDismiss,
+                role = DialogActionRole.Cancel,
                 text = stringResource(R.string.common_cancel),
                 modifier = Modifier.gameDialogAction(3),
-            )
-        },
+            ),
+        ),
     )
 }

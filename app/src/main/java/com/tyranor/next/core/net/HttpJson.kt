@@ -47,6 +47,7 @@ internal fun httpJsonResult(
     method: String = "GET",
     body: String? = null,
     headers: Map<String, String> = emptyMap(),
+    logUrl: String? = null,
 ): HttpJsonResult {
     testHttpRoundTrip?.let { stub ->
         check(BuildConfig.DEBUG) { "test stub must be null in release" }
@@ -87,7 +88,7 @@ internal fun httpJsonResult(
         throw e
     } catch (e: Exception) {
         // 传输异常（DNS/TLS/超时）以 status=0 返回；留日志便于设备侧排障（「网络错误」真身），脱敏 query/fragment 参数
-        runCatching { Log.w("HttpJson", "request failed: ${sanitizeUrlForLog(url)}", e) }
+        runCatching { Log.w("HttpJson", "request failed: ${sanitizeUrlForLog(logUrl ?: url)}", e) }
         HttpJsonResult(0, null)
     } finally {
         conn?.disconnect()

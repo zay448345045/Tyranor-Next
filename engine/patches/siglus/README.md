@@ -1,26 +1,39 @@
 # Siglus 与 Framebuffer 随包运行库
 
-随包的 `libsiglus.so` 由固定版本的 [siglus_rs](https://github.com/Weiss-UltimateSavior/siglus_rs)
-`game_launcher` 构建。它同时提供 Siglus 与 RealLive、AVG32、UK2 的 Framebuffer 接口。
-构建来源、目标、工具链及 SHA-256 见 [运行库清单](../siglus-bundled.json)，许可证为 MPL-2.0。
+随包的 `libsiglus.so` 由上游 [siglus_rs](https://github.com/xmoezzz/siglus_rs)
+`game_launcher` 构建，同时为 Siglus 和 RealLive、AVG32、UK2 提供宿主接口。Android CI
+与 Beta 发版各在原生构建任务开始时拉取一次上游 `main`，同一次构建使用同一份产物。
+构建记录包括源码提交、Cargo 锁文件、工具链和库 SHA-256。Beta 的构建记录随 APK
+附在 Release。上游许可证为 MPL-2.0。
 
-在固定的源码提交上配置 NDK 28.0.13004108，并执行以下命令。随后将
-`target/aarch64-linux-android/release/libgame_launcher.so` 放入本仓库的
-`engine/src/main/jniLibs/arm64-v8a/libsiglus.so`，同步清单中的 SHA-256。
+本地打包或运行 App lint 前，可从 Android CI 的 `siglus-runtime-*` 产物解压
+`libsiglus.so` 和 `siglus-provenance.json` 到仓库根目录的 `build/siglus-runtime/`，
+也可通过 `SIGLUS_RUNTIME_DIR` 指定其他目录。需要本地重编时，安装 Git、Python、
+NDK 28.0.13004108 后执行：
 
 ```sh
-cargo ndk -t arm64-v8a --platform 26 build --release --locked -p game_launcher --lib
+rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
+cargo +1.96.0 install cargo-ndk --version 4.1.2 --locked
+RUSTUP_TOOLCHAIN=1.96.0 python3 tools/siglus/build_runtime.py build --ndk /path/to/ndk/28.0.13004108
+./gradlew assembleDebug --no-daemon
 ```
 
-Gradle 打包时通过 NDK 的 `llvm-nm` 校验暂存 ZIP 内两个 JNI 桥解析的 31 个动态符号，
-覆盖启动、窗口、步进、输入、IME、消息框、元数据和帧缓冲。
+构建脚本在临时源码目录加入 Rust 类型断言，检查两个 JNI 桥依赖的 31 个 C ABI 函数类型。
+它同时检查动态导出、AArch64、Android API 26 强导入与系统库依赖，以及 16 KiB ELF LOAD 对齐。
+Gradle 核对暂存 ZIP 中的动态导出和库 SHA-256，CI 再解开最终 APK 中的 `siglus.zip.xz` 核对字节。
 上游头文件将 `siglus_android_set_surface` 声明为 `void`，宿主按 Rust 实际实现使用
-`int32_t` 返回值。上游当前把 F1–F11 对应的虚拟键码解释为字母 P–Z。
+`int32_t` 返回值。普通 JVM 回归无需准备该运行库。
+
+## CI 构建迁移验证
+
+- 在 macOS 从上游 `739cd34d34ef00fec9d8f9fd20059d980686dfca` 交叉编译 Android ARM64，31 个函数类型和动态导出通过校验。运行库 SHA-256 为 `abb520bc03d0ca6a34fe2402f6ac5ca617df45aeb774920c8428cd0f0a8e4138`。
+- 本地 `:app:verifySiglusRuntimePackContainer`、`assembleDebug` 和 `assembleRelease` 通过。两个 APK 的 `siglus.zip.xz` 中的库字节与上述编译产物一致。
+- 本次未运行 GitHub Actions 和真机验收。
 
 旧库 `19066ea7` 在荣耀 MAA-AN10（Android 17）上通过了 `dlopen(RTLD_NOW)`，
 并用空目录分别验证了 RealLive、AVG32 和 UK2 的缺文件诊断。
 
-## 88f9cee 验证记录
+## 已归档的 88f9cee 验证记录
 
 - `:app:assembleDebug`、`:app:verifySiglusRuntimePackContainer` 和 Siglus / Framebuffer 宿主相关的 82 项 JVM 测试通过。暂存 ZIP、ZIP.XZ 与 Debug APK 中的运行库 SHA-256 一致。ELF 为 AArch64，四个加载段按 16 KiB 对齐，强导入可由 NDK API 26 的系统库桩解析。
 - 联想 TB375FC（Android 16、API 36、4 KiB 页）通过 `dlopen(RTLD_NOW)` 解析全部 31 个宿主符号。隔离安装的 Debug APK（1.75）解包同一运行库。三个 Framebuffer 引擎的空目录诊断均保留了路径中的补充平面字符 `𠮷`。
@@ -87,13 +100,6 @@ surfaceChanged 同步 resize，surfaceDestroyed 仅停止步进并保留 VM，Ac
 两个模式只共享小型宿主接口与进程级原生实例准入，不复制 Activity，不在运行期间切换线程。
 旧异步 owner 尚未销毁或永久阻塞时，关闭滤镜的新启动也不能绕过全局单实例限制。
 消息框统一异步投递并核验 owner/句柄，以免 UI 同步 native 回调中重入或回应已释放实例。
-
-## 移除旧重编方案
-
-本轮移除舞台几何 Rust 补丁、旧 ABI 锚点、重编 manifest、构建脚本及专属重编 CI，
-Android/Beta 工作流使用预编译运行库。普通构建校验运行库和许可证 SHA，打包时检查动态导出，
-并编译项目 JNI 桥。
-旧重编方案的历史审查与 CI 不能替代本路线的验收；原库路线旧候选曾通过 CI 与提交者测试；本轮窗口修复的验证单独记录，见当前审查报告。
 
 ## 格式参考与许可证
 

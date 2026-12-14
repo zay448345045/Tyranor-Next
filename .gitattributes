@@ -1,0 +1,23 @@
+# 行尾策略补充：只处理「所在目录不适合用 *.扩展名 通配」的个案。
+#
+# 背景：provenance 脚本（tools/{cmvs,ethornell,sena}/verify_provenance.py）记录的是
+# 索引（LF）字节的 SHA256，运行时用 read_bytes() 读工作区比对。Windows 上
+# core.autocrlf=true 会把工作区转成 CRLF，哈希必然对不上，门禁就会误报。
+#
+# 补丁的 LF 要求按目录就近声明（各 patches/ 下已有 *.patch text eol=lf），
+# 这里只补两个无法用通配表达的文件级例外：它们所在目录里还有大量不该被
+# 固定行尾的文件（res/values 下其它 XML、cpp 下其它源文件）。
+#
+# 注意：属性只影响之后的检出，不重写已有工作区。旧检出按路径恢复已跟踪文件
+# （五个补丁目录与下面两个受检文件），步骤与「不要 rm 未跟踪补丁 / 不要 reset --hard」
+# 的约束见 docs/standards/build-and-release.md#行尾属性与旧检出恢复。
+
+# 本文件自身：模式行若被转成 CRLF，末尾会带上 \r（git 通常能容错剥掉，但不值得依赖）。
+.gitattributes text eol=lf
+
+# cmvs：libcmvs_android.provenance.json 的 profiles_sha256
+app/src/main/res/values/cmvs_profiles.xml text eol=lf
+
+# ethornell：libethornell.provenance.json 的
+# source_file_sha256["platform/android/include/ethornell_android.h"]
+engine/src/main/cpp/ethornell_android.h text eol=lf

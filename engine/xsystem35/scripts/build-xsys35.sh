@@ -5,8 +5,8 @@
 # 背景
 #   TyranorNext 主仓**不再 vendored** xsystem35 源码与依赖：本脚本把源码与依赖准备到
 #   **仓库外**构建目录（默认 `${TMPDIR:-/tmp}/xsys35-build`，可用 `--build-dir` 覆盖），
-#   调用 `engine/xsystem35/android-host/CMakeLists.txt` 构建，再把 3 个产物复制到
-#   `engine/src/main/jniLibs/arm64-v8a/`（与 librfvp.so 同模式预构建入库）。
+#   调用 `engine/xsystem35/android-host/CMakeLists.txt` 构建 3 个产物；默认仅把
+#   `libxsystem35.so` 复制到 `engine/src/main/jniLibs/arm64-v8a/`，避免覆盖 System4 固定的 SDL2 库。
 #
 #   完整背景、产物校验与许可说明见 `engine/xsystem35/BUILD.md`。
 #
@@ -23,16 +23,18 @@
 #   3) 源码：`--src <path>` 提供本地 xsystem35 checkout；缺省则 clone fork
 #      https://github.com/Weiss-UltimateSavior/xsystem35-sdl2 到
 #      `<build-dir>/xsystem35-src` 并 checkout 固定 commit（已存在则 fetch + checkout）；
+#      随后把 `engine/xsystem35/source-patches/*.patch` 顺序应用到这份源码（上游不收这类改动，
+#      由本项目自己维护；重跑时回到固定 commit 的 pristine 状态再正向重放，不做反向还原）；
 #   4) cmake 配置：SDK CMake 3.31.1 + NDK r28（默认 ~/Library/Android/sdk 推导，
 #      可用 `--sdk` / `--cmake` / `--ndk` 覆盖），arm64-v8a / android-26 / c++_static / Release；
-#   5) 构建 + `llvm-strip --strip-unneeded` + 复制 3 个产物到 `--out`
-#      （默认 `engine/src/main/jniLibs/arm64-v8a`），并打印 SONAME/NEEDED 与 SHA256。
+#   5) 构建 + `llvm-strip --strip-unneeded` + 打印 SONAME/NEEDED 与 SHA256；
+#      仓库外 `--out` 复制 3 个产物，默认 jniLibs 输出只更新 `libxsystem35.so`。
 #
 # 用法
 #   scripts/build-xsys35.sh [选项]
 #
 #   --build-dir <dir>   构建根目录（源码/依赖/产物都在此，默认 ${TMPDIR:-/tmp}/xsys35-build）
-#   --out <dir>         3 个 .so 的输出目录（默认 <repo>/engine/src/main/jniLibs/arm64-v8a）
+#   --out <dir>         3 个 .so 的输出目录（默认 <repo>/engine/src/main/jniLibs/arm64-v8a，只更新 xsystem35）
 #   --src <path>        本地 xsystem35 源码 checkout（默认 clone fork 到 <build-dir>/xsystem35-src）
 #   --sdk <path>        Android SDK 根目录（默认 $ANDROID_SDK_ROOT / $ANDROID_HOME / ~/Library/Android/sdk）
 #   --cmake <path>      cmake 可执行文件（默认 <sdk>/cmake/3.31.1/bin/cmake）
@@ -42,7 +44,7 @@
 #   -h, --help          显示本帮助
 #
 # 示例
-#   # 默认（clone fork + 下载依赖到临时目录，产物入库 jniLibs）
+#   # 默认（clone fork + 下载依赖到临时目录，仅更新入库的 libxsystem35.so）
 #   bash engine/xsystem35/scripts/build-xsys35.sh
 #
 #   # 复用本地 checkout、只构建到仓库外目录（审核/复现用，不动 jniLibs）
@@ -55,10 +57,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 XSYS35_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${XSYS35_DIR}/../.." && pwd)"
 PATCH_DIR="${XSYS35_DIR}/patches"
+SOURCE_PATCH_DIR="${XSYS35_DIR}/source-patches"
 HOST_CMAKE_DIR="${XSYS35_DIR}/android-host"
 
 FORK_URL="https://github.com/Weiss-UltimateSavior/xsystem35-sdl2"
-FORK_COMMIT="18af9be92dbe811b783c81393ca2307ccc50efd5"
+FORK_COMMIT="021536ffe8a0ec09cfd2ff6a75d276fe1744c290"
 
 # 依赖清单：<名> <tar 包名> <URL> <SHA1>（与 BUILD.md「依赖」表一致）
 DEP_NAMES=(SDL2 freetype SDL2_mixer libwebp)
@@ -88,7 +91,11 @@ DEP_SHA1=(
 )
 
 usage() {
-    sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    # 按内容取头部注释块，不写死行号：注释一旦加长，固定范围会静默截断帮助
+    awk 'NR == 1 { next }
+         /^set -euo pipefail/ { exit }
+         /^#/ { sub(/^# ?/, ""); print; next }
+         { exit }' "${BASH_SOURCE[0]}"
 }
 
 # 默认值
@@ -160,6 +167,14 @@ sha256_of() {
 [ -n "${CMAKE_BIN}" ] || CMAKE_BIN="${SDK_DIR}/cmake/3.31.1/bin/cmake"
 [ -n "${NDK_DIR}" ]   || NDK_DIR="${SDK_DIR}/ndk/28.0.13004108"
 
+# CMake 把 -DCMAKE_C_FLAGS 的值按空格再切一次，所以 -ffile-prefix-map 里带空格的路径
+# 会被拆成两段（外层双引号只保护 Bash 传参，保护不到 flags 字符串内部）。整条工具链
+# 对空格路径都不友好，这里直接拒绝并说清楚，比构建到一半报奇怪的编译错误好。
+case "${BUILD_DIR}" in
+    *" "*|*"	"*) die "--build-dir 不能包含空格（当前：${BUILD_DIR}）。
+源码路径映射（-ffile-prefix-map）与 CMake 的 flags 传参都会被空格拆开，换一个不含空格的目录。" ;;
+esac
+
 [ -x "${CMAKE_BIN}" ] || die "找不到 cmake：${CMAKE_BIN}（用 --cmake 或 --sdk 指定）"
 [ -f "${NDK_DIR}/build/cmake/android.toolchain.cmake" ] || die "无效的 NDK：${NDK_DIR}（用 --ndk 指定，需 r28+）"
 
@@ -185,6 +200,29 @@ fi
 
 mkdir -p "${BUILD_DIR}"
 BUILD_DIR="$(cd "${BUILD_DIR}" && pwd)"
+
+# 构建目录独占：<build-dir>/xsystem35-work 是共享源码树，并发运行会互相还原/重打补丁。
+BUILD_LOCK="${BUILD_DIR}/.build.lock"
+BUILD_LOCK_HELD=0
+release_build_lock() {
+    if [ "${BUILD_LOCK_HELD}" -eq 1 ]; then
+        rm -rf -- "${BUILD_LOCK}"
+        BUILD_LOCK_HELD=0
+    fi
+}
+# 清理只挂在 EXIT；INT/TERM 必须真正退出，否则信号只释放锁却继续跑后续构建步骤。
+trap release_build_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! mkdir "${BUILD_LOCK}" 2>/dev/null; then
+    lock_owner=""
+    [ -f "${BUILD_LOCK}/pid" ] && lock_owner="$(cat "${BUILD_LOCK}/pid" 2>/dev/null || true)"
+    die "构建目录正在被另一个构建使用（PID ${lock_owner:-未知}）：${BUILD_DIR}
+并发运行会重置共享源码树。请等待该构建结束，或换一个 --build-dir。
+若确认没有构建在运行（上次异常退出），删除 ${BUILD_LOCK} 后重试。"
+fi
+printf '%s\n' "$$" > "${BUILD_LOCK}/pid"
+BUILD_LOCK_HELD=1
 
 log "构建根目录：${BUILD_DIR}"
 log "输出目录：${OUT_DIR}"
@@ -290,8 +328,14 @@ fi
 
 # ---- 3) xsystem35 源码 ------------------------------------------------------
 
+# 上游固定 commit 没有 .gitattributes，Windows 的 core.autocrlf=true 会把检出的源码转成
+# CRLF，随后 source-patches 的 git apply --check 必然失败。固定 LF 只用命令级 `-c`：
+# 写 `git config` 会改到外部 --src checkout 共享的 .git/config，让用户的仓库凭空变脏。
+LF_CONFIG=(-c core.autocrlf=false -c core.eol=lf)
+
 if [ -n "${SRC_DIR}" ]; then
     SRC_DIR="$(cd "${SRC_DIR}" && pwd)" || die "找不到 --src 目录"
+    SRC_DIR_EXTERNAL=1
     log "使用本地源码：${SRC_DIR}"
     if [ -f "${SRC_DIR}/.git/HEAD" ] || git -C "${SRC_DIR}" rev-parse --git-dir >/dev/null 2>&1; then
         head_commit="$(git -C "${SRC_DIR}" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -302,18 +346,91 @@ if [ -n "${SRC_DIR}" ]; then
     fi
 else
     SRC_DIR="${BUILD_DIR}/xsystem35-src"
+    SRC_DIR_EXTERNAL=""
     if [ -d "${SRC_DIR}/.git" ]; then
         log "更新已有源码 checkout：${SRC_DIR}"
         git -C "${SRC_DIR}" fetch origin --tags
     else
         log "clone fork：${FORK_URL}"
         rm -rf "${SRC_DIR}"
-        git clone "${FORK_URL}" "${SRC_DIR}"
+        git "${LF_CONFIG[@]}" clone "${FORK_URL}" "${SRC_DIR}"
     fi
-    git -C "${SRC_DIR}" checkout --detach "${FORK_COMMIT}"
+    git "${LF_CONFIG[@]}" -C "${SRC_DIR}" checkout --detach "${FORK_COMMIT}"
+    git "${LF_CONFIG[@]}" -C "${SRC_DIR}" reset -q --hard   # 按 LF 重新检出，清掉 CRLF 缓存
     log "checkout 固定 commit：${FORK_COMMIT}"
 fi
 [ -f "${SRC_DIR}/CMakeLists.txt" ] || die "源码目录缺少 CMakeLists.txt：${SRC_DIR}"
+
+# ---- 3.5) xsystem35 自身补丁（本项目维护，上游不收） -------------------------
+#
+# 与 SDL2 那组补丁不同，这里改的是 xsystem35 源码本身。上游 kichikuou/xsystem35-sdl2 不接受
+# 这类改动（同生态的 Aether / AliceHub 也各自维护），所以补丁留在此仓、构建时对固定 commit
+# 重放；上游推进基线时由我们 rebase。
+#
+# 幂等靠「先回到 pristine 再正向应用」，不靠反向还原：补丁之间有先后依赖（0005 的上下文来自
+# 0004，0001 与 0003 改的是 0005 也碰的文件），能否反向应用取决于还剩哪些补丁没撤，判断不可靠。
+# 自动克隆的源码目录由我们独占，直接回到固定 commit 再清掉新增文件；`--src` 交来的目录不动它，
+# 要求本来就是干净的 checkout。
+if [ -d "${SOURCE_PATCH_DIR}" ]; then
+    source_patches=("${SOURCE_PATCH_DIR}"/*.patch)
+    if [ ${#source_patches[@]} -gt 0 ] && [ -e "${source_patches[0]}" ]; then
+        if ! command -v git >/dev/null 2>&1; then
+            die "缺少 git：应用 source-patches 需要它（无法可靠判断已应用状态）"
+        fi
+        if ! git -C "${SRC_DIR}" rev-parse --git-dir >/dev/null 2>&1; then
+            # 没有 .git 时 `git apply` 仍然可用，于是补丁会**原地**打进用户目录——
+            # 与「不在它上面打补丁」相反，而且第二次运行必然死在 --check 上。
+            die "--src 必须是 git checkout：${SRC_DIR}
+（source-patches 需要 git 基准与独立工作树；导出的源码副本请先 git init 或改用它处 clone）"
+        fi
+        if git -C "${SRC_DIR}" rev-parse --git-dir >/dev/null 2>&1; then
+            if [ -n "${SRC_DIR_EXTERNAL}" ]; then
+                # --src 交来的目录只用来校验干净、并作为补丁基准，不在它上面打补丁：
+                # 打完它就脏了，同一个 --src 第二次运行会因为「含未提交改动」被拒，
+                # 连首次只是 cmake 失败都重试不了。实际构建改在 BUILD_DIR 下的独立
+                # worktree 里做，删掉 worktree 不碰用户 checkout 里的任何东西。
+                leftovers="$(git -C "${SRC_DIR}" ls-files --others --exclude-standard | head -n 5)"
+                [ -z "${leftovers}" ] || die "源码目录有未跟踪文件，拒绝以其为基准构建：${SRC_DIR}
+（--src 要求是干净的 checkout。前几个：${leftovers//$'\n'/ }）"
+                git -C "${SRC_DIR}" diff --quiet --ignore-submodules=all HEAD \
+                    || die "源码目录含未提交改动，拒绝以其为基准构建：${SRC_DIR}（--src 要求是干净的 checkout）"
+
+                WORKTREE="${BUILD_DIR}/xsystem35-work"
+                external_src="${SRC_DIR}"
+                if [ -e "${WORKTREE}" ]; then
+                    # 归属判定交给 git 自己：`worktree remove` 会校验该路径是不是本仓登记的工作树。
+                    # 不要拿 `worktree list --porcelain` 的路径和 `pwd -P` 比字符串——Windows 上
+                    # git 打印 C:/… 而 pwd 给 /d/… 的 MSYS 形式，比对恒失败，第二次运行必死。
+                    git -C "${SRC_DIR}" worktree remove --force "${WORKTREE}" 2>/dev/null || true
+                    [ -e "${WORKTREE}" ] \
+                        && die "${WORKTREE} 已存在且不是本仓登记的工作树（或删不掉），拒绝继续。
+请先 git -C ${SRC_DIR} worktree prune，或换一个 --build-dir。"
+                fi
+                # 必须用 --verify --quiet：不加时 rev-parse 解析失败会把原始实参回显到 stdout，
+                # base_commit 变成两行，worktree add 报 invalid reference，看起来像工作树的问题。
+                base_commit="$(git -C "${SRC_DIR}" rev-parse --verify --quiet "${FORK_COMMIT}^{commit}")" || \
+                    die "源码 checkout 里没有固定基线 ${FORK_COMMIT}（当前 HEAD=$(git -C "${SRC_DIR}" rev-parse --short HEAD 2>/dev/null || echo 未知)）。
+--src 必须指向含该 commit 的 checkout（本项目的 fork clone）；要构建其它基线请先 clone 对应 commit。"
+                git "${LF_CONFIG[@]}" -C "${SRC_DIR}" worktree add --force --detach "${WORKTREE}" "${base_commit}" >/dev/null \
+                    || die "无法在 ${WORKTREE} 建立工作树"
+                # 同样用命令级 -c：写 config 会落到外部 checkout 的共享 .git/config。
+                git "${LF_CONFIG[@]}" -C "${WORKTREE}" reset -q --hard
+                SRC_DIR="${WORKTREE}"
+                log "在独立工作树里构建：${SRC_DIR}（基准 ${external_src}）"
+            else
+                # 自动克隆的目录由我们独占：上一次应用的补丁（含新增文件）一并清掉，回到固定 commit
+                git -C "${SRC_DIR}" checkout -q -- . 2>/dev/null || true
+                git -C "${SRC_DIR}" clean -qfd
+            fi
+        fi
+        for p in "${source_patches[@]}"; do
+            git -C "${SRC_DIR}" apply --check "${p}" \
+                || die "源码补丁无法应用（基线已推进？需 rebase）：$(basename "${p}")"
+            git -C "${SRC_DIR}" apply "${p}"
+            log "应用源码补丁：$(basename "${p}")"
+        done
+    fi
+fi
 
 # ---- 4) 配置 + 构建 ---------------------------------------------------------
 
@@ -324,12 +441,26 @@ if [ "${CLEAN}" -eq 1 ]; then
 fi
 
 log "cmake 配置"
+# 把源码路径从产物里抹掉：默认会以 __FILE__ 形式嵌进字符串表（例如
+# "<build-dir>/xsystem35-work/src/microui/microui.c"），换机器或换 --build-dir
+# 就换一串字节，「同一 commit 同一产物」不成立。-ffile-prefix-map 同时覆盖
+# __FILE__ 与调试信息，-fmacro-prefix-map 覆盖宏里的 __FILE__。
+PREFIX_MAP_FLAGS="-ffile-prefix-map=${SRC_DIR}/=/xsys35/src/ -fmacro-prefix-map=${SRC_DIR}/=/xsys35/src/ \
+-ffile-prefix-map=${THIRD_PARTY_DIR}/=/xsys35/third_party/ -fmacro-prefix-map=${THIRD_PARTY_DIR}/=/xsys35/third_party/"
+# build-id 由链接器生成。实测两次构建（不同 --build-dir）只有这 20 字节不同：
+# 源码路径已被 prefix-map 抹平，其余字节全等。本项目不做基于 build-id 的符号化
+# （入库产物是 strip 过的），关掉它才能做到「同一 commit 同一字节」。
+REPRO_LINK_FLAGS="-Wl,--build-id=none"
 "${CMAKE_BIN}" -S "${HOST_CMAKE_DIR}" -B "${BUILD_TREE}" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="${NDK_DIR}/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-26 \
     -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="${PREFIX_MAP_FLAGS}" \
+    -DCMAKE_CXX_FLAGS="${PREFIX_MAP_FLAGS}" \
+    -DCMAKE_SHARED_LINKER_FLAGS="${REPRO_LINK_FLAGS}" \
+    -DCMAKE_EXE_LINKER_FLAGS="${REPRO_LINK_FLAGS}" \
     -DXSYS35_SRC="${SRC_DIR}" \
     -DXSYS35_THIRD_PARTY_DIR="${THIRD_PARTY_DIR}"
 
@@ -368,8 +499,24 @@ log "strip（llvm-strip --strip-unneeded）"
 "${LLVM_STRIP}" --strip-unneeded "${ARTIFACTS[@]}"
 
 mkdir -p "${OUT_DIR}"
-log "复制产物到 ${OUT_DIR}"
-cp "${ARTIFACTS[@]}" "${OUT_DIR}/"
+# 默认只落 libxsystem35.so：libSDL2x.so 被 System4 的构建门禁按哈希钉住
+# （engine/xsystem4/scripts/build-xsys4.sh 的 SDL2X_SO_SHA256），本脚本产出的那份
+# 与之不同，直接覆盖会让 xsys4 的构建失败。要覆盖全套请显式传 --out 到别的目录。
+DEFAULT_OUT="$(cd "${REPO_ROOT}" && pwd -P)/engine/src/main/jniLibs/arm64-v8a"
+OUT_REAL="$(cd "${OUT_DIR}" && pwd -P)"
+if [ "${OUT_REAL}" = "${DEFAULT_OUT}" ]; then
+    log "复制产物到 ${OUT_DIR}（只落 libxsystem35.so，其余见下）"
+    for so in "${ARTIFACTS[@]}"; do
+        case "$(basename "${so}")" in
+            libxsystem35.so) cp "${so}" "${OUT_DIR}/" ;;
+        esac
+    done
+    log "未复制 libSDL2x.so / libSDL2_mixer_xs35.so：前者被 System4 的哈希门禁钉住，"
+    log "  本脚本产出的那份与之不同；需要时用 --out 指到仓库外目录再手动比对。"
+else
+    log "复制产物到 ${OUT_DIR}"
+    cp "${ARTIFACTS[@]}" "${OUT_DIR}/"
+fi
 
 echo
 echo "=================== 产物摘要 ==================="
@@ -381,4 +528,8 @@ for so in "${ARTIFACTS[@]}"; do
     echo "   SHA256 $(sha256_of "${so}")"
 done
 echo
-echo "完成：3 个产物已输出到 ${OUT_DIR}"
+if [ "${OUT_REAL}" = "${DEFAULT_OUT}" ]; then
+    echo "完成：已更新 ${OUT_DIR}/libxsystem35.so（两份 SDL2 库保留入库版本）"
+else
+    echo "完成：3 个产物已输出到 ${OUT_DIR}"
+fi

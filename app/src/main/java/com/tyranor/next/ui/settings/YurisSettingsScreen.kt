@@ -55,6 +55,7 @@ import com.tyranor.next.ui.common.motion.pressSquish
 import com.tyranor.next.ui.common.motion.skipEntranceOnDrag
 import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.notice.AppNotice
+import com.tyranor.next.ui.common.rememberSharedVectorPainter
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -62,9 +63,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * YU-RIS 外置宿主全局设置：宿主安装状态 + 画面 / 文本与字体 / 音频 / 兼容性 / 输入与调试。
- * 这里没有翻译项：每部作品的文本表不同，导入 / 导出与开关都在单游戏设置里
- * （见 `YurisTranslationFiles`），全局只留字体。
- * 由顶部保存按钮统一落盘；字体先导入应用私有目录，启动时由模块复制到游戏目录
+ * 由顶部保存按钮统一落盘；字体保存原始本地路径（不复制），启动时随设置下发给宿主
  * （宿主是独立 APK，读不到主 App 私有目录）。
  */
 @Composable
@@ -87,13 +86,13 @@ internal fun YurisSettingsScreen() {
             importingFont = true
             scope.launch {
                 try {
-                    val imported = FontImport.importToPrivate(context, uri)
+                    val imported = resolveYurisFontPath(context, uri)
                     if (imported != null) {
                         settings = settings.copy(fontFile = imported)
                     } else {
                         AppNotice.makeText(
                             context,
-                            R.string.engine_settings_yuris_font_invalid,
+                            R.string.engine_settings_yuris_font_path_unavailable,
                             Toast.LENGTH_SHORT,
                             AppNotice.Kind.Failure,
                         ).show()
@@ -232,6 +231,10 @@ internal fun YurisSettingsScreen() {
                                 stringResource(R.string.engine_settings_yuris_font_fallback),
                                 settings.fontFallback,
                             ) { settings = settings.copy(fontFallback = it) }
+                            YurisSwitchRow(
+                                stringResource(R.string.engine_settings_yuris_font_lock),
+                                settings.fontLock,
+                            ) { settings = settings.copy(fontLock = it) }
                         }
                     }
                 }
@@ -248,6 +251,15 @@ internal fun YurisSettingsScreen() {
                 item {
                     Box(Modifier.staggeredEntrance(4)) {
                         EngineCard(stringResource(R.string.engine_settings_yuris_card_compat)) {
+                            DropdownRow(
+                                stringResource(R.string.engine_settings_yuris_compat_mode),
+                                yurisCompatOptions(),
+                                settings.compatMode,
+                            ) {
+                                settings = settings.copy(
+                                    compatMode = EngineSettingsStore.normalizeYurisCompatMode(it),
+                                )
+                            }
                             DropdownRow(
                                 stringResource(R.string.engine_settings_yuris_movie_backend),
                                 yurisMovieBackendOptions(),
@@ -323,7 +335,7 @@ private fun YurisHostStatusRow(installed: Boolean) {
         }
         BlurCrossfade(installed) { isInstalled ->
             Icon(
-                imageVector = if (isInstalled) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+                painter = rememberSharedVectorPainter(if (isInstalled) Icons.Filled.CheckCircle else Icons.Filled.Cancel),
                 contentDescription = null,
                 modifier = Modifier.size(22.dp),
                 tint = if (isInstalled) MiuixTheme.colorScheme.primary else MaterialTheme.colorScheme.error,

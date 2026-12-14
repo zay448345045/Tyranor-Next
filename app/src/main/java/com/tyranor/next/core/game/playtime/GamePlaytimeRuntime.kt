@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.core.engine.LaunchContract
+import com.core.sena.SenaActivity
 import com.tyranor.next.core.engine.EngineType
 import java.time.ZoneId
 import java.util.Collections
@@ -50,7 +51,9 @@ object GamePlaytimeRuntime {
                 override fun onActivityResumed(activity: Activity) = onResumed(activity)
                 override fun onActivityPaused(activity: Activity) = onPaused(activity)
                 override fun onActivityDestroyed(activity: Activity) = onDestroyed(activity)
-                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    if (activity is SenaActivity) activity.setStartupFailureListener { onPaused(activity) }
+                }
                 override fun onActivityStarted(activity: Activity) = Unit
                 override fun onActivityStopped(activity: Activity) = Unit
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
@@ -271,6 +274,7 @@ object GamePlaytimeRuntime {
     }
 
     private fun hostIdentity(activity: Activity): EngineType? {
+        if (activity is SenaActivity) return EngineType.SOFTPAL.takeUnless { activity.hasStartupFailed() }
         val className = activity.javaClass.name
         val intent = activity.intent ?: return null
         return when (className) {
@@ -302,7 +306,6 @@ object GamePlaytimeRuntime {
                 else -> null
             }
             "com.core.fvp.FvpActivity" -> EngineType.FVP
-            "com.core.sena.SenaActivity" -> EngineType.SOFTPAL
             "com.core.ethornell.EthornellActivity" -> EngineType.ETHORNELL
             "com.core.xsys35.Xs35Activity" -> EngineType.XSYS35
             "com.core.xsys4.Xs4Activity" -> EngineType.XSYS4

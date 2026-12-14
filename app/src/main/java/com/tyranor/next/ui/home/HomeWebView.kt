@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.home
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import androidx.compose.foundation.layout.BoxScope
 import android.annotation.SuppressLint
 import android.content.Context
@@ -156,8 +158,19 @@ internal fun HomeWebView(
                                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                     // 旧导航被新导航抢占时晚到的错误不得覆盖当前页面
                                     if (request.isForMainFrame && request.url.toString() == view.url) {
+                                        AppDiagnostics.record(AppDiagnosticOperation.HOME_WEB, "LOAD", status = error.errorCode)
                                         loading = false
                                         loadFailed = true
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView,
+                                    request: WebResourceRequest,
+                                    errorResponse: android.webkit.WebResourceResponse,
+                                ) {
+                                    if (request.isForMainFrame && request.url.toString() == view.url) {
+                                        AppDiagnostics.record(AppDiagnosticOperation.HOME_WEB, "HTTP", status = errorResponse.statusCode)
                                     }
                                 }
 
@@ -166,12 +179,21 @@ internal fun HomeWebView(
                                     // 子资源（如图片）证书失败不整页置失败
                                     handler.cancel()
                                     if (error.url == view.url) {
+                                        AppDiagnostics.record(AppDiagnosticOperation.HOME_WEB, "TLS", status = error.primaryError)
                                         loading = false
                                         loadFailed = true
                                     }
                                 }
 
                                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                    if (webView === view) {
+                                        val didCrash = detail.didCrash()
+                                        AppDiagnostics.record(
+                                            AppDiagnosticOperation.HOME_WEB, "RENDERER",
+                                            if (didCrash) "CRASHED" else "RECLAIMED",
+                                            warning = !didCrash,
+                                        )
+                                    }
                                     // 不处理会连带杀死应用进程：清状态、递增代号触发 AndroidView 重建，
                                     // 旧实例交由 onRelease 销毁（不在此处 destroy，避免销毁后再次调用）
                                     crashed = true

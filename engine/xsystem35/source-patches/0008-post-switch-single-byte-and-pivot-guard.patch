@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kk208p <kk208p@users.noreply.github.com>
+Date: Thu, 11 Dec 2026 01:30:00 +0800
+Subject: [PATCH] Keep single-byte GBK after a switch and guard the codeconv pivot
+
+- cmd_check.c: after message_run_is_gbk() claims the probe and the session
+  switches to GBK, gbk_run stays true. The pair branch then also paired bytes
+  that GBK treats as single bytes: 0x80 is the euro sign, so the following byte
+  (for example a 0x5D ']' command) was swallowed into the message. Once the
+  session is GBK, pair by CHECKGBK1BYTE alone; the extra condition only ever
+  mattered before the switch, and the switch happens before this loop.
+- utfsjis.c: codeconv() for SHIFT_JIS <-> GBK passed the UTF-8 pivot straight
+  to utf2sjis()/utf2gbk(). When the first conversion fails (allocation), that
+  pointer is NULL and the second converter runs strlen() on it. Return NULL
+  when the pivot is NULL.
+
+The behaviour change is limited to runs that already switched the session;
+the undecided pre-switch path is unchanged.
+diff --git a/src/cmd_check.c b/src/cmd_check.c
+index fae7c23..ffb353a 100644
+--- a/src/cmd_check.c
++++ b/src/cmd_check.c
+@@ -285,10 +285,10 @@ static void message(int c0) {
+ 			buf[len++] = (char)c0;
+ 		} else if (c0 == 0x20) {
+ 			buf[len++] = (char)c0;
+-		} else if (nact->encoding == GBK || (gbk_run && c0 >= 0x81 && c0 <= 0xfe)) {
++		} else if (nact->encoding == GBK) {
+ 			buf[len++] = (char)c0;
+ 			// GBK pairs take two bytes; in an undecided GBK run every lead does
+-			if (CHECKGBK1BYTE(c0) || gbk_run)
++			if (CHECKGBK1BYTE(c0))
+ 				buf[len++] = (char)sl_getc();
+ 		} else if (c0 >= 0xe0) {
+ 			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+diff --git a/src/utfsjis.c b/src/utfsjis.c
+index 5804c67..a2736b3 100644
+--- a/src/utfsjis.c
++++ b/src/utfsjis.c
+@@ -94,6 +94,8 @@ char* codeconv(CharacterEncoding tocode,
+ 	if ((tocode == SHIFT_JIS || tocode == GBK) &&
+ 	    (fromcode == SHIFT_JIS || fromcode == GBK)) {
+ 		uint8_t *utf = fromcode == GBK ? gbk2utf((const uint8_t *)str) : sjis2utf((const uint8_t *)str);
++		if (!utf)
++			return NULL;
+ 		uint8_t *out = tocode == GBK ? utf2gbk(utf) : utf2sjis(utf);
+ 		free(utf);
+ 		return (char *)out;

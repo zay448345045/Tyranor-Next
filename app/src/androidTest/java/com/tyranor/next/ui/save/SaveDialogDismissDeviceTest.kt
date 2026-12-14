@@ -36,7 +36,6 @@ class SaveDialogDismissDeviceTest {
                     dismissEnabled = !busy,
                     title = { Text("Save operation") },
                     text = { Text("Visible while busy") },
-                    confirmButton = {},
                 )
             }
         }
@@ -62,7 +61,6 @@ class SaveDialogDismissDeviceTest {
                     dismissEnabled = !busy,
                     title = { Text("Save operation") },
                     text = { Text("Dismissal in progress") },
-                    confirmButton = {},
                 )
             }
         }

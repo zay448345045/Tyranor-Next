@@ -7,6 +7,7 @@ import com.tyranor.next.core.auth.evaluateVndbPermissionTier
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.core.settings.AppSettingsStore
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,6 +128,41 @@ class PlayStatusMappingTest {
         assertEquals(PlayStatusError.VNDB_TOKEN_PERMISSION, ex.toPlayStatusError("TestTag"))
         val hknEx = PlayStatusException(PlayStatusError.HIKARINAGI_TOKEN_PERMISSION)
         assertEquals(PlayStatusError.HIKARINAGI_TOKEN_PERMISSION, hknEx.toPlayStatusError("TestTag"))
+    }
+
+    @Test
+    fun diagnosticMappingIgnoresCancellationSessionChangesAndMissingAuth() {
+        assertNull(PlayStatusService.diagnosticFailureCode(CancellationException("cancelled")))
+        assertNull(PlayStatusService.diagnosticFailureCode(IllegalArgumentException("invalid input")))
+        for (error in listOf(
+            PlayStatusError.AUTH_SESSION_CHANGED,
+            PlayStatusError.BANGUMI_AUTH_MISSING,
+            PlayStatusError.HIKARINAGI_AUTH_MISSING,
+            PlayStatusError.NEXTMOE_AUTH_MISSING,
+            PlayStatusError.VNDB_AUTH_MISSING,
+        )) {
+            val failure = PlayStatusException(error)
+            assertFalse(failure.diagnosticOwnedByAuth)
+            assertNull(PlayStatusService.diagnosticFailureCode(failure))
+        }
+        assertEquals("FAILED", PlayStatusService.diagnosticFailureCode(java.io.IOException("transport")))
+    }
+
+    @Test
+    fun statusOwnedExceptionsKeepErrorDetailAndDiagnosticByDefault() {
+        for (error in listOf(
+            PlayStatusError.BANGUMI_TOKEN_EXPIRED,
+            PlayStatusError.HIKARINAGI_TOKEN_EXPIRED,
+            PlayStatusError.NEXTMOE_TOKEN_EXPIRED,
+            PlayStatusError.VNDB_NETWORK,
+        )) {
+            val failure = PlayStatusException(error, "status=401")
+            assertEquals(error, failure.error)
+            assertEquals("status=401", failure.message)
+            assertEquals(error.name, PlayStatusException(error).message)
+            assertFalse(failure.diagnosticOwnedByAuth)
+            assertEquals(error.name, PlayStatusService.diagnosticFailureCode(failure))
+        }
     }
 
     @Test

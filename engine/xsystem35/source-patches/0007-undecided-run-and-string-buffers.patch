@@ -1,0 +1,389 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kk208p <kk208p@users.noreply.github.com>
+Date: Wed, 10 Dec 2026 22:40:00 +0800
+Subject: [PATCH] Decode an undecided run as GBK, fix two string results, drop CHS.TBL
+
+Undecided runs
+- cmd_check.c: message() decodes a run according to nact->encoding, and the
+  GBK lead range 0xA1..0xDF is single-byte half-width kana under Shift_JIS.
+  A GBK character whose trail byte is ASCII (0x40..0x7E) therefore ends the
+  run, and the rest of the text is parsed as commands - the crash path the
+  probe was meant to close is still reachable whenever it cannot decide.
+  message() now collects such a run with GBK pairing and asks the encoder
+  layer whether this one run is GBK.
+- utfsjis.c/h: cjk_run_reads_as_gbk() holds that decision so it can be tested
+  on its own: two or more ambiguous pairs, every one followed by more text
+  rather than by an ASCII command byte, a space inside the run skipped rather
+  than treated as a boundary, text evidence, and either a confident GBK verdict
+  or a run that GBK parses cleanly while Shift_JIS rejects it.
+- When that holds, the message path first claims the session's one message-probe
+  opportunity with sys_claimEncodingProbe(false). A YES or NO verdict from an
+  earlier message already owns that opportunity, so a later ambiguous run cannot
+  override a session that was already decided. A successful claim changes the
+  session encoding to GBK (not locked); rendering, the font encoding and the text
+  stored by selection all follow the session. Later messages are decoded as GBK
+  until the game declares a ZU encoding or the application restarts. An in-game
+  restart does not undo the switch: it reuses default_encoding, which the switch
+  has already set to GBK.
+
+Dangling string results
+- cmd2F.c: commands2F8A and commands2F8B keep the first sl_getConstString()
+  result while issuing a second call. The shared buffer is overwritten, and
+  since it now grows on demand the second call can realloc it away. Copy the
+  first string with strdup, guard the NULL case and free it after use, the
+  same way 0006 fixed the other consecutive-call sites.
+
+Unwired code
+- utfsjis.c/h: drop the CHS.TBL remap. chs_tbl_load/chs_tbl_load_from_dir/
+  chs_tbl_reset/chs_tbl_is_loaded had no callers, and the branch in sjis2utf
+  could never fire because chs_remap_loaded was only ever set from them.
+
+Covered by evidence/harness/test_message_run.c (device, ASan/UBSan).
+diff --git a/src/cmd2F.c b/src/cmd2F.c
+index 5278710..fc871d0 100644
+--- a/src/cmd2F.c
++++ b/src/cmd2F.c
+@@ -1205,14 +1205,17 @@ void commands2F89() {
+ }
+ 
+ void commands2F8A() {
+-	const char *s2 = sl_getConstString();
++	/* 二つ目の sl_getConstString が同じバッファを書き換えるため先に複製する */
++	char *s2 = strdup(sl_getConstString());
+ 	const char *s3 = sl_getConstString();
+ 
+-	TRACE_UNIMPLEMENTED("dlgManualProtect %s,%s:", s2, s3);
++	TRACE_UNIMPLEMENTED("dlgManualProtect %s,%s:", s2 ? s2 : "", s3);
++	free(s2);
+ }
+ 
+ void commands2F8B() {
+-	const char *s2 = sl_getConstString();
++	/* 同上: s6 を読む前に s2 を複製しておく */
++	char *s2 = strdup(sl_getConstString());
+ 	int c3 = getCaliValue();
+ 	int c4 = getCaliValue();
+ 	const char *s6 = sl_getConstString();
+@@ -1220,7 +1223,8 @@ void commands2F8B() {
+ 
+ 	*c7 = 1;
+ 	
+-	TRACE_UNIMPLEMENTED("fileCheckDVD %s,%d,%d,%s,%p:", s2, c3, c4, s6, c7);
++	TRACE_UNIMPLEMENTED("fileCheckDVD %s,%d,%d,%s,%p:", s2 ? s2 : "", c3, c4, s6, c7);
++	free(s2);
+ }
+ 
+ void commands2F8C() {
+diff --git a/src/cmd_check.c b/src/cmd_check.c
+index dbc396e..fae7c23 100644
+--- a/src/cmd_check.c
++++ b/src/cmd_check.c
+@@ -206,8 +206,60 @@ static void probe_message_encoding(int c0) {
+ 		sys_setDefaultCharacterEncoding(GBK, false);
+ }
+ 
++/*
++ * Collect the run as GBK pairs and let the encoder layer decide whether this one
++ * message has to be decoded as GBK while the session encoding is still undecided.
++ *
++ * The caller switches the whole session, so this path must claim the same
++ * once-per-session probe opportunity as probe_message_encoding() and sys_addMsg().
++ * A earlier YES or NO verdict owns that opportunity; claiming only after deciding
++ * would let a later ambiguous run override a session that was already decided NO.
++ */
++static bool message_run_is_gbk(int c0) {
++	if (nact->encoding != SHIFT_JIS || sys_isCharacterEncodingLocked())
++		return false;
++	int page_size = sl_sco_size;
++	int pos = sl_getIndex();
++	uint8_t probe[512];
++	size_t n = 0;
++	int b = c0;
++
++	while (n + 2 < sizeof(probe) && (b == 0x20 || b >= 0x80)) {
++		if (b >= 0x81 && b <= 0xfe) {
++			if (pos >= page_size)
++				break;
++			int trail = sl_getcAt(pos++);
++			if (trail < 0x40)
++				return false;
++			probe[n++] = (uint8_t)b;
++			probe[n++] = (uint8_t)trail;
++		} else {
++			probe[n++] = (uint8_t)b;
++		}
++		if (pos >= page_size)
++			break;
++		b = sl_getcAt(pos++);
++	}
++	return cjk_run_reads_as_gbk(probe, n) && sys_claimEncodingProbe(false);
++}
+ static void message(int c0) {
+ 	probe_message_encoding(c0);
++	/*
++	 * Still undecided: decode this run as GBK only when it claims the session's
++	 * one probe opportunity. After a successful claim the session encoding itself
++	 * becomes GBK, so every later message is decoded as GBK until the game changes
++	 * it (ZU) or restarts; this is not a per-run override.
++	 */
++	bool gbk_run = message_run_is_gbk(c0);
++	/*
++	 * 认领成功后把会话切到 GBK（不锁）——与 AliceHub 的 probe 同一手法。
++	 * 注意这改成的是会话状态：后续消息按 GBK 解码，不会逐条重新判定；能回到
++	 * Shift_JIS 的只有游戏自己的 ZU 或游戏内重启。不在这里做"这一条临时用 GBK"：
++	 * 渲染走 codeconv(nact->encoding)、字体有自己的 encoding、选项正文会延迟到
++	 * `]` 才绘制，任何一层没跟上都会乱码。
++	 */
++	if (gbk_run)
++		sys_setDefaultCharacterEncoding(GBK, false);
+ 
+ 	// The run length is bounded by the page size, not by a fixed 512 bytes:
+ 	// a page that decodes into a long run must not overflow a stack buffer.
+@@ -233,9 +285,10 @@ static void message(int c0) {
+ 			buf[len++] = (char)c0;
+ 		} else if (c0 == 0x20) {
+ 			buf[len++] = (char)c0;
+-		} else if (nact->encoding == GBK) {
++		} else if (nact->encoding == GBK || (gbk_run && c0 >= 0x81 && c0 <= 0xfe)) {
+ 			buf[len++] = (char)c0;
+-			if (CHECKGBK1BYTE(c0))
++			// GBK pairs take two bytes; in an undecided GBK run every lead does
++			if (CHECKGBK1BYTE(c0) || gbk_run)
+ 				buf[len++] = (char)sl_getc();
+ 		} else if (c0 >= 0xe0) {
+ 			buf[len++] = (char)c0; buf[len++] = (char)sl_getc();
+diff --git a/src/utfsjis.c b/src/utfsjis.c
+index 6e930d4..5804c67 100644
+--- a/src/utfsjis.c
++++ b/src/utfsjis.c
+@@ -28,8 +28,6 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <strings.h>
+-#include <dirent.h>
+ 
+ #include "portab.h"
+ #include "utfsjis.h"
+@@ -37,81 +35,8 @@
+ #include "gbk_table.h"
+ 
+ static uint16_t unicode_to_gbk_tbl[65536];
+-static uint16_t chs_remap_tbl[65536];
+-static bool chs_remap_loaded = false;
+ 
+-void chs_tbl_reset(void) {
+-	memset(chs_remap_tbl, 0, sizeof(chs_remap_tbl));
+-	chs_remap_loaded = false;
+-}
+-
+-bool chs_tbl_is_loaded(void) {
+-	return chs_remap_loaded;
+-}
+-
+-bool chs_tbl_load(const char *path) {
+-	if (!path || !*path)
+-		return false;
+-	FILE *fp = fopen(path, "rb");
+-	if (!fp)
+-		return false;
+-	if (fseek(fp, 0, SEEK_END) != 0) {
+-		fclose(fp);
+-		return false;
+-	}
+-	long size = ftell(fp);
+-	if (size <= 0 || size > (long)(65536 * 2) || (size & 1) != 0) {
+-		fclose(fp);
+-		return false;
+-	}
+-	rewind(fp);
+-	uint8_t *raw = malloc((size_t)size);
+-	if (!raw) {
+-		fclose(fp);
+-		return false;
+-	}
+-	size_t nread = fread(raw, 1, (size_t)size, fp);
+-	fclose(fp);
+-	if (nread != (size_t)size) {
+-		free(raw);
+-		return false;
+-	}
+-	chs_tbl_reset();
+-	size_t count = nread / 2;
+-	for (size_t i = 0; i < count; i++) {
+-		chs_remap_tbl[i] = (uint16_t)(raw[i * 2] | ((uint16_t)raw[i * 2 + 1] << 8));
+-	}
+-	free(raw);
+-	chs_remap_loaded = true;
+-	return true;
+-}
+ 
+-bool chs_tbl_load_from_dir(const char *dir_path) {
+-	chs_tbl_reset();
+-	DIR *dir = opendir(dir_path ? dir_path : ".");
+-	if (!dir)
+-		return false;
+-	struct dirent *d;
+-	bool loaded = false;
+-	while ((d = readdir(dir))) {
+-		if (strcasecmp(d->d_name, "CHS.TBL") == 0) {
+-			if (dir_path && strcmp(dir_path, ".") != 0) {
+-				size_t len = strlen(dir_path) + 1 + strlen(d->d_name) + 1;
+-				char *full = malloc(len);
+-				if (full) {
+-					snprintf(full, len, "%s/%s", dir_path, d->d_name);
+-					loaded = chs_tbl_load(full);
+-					free(full);
+-				}
+-			} else {
+-				loaded = chs_tbl_load(d->d_name);
+-			}
+-			break;
+-		}
+-	}
+-	closedir(dir);
+-	return loaded;
+-}
+ 
+ static uint8_t *append_utf8(uint8_t *dstp, int c) {
+ 	if (c <= 0x7f) {
+@@ -193,25 +118,10 @@ uint8_t *sjis2utf(const uint8_t *src) {
+ 		} else {
+ 			if (!src[1])
+ 				break;
+-			if (chs_remap_loaded) {
+-				uint16_t mapped = chs_remap_tbl[((unsigned)src[0] << 8) | src[1]];
+-				if (mapped && mapped != 0x003f) {
+-					if (mapped <= 0x7f) {
+-						c = mapped;
+-					} else {
+-						uint8_t hi = (uint8_t)(mapped >> 8);
+-						uint8_t lo = (uint8_t)(mapped & 0xff);
+-						if (hi >= 0x81 && hi <= 0xfe && lo >= 0x40 && lo <= 0xfe)
+-							c = gbk_to_unicode[hi - 0x81][lo - 0x40];
+-					}
+-				}
+-			}
+-			if (!c) {
+-				if (src[1] >= 0x40)
+-					c = s2u[*src - 0x80][*(src+1) - 0x40];
+-				else
+-					c = '?';
+-			}
++			if (src[1] >= 0x40)
++				c = s2u[*src - 0x80][*(src+1) - 0x40];
++			else
++				c = '?';
+ 			src += 2;
+ 		}
+ 
+@@ -514,12 +424,73 @@ static bool cjk_is_valid_utf8_multibyte(const uint8_t *src) {
+ 	return has_3plus || two_byte_non_gb2312 > 0 || two_byte_cyrillic_greek >= 2;
+ }
+ 
++/*
++ * Should one message run be decoded as GBK while the session encoding is still
++ * undecided?
++ *
++ * Under Shift_JIS a byte in 0xA1..0xDF is a single-byte half-width kana, so a
++ * GBK character whose trail byte is ASCII ends the run there and the rest of
++ * the text reaches the command parser. `bytes` is the run as it would be paired
++ * under GBK. Report GBK only when the evidence is strong: at least two
++ * ambiguous pairs, every one of them followed by more text (not by an ASCII
++ * command byte), the run carries text evidence and the verdict is YES.
++ */
++#define MAX_RUN_BYTES 512
++
++bool cjk_run_reads_as_gbk(const uint8_t *bytes, size_t len) {
++	if (!bytes || len == 0)
++		return false;
++	int ambiguous = 0;
++	for (size_t i = 0; i + 1 < len; ) {
++		uint8_t lead = bytes[i];
++		/* A space is part of a message run; it pairs with nothing and must not
++		 * end the analysis, otherwise any sentence with an ASCII space keeps the
++		 * old "cut at the trail byte" path. */
++		if (lead == 0x20) {
++			i++;
++			continue;
++		}
++		if (lead < 0x81 || lead > 0xfe)
++			return false;
++		uint8_t trail = bytes[i + 1];
++		if (trail < 0x40)
++			return false;
++		if (lead <= 0xdf && trail < 0x80) {
++			/* Shift_JIS stops at `trail`; only accept when text follows it */
++			if (i + 2 >= len)
++				return false;
++			uint8_t after = bytes[i + 2];
++			if (after < 0x80 && after != 0x20)
++				return false;
++			ambiguous++;
++		}
++		i += 2;
++	}
++	uint8_t tmp[MAX_RUN_BYTES];
++	if (len >= sizeof(tmp))
++		return false;
++	memcpy(tmp, bytes, len);
++	tmp[len] = '\0';
++	if (!cjk_has_text_evidence(tmp) || ambiguous < 2)
++		return false;
++	if (cjk_gbk_verdict(tmp) == CJK_VERDICT_YES)
++		return true;
++	/*
++	 * 没有句子的标点就够不到 YES 的阈值，但「GBK 全通、Shift_JIS 明确出错」本身
++	 * 已经是 GBK 的证据（GB2312 之外的扩展区尤其如此）。短句只能靠这条，否则
++	 * 未决窗口里它们照样被当成半角假名切断。
++	 */
++	int sjis_err = 0, gbk_err = 0, gbk_valid = 0;
++	cjk_score_sample(tmp, &sjis_err, &gbk_err, &gbk_valid);
++	return gbk_err == 0 && sjis_err > 0 && gbk_valid >= 2;
++}
+ /*
+  * 三態判定。bool では「GBK だと確信した」と「材料が足りない」を区別できず、
+  * 呼び出し側がどちらでも同じ扱いをしてしまう——材料不足で機会を消費すると
+  * 短い文しか出さない作品が永久に判定できず、逆に「確信」と同じ扱いにすると
+  * 半角仮名のように毎行わずかな確率で誤判定する入力で何度でも引き直せてしまう。
+  */
++
+ CjkVerdict cjk_gbk_verdict(const uint8_t *src) {
+ 	if (!src)
+ 		return CJK_VERDICT_NO;
+diff --git a/src/utfsjis.h b/src/utfsjis.h
+index 900543f..571106c 100644
+--- a/src/utfsjis.h
++++ b/src/utfsjis.h
+@@ -24,6 +24,8 @@
+ #ifndef __UTFSJIS__
+ #define __UTFSJIS__
+ 
++#include <stddef.h>
++
+ #include "portab.h"
+ 
+ typedef enum {
+@@ -51,10 +53,10 @@ extern uint8_t* sjis2utf(const uint8_t *src);
+ extern uint8_t* utf2sjis(const uint8_t *src);
+ extern uint8_t* gbk2utf(const uint8_t *src);
+ extern uint8_t* utf2gbk(const uint8_t *src);
+-extern bool chs_tbl_load(const char *path);
+-extern bool chs_tbl_load_from_dir(const char *dir_path);
+-extern void chs_tbl_reset(void);
+-extern bool chs_tbl_is_loaded(void);
++
++
++
++
+ extern bool cjk_has_non_ascii(const uint8_t *src);
+ extern bool cjk_has_text_evidence(const uint8_t *src);
+ extern void cjk_score_sample(const uint8_t *src, int *sjis_err, int *gbk_err, int *gbk_valid);
+@@ -66,6 +68,7 @@ typedef enum {
+ } CjkVerdict;
+ 
+ extern CjkVerdict cjk_gbk_verdict(const uint8_t *src);
++extern bool cjk_run_reads_as_gbk(const uint8_t *bytes, size_t len);
+ extern bool cjk_looks_like_gbk(const uint8_t *src);
+ extern bool sjis_has_hankaku(const uint8_t *src);
+ extern bool sjis_has_zenkaku(const uint8_t *src);

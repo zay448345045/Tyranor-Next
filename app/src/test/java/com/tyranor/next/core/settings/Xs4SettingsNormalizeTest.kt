@@ -10,7 +10,7 @@ class Xs4SettingsNormalizeTest {
     fun encodingValuesAreAnchored() {
         assertEquals("sjis", EngineSettingsStore.XSYS4_ENCODING_SJIS)
         assertEquals("gbk", EngineSettingsStore.XSYS4_ENCODING_GBK)
-        assertEquals(setOf("sjis", "gbk"), EngineSettingsStore.XSYS4_ENCODING_VALUES)
+        assertEquals(setOf("auto", "sjis", "gbk"), EngineSettingsStore.XSYS4_ENCODING_VALUES)
     }
 
     @Test
@@ -21,12 +21,12 @@ class Xs4SettingsNormalizeTest {
     }
 
     @Test
-    fun normalizeEncodingFallsBackToSjis() {
-        assertEquals("sjis", EngineSettingsStore.normalizeXs4Encoding(null))
-        assertEquals("sjis", EngineSettingsStore.normalizeXs4Encoding(""))
-        assertEquals("sjis", EngineSettingsStore.normalizeXs4Encoding("   "))
-        assertEquals("sjis", EngineSettingsStore.normalizeXs4Encoding("big5"))
-        assertEquals("sjis", EngineSettingsStore.normalizeXs4Encoding("utf8"))
+    fun normalizeEncodingFallsBackToGameConfig() {
+        assertEquals("auto", EngineSettingsStore.normalizeXs4Encoding(null))
+        assertEquals("auto", EngineSettingsStore.normalizeXs4Encoding(""))
+        assertEquals("auto", EngineSettingsStore.normalizeXs4Encoding("   "))
+        assertEquals("auto", EngineSettingsStore.normalizeXs4Encoding("big5"))
+        assertEquals("auto", EngineSettingsStore.normalizeXs4Encoding("utf8"))
     }
 
     @Test

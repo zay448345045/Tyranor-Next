@@ -2,11 +2,17 @@ package com.core.sena;
 
 import static org.junit.Assume.assumeTrue;
 
+import android.app.UiAutomation;
 import android.content.Context;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 
-/** Shared preconditions for running SoftPAL device tests against an isolated sample. */
+/** Isolation and startup checks shared by the SoftPAL device tests. */
 public final class SenaDeviceAcceptance {
     private static final String TARGET_PACKAGE = "com.tyranor.next.senareview";
 
@@ -28,6 +34,29 @@ public final class SenaDeviceAcceptance {
 
     public static File requireScreenshotDirectory() {
         return requireDirectory("sena_output_dir");
+    }
+
+    static String awaitStartupReveal(UiAutomation automation, int hostPid) throws IOException {
+        return awaitStartupLog(automation, hostPid, "revealed host=SenaActivity");
+    }
+
+    static String awaitStartupLog(UiAutomation automation, int hostPid, String event) throws IOException {
+        long deadline = SystemClock.elapsedRealtime() + 60_000;
+        String log;
+        do {
+            ParcelFileDescriptor descriptor = automation.executeShellCommand(
+                    "logcat -d --pid=" + hostPid + " -v brief -s EngineStartup:I SenaHost:I");
+            try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                log = output.toString("UTF-8");
+            }
+            if (log.contains(event)) return log;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("SoftPAL startup did not report " + event + ":\n" + log);
     }
 
     private static File requireDirectory(String argument) {

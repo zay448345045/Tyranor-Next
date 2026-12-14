@@ -13,7 +13,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,12 +40,12 @@ import com.tyranor.next.ui.common.ArrowPreference
  */
 internal object FontImport {
     /** 导入字体文件到 `filesDir/fonts`；扩展名非法或 IO 失败返回 null。 */
-    suspend fun importToPrivate(context: Context, uri: Uri): String? {
+    suspend fun importToPrivate(context: Context, uri: Uri, fnl: Boolean = false): String? {
         val coroutine = currentCoroutineContext()
-        return runInterruptible(Dispatchers.IO) { importBlocking(context, uri) { coroutine.ensureActive() } }
+        return runInterruptible(Dispatchers.IO) { importBlocking(context, uri, fnl) { coroutine.ensureActive() } }
     }
 
-    private fun importBlocking(context: Context, uri: Uri, checkCancelled: () -> Unit): String? = try {
+    private fun importBlocking(context: Context, uri: Uri, fnl: Boolean, checkCancelled: () -> Unit): String? = try {
         val displayName = try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -62,7 +63,8 @@ internal object FontImport {
             displayName = name,
             input = { context.contentResolver.openInputStream(uri) },
             checkCancelled = checkCancelled,
-            validate = { android.graphics.Typeface.createFromFile(it) != null },
+            format = if (fnl) ImmutableFontImport.Format.FNL else ImmutableFontImport.Format.OUTLINE,
+            validate = { fnl || android.graphics.Typeface.createFromFile(it) != null },
         )
     } catch (cancelled: java.util.concurrent.CancellationException) {
         throw cancelled
@@ -158,7 +160,9 @@ internal fun FontPreference(
                 }
                 }
             },
-            confirmButton = { DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { open = false }) },
+            actions = listOf(
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { open = false },
+            ),
         )
     }
 }

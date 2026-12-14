@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.patch
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -33,7 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -67,13 +67,13 @@ import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppScreenActivity
-import com.tyranor.next.ui.common.DialogTextButton
-import com.tyranor.next.ui.common.LocalDialogExit
+import com.tyranor.next.ui.game.rememberGameDialogExitHandle
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.TimeFormats
 import com.tyranor.next.ui.common.TopBarIcon
+import com.tyranor.next.ui.common.sharedPainterResource
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.listItemMotion
 import com.tyranor.next.ui.common.motion.PressSquishDefaults
@@ -114,7 +114,7 @@ class KrkrOnlinePatchActivity : AppScreenActivity() {
                         trailing = {
                             // 拉取索引期间刷新图标缓缓明灭（包一层不改尺寸的 Box，静止时与原样一致）
                             Box(Modifier.breathing(loading)) {
-                                TopBarIcon(painterResource(R.drawable.ic_refresh), stringResource(R.string.patch_refresh_content_description), MaterialTheme.colorScheme.primary, spin = true) {
+                                TopBarIcon(sharedPainterResource(R.drawable.ic_refresh), stringResource(R.string.patch_refresh_content_description), MaterialTheme.colorScheme.primary, spin = true) {
                                     onRefresh()
                                 }
                             }
@@ -141,20 +141,23 @@ class KrkrOnlinePatchActivity : AppScreenActivity() {
 internal fun KrkrOnlinePatchDialog(game: ScanGame, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val canDismiss = { !busy }
+    val exitHandle = rememberGameDialogExitHandle()
     AppAlertDialog(
         onDismissRequest = onDismiss,
         dismissEnabledNow = canDismiss,
         title = { Text(stringResource(R.string.patch_title), style = MaterialTheme.typography.titleMedium) },
-        text = { KrkrOnlinePatchContent(game = game, inBook = true, onBusyChange = { busy = it }) },
-        confirmButton = {
-            val exit = LocalDialogExit.current
-            CompositionLocalProvider(LocalDialogExit provides null) {
-                DialogTextButton(text = stringResource(R.string.common_close), enabled = !busy) {
-                    if (!canDismiss()) return@DialogTextButton
-                    if (exit != null) exit.closeThen(onDismiss) else onDismiss()
-                }
-            }
+        text = {
+            exitHandle.capture()
+            KrkrOnlinePatchContent(game = game, inBook = true, onBusyChange = { busy = it })
         },
+        actions = listOf(
+            DialogActionButton(
+                stringResource(R.string.common_close), DialogActionRole.Cancel, enabled = !busy,
+                closeBeforeClick = false,
+            ) {
+                if (canDismiss()) exitHandle.closeThen(onDismiss)
+            },
+        ),
     )
 }
 
@@ -261,7 +264,7 @@ private fun KrkrOnlinePatchContent(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_refresh),
+                                painter = sharedPainterResource(R.drawable.ic_refresh),
                                 contentDescription = stringResource(R.string.patch_refresh_content_description),
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp),

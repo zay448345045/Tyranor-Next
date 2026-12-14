@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.save
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -22,7 +24,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,8 +69,7 @@ import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.BottomInsetSpacer
-import com.tyranor.next.ui.common.DialogTextButton
-import com.tyranor.next.ui.common.LocalDialogExit
+import com.tyranor.next.ui.game.rememberGameDialogExitHandle
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
 import com.tyranor.next.ui.common.motion.listItemMotion
@@ -145,11 +145,13 @@ internal fun SaveManagementDialog(game: ScanGame, onDismiss: () -> Unit) {
             } else null
         }
     }
+    val exitHandle = rememberGameDialogExitHandle()
     AppAlertDialog(
         onDismissRequest = onDismiss,
         dismissEnabledNow = canDismiss,
         title = { Text(stringResource(R.string.save_management_title), style = MaterialTheme.typography.titleMedium) },
         text = {
+            exitHandle.capture()
             SaveManagementContent(
                 game = game,
                 inBook = true,
@@ -170,15 +172,14 @@ internal fun SaveManagementDialog(game: ScanGame, onDismiss: () -> Unit) {
                 },
             )
         },
-        confirmButton = {
-            val exit = LocalDialogExit.current
-            CompositionLocalProvider(LocalDialogExit provides null) {
-                DialogTextButton(text = stringResource(R.string.common_close), enabled = !busy) {
-                    if (!canDismiss()) return@DialogTextButton
-                    if (exit != null) exit.closeThen(onDismiss) else onDismiss()
-                }
-            }
-        },
+        actions = listOf(
+            DialogActionButton(
+                stringResource(R.string.common_close), DialogActionRole.Cancel, enabled = !busy,
+                closeBeforeClick = false,
+            ) {
+                if (canDismiss()) exitHandle.closeThen(onDismiss)
+            },
+        ),
     )
 }
 
@@ -205,6 +206,7 @@ private fun SaveManagementContent(
     val saveSyncResultFormat = stringResource(R.string.save_sync_result)
     val saveSyncNoChangeMessage = stringResource(R.string.save_sync_result_no_change)
     val saveSyncFailedFormat = stringResource(R.string.save_sync_result_failed)
+    val saveSyncCanonicalizedFormat = stringResource(R.string.save_sync_result_canonicalized)
     val saveSyncUnmappedFormat = stringResource(R.string.save_sync_unmapped)
     // 独立存档目录不可用（scoped 目录返回 null）时的同步提示，与存档位置解析共用同一文案
     val saveDirUnavailableMessage = stringResource(R.string.save_error_tyrano_external_unavailable)
@@ -295,6 +297,9 @@ private fun SaveManagementContent(
         val base = when {
             result.failed > 0 -> saveSyncFailedFormat.format(result.failed)
             result.changed == 0 -> saveSyncNoChangeMessage
+            result.canonicalized > 0 &&
+                result.imported + result.exported + result.toTyranor + result.toStandard +
+                result.movedToDeleted == 0 -> saveSyncCanonicalizedFormat.format(result.canonicalized)
             else -> {
                 val overwritten = result.toTyranor + result.toStandard
                 saveSyncResultFormat.format(result.imported, result.exported, overwritten, result.movedToDeleted)
@@ -336,7 +341,7 @@ private fun SaveManagementContent(
     fun exportTo(uri: Uri, format: GameSaveManager.ExportFormat) {
         runSaveTask {
             if (inBook && !bookSaveExportAllowed()) return@runSaveTask null
-            val count = manager.withManualSaveAccess(game) { manager.exportToZip(game, uri, format) }
+            val count = manager.withManualSaveAccess(game, GameSaveManager.ManualSaveOperation.EXPORT) { manager.exportToZip(game, uri, format) }
             saveExportedCountFormat.format(count)
         }
     }
@@ -354,8 +359,20 @@ private fun SaveManagementContent(
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             runSaveTask {
-                val count = manager.withManualSaveAccess(game) { manager.importFromZip(game, uri) }
+                val count = manager.withManualSaveAccess(game, GameSaveManager.ManualSaveOperation.IMPORT) { manager.importFromZip(game, uri) }
                 saveImportedCountFormat.format(count)
+            }
+        }
+    }
+
+    val legacyResult = stringResource(R.string.save_xsys4_legacy_result)
+    val legacyEmpty = stringResource(R.string.save_xsys4_legacy_empty)
+    val legacyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && game.engine == EngineType.XSYS4) {
+            runSaveTask {
+                val result = manager.importLegacyXs4Saves(game, uri)
+                if (result.copied == 0 && result.conflicts == 0) legacyEmpty
+                else legacyResult.format(result.copied, result.conflicts)
             }
         }
     }
@@ -531,6 +548,17 @@ private fun SaveManagementContent(
                                     importLauncher.launch("application/zip")
                                 }),
                             )
+                            if (game.engine == EngineType.XSYS4) {
+                                AppNavItem(
+                                    title = stringResource(R.string.save_xsys4_legacy_title),
+                                    summary = stringResource(R.string.save_xsys4_legacy_summary),
+                                    showLeadingIcon = false,
+                                    showArrow = false,
+                                    drawSurface = false,
+                                    indication = null,
+                                    onClick = if (taskRunning || !canManageFiles) null else ({ legacyPicker.launch(null) }),
+                                )
+                            }
                             AppNavItem(
                                 title = stringResource(R.string.save_delete_title),
                                 showLeadingIcon = false,
@@ -601,9 +629,10 @@ private fun SaveManagementContent(
             onDismissRequest = { externalExitConfirmation = null },
             title = { Text(stringResource(R.string.save_external_exit_title), style = MaterialTheme.typography.titleMedium) },
             text = { Text(stringResource(R.string.save_external_exit_message, game.title), style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Primary,
                     enabled = !taskRunning,
                     onClick = {
                         externalExitConfirmation = null
@@ -612,14 +641,13 @@ private fun SaveManagementContent(
                             externalExitDoneMessage
                         }
                     },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(
+                ),
+                DialogActionButton(
                     text = stringResource(R.string.common_cancel),
+                    role = DialogActionRole.Cancel,
                     onClick = { externalExitConfirmation = null },
-                )
-            },
+                ),
+            ),
         )
     }
 
@@ -638,13 +666,14 @@ private fun SaveManagementContent(
                     }
                 }
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.save_runtime_identity_confirm),
+                    role = DialogActionRole.Primary,
                     enabled = !taskRunning && change != null,
                     onClick = {
                         showRuntimeIdentityConfirmation = false
-                        val snapshot = change ?: return@DialogTextButton
+                        val snapshot = change ?: return@DialogActionButton
                         runSaveTask {
                             when (val result = saveSyncService.confirmRuntimeSaveIdentityChange(game, snapshot)) {
                                 RuntimeSaveIdentityChangeResult.Confirmed -> runtimeIdentityConfirmedMessage
@@ -655,15 +684,14 @@ private fun SaveManagementContent(
                             }
                         }
                     },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(
+                ),
+                DialogActionButton(
                     text = stringResource(R.string.common_cancel),
+                    role = DialogActionRole.Cancel,
                     enabled = !taskRunning,
                     onClick = { showRuntimeIdentityConfirmation = false },
-                )
-            },
+                ),
+            ),
         )
     }
 
@@ -701,7 +729,6 @@ private fun SaveManagementContent(
                     )
                 }
             },
-            confirmButton = {},
         )
     }
 
@@ -710,9 +737,10 @@ private fun SaveManagementContent(
             onDismissRequest = { showClearImportedResources = false },
             title = { Text(stringResource(R.string.save_systemnnn_clear_resources), style = MaterialTheme.typography.titleMedium) },
             text = { Text(stringResource(R.string.save_systemnnn_clear_resources_message), style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Danger,
                     enabled = !taskRunning,
                     onClick = {
                         showClearImportedResources = false
@@ -720,11 +748,9 @@ private fun SaveManagementContent(
                             if (manager.clearImportedSystemNnnResources(game)) clearImportedResourcesDone else null
                         }
                     },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { showClearImportedResources = false })
-            },
+                ),
+                DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = { showClearImportedResources = false }),
+            ),
         )
     }
 
@@ -733,23 +759,21 @@ private fun SaveManagementContent(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.save_delete_title), style = MaterialTheme.typography.titleMedium) },
             text = { Text(stringResource(R.string.save_delete_message, game.title), style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                DialogActionButton(
                     text = stringResource(R.string.common_delete),
+                    role = DialogActionRole.Danger,
                     enabled = !taskRunning,
-                    contentColor = MaterialTheme.colorScheme.error,
                     onClick = {
                         showDeleteConfirm = false
                         runSaveTask {
-                            val count = manager.withManualSaveAccess(game) { manager.deleteSaves(game) }
+                            val count = manager.withManualSaveAccess(game, GameSaveManager.ManualSaveOperation.DELETE) { manager.deleteSaves(game) }
                             saveDeletedCountFormat.format(count)
                         }
                     },
-                )
-            },
-            dismissButton = {
-                DialogTextButton(text = stringResource(R.string.common_cancel), onClick = { showDeleteConfirm = false })
-            },
+                ),
+                DialogActionButton(text = stringResource(R.string.common_cancel), role = DialogActionRole.Cancel, onClick = { showDeleteConfirm = false }),
+            ),
         )
     }
 }

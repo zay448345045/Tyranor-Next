@@ -18,8 +18,9 @@ class YurisOverridePartitionsTest {
             PerGameSettingsStore.F_YURIS_MOVIE_BACKEND to GameOverridePartitions.KEY_YURIS_MOVIE_BACKEND,
             PerGameSettingsStore.F_YURIS_SAVE_CODEC to GameOverridePartitions.KEY_YURIS_SAVE_CODEC,
             PerGameSettingsStore.F_YURIS_PATCH to GameOverridePartitions.KEY_YURIS_PATCH,
-            PerGameSettingsStore.F_YURIS_TRANSLATE to GameOverridePartitions.KEY_YURIS_TRANSLATE,
-            PerGameSettingsStore.F_YURIS_TRANSLATE_FILE to GameOverridePartitions.KEY_YURIS_TRANSLATE_FILE,
+            PerGameSettingsStore.F_YURIS_FONT_FILE to GameOverridePartitions.KEY_YURIS_FONT_FILE,
+            PerGameSettingsStore.F_YURIS_COMPAT_MODE to GameOverridePartitions.KEY_YURIS_COMPAT_MODE,
+            PerGameSettingsStore.F_YURIS_FONT_LOCK to GameOverridePartitions.KEY_YURIS_FONT_LOCK,
             PerGameSettingsStore.F_YURIS_SHOW_FPS to GameOverridePartitions.KEY_YURIS_SHOW_FPS,
             PerGameSettingsStore.F_YURIS_SHOW_VERSION to GameOverridePartitions.KEY_YURIS_SHOW_VERSION,
             PerGameSettingsStore.F_YURIS_BILINEAR_SCALE to GameOverridePartitions.KEY_YURIS_BILINEAR_SCALE,
@@ -37,7 +38,7 @@ class YurisOverridePartitionsTest {
                 partition in GameOverridePartitions.TYRANO_KEYS,
             )
         }
-        assertEquals(17, pairs.map { it.first }.toSet().size)
+        assertEquals(18, pairs.map { it.first }.toSet().size)
     }
 
     @Test
@@ -47,9 +48,10 @@ class YurisOverridePartitionsTest {
             put(PerGameSettingsStore.F_YURIS_BACKEND, "soft")
             put(PerGameSettingsStore.F_YURIS_SHOW_FPS, true)
             put(PerGameSettingsStore.F_YURIS_SHOW_VERSION, false)
-            put(PerGameSettingsStore.F_YURIS_TRANSLATE, false)
-            put(PerGameSettingsStore.F_YURIS_TRANSLATE_FILE, "/sdcard/translate.json")
             put(PerGameSettingsStore.F_YURIS_AUDIO, false)
+            put(PerGameSettingsStore.F_YURIS_FONT_FILE, "/sdcard/font.ttf")
+            put(PerGameSettingsStore.F_YURIS_COMPAT_MODE, "loose")
+            put(PerGameSettingsStore.F_YURIS_FONT_LOCK, false)
         }
         val row = GameOverridePartitions.split("/games/yuris", blob, 1L)
         val restored = GameOverridePartitions.assemble(row)
@@ -62,5 +64,8 @@ class YurisOverridePartitionsTest {
         assertTrue(tyrano.has(PerGameSettingsStore.F_YURIS_FPS))
         assertTrue(tyrano.has(PerGameSettingsStore.F_YURIS_SHOW_FPS))
         assertTrue(tyrano.has(PerGameSettingsStore.F_YURIS_AUDIO))
+        assertTrue(tyrano.has(PerGameSettingsStore.F_YURIS_FONT_FILE))
+        assertTrue(tyrano.has(PerGameSettingsStore.F_YURIS_COMPAT_MODE))
+        assertTrue(tyrano.has(PerGameSettingsStore.F_YURIS_FONT_LOCK))
     }
 }

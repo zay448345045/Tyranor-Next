@@ -6,9 +6,13 @@ import android.util.Log;
 import android.content.Intent;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
+import androidx.annotation.Keep;
 
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticTermination;
 import com.core.engine.ArtemisVersion;
 import com.core.engine.DoubleBackExit;
+import com.core.engine.EngineHostDiagnostic;
 import com.core.engine.EnginePlayerOrientation;
 import com.core.engine.EngineSurfaceStartupController;
 import com.core.engine.EnginePrefs;
@@ -24,8 +28,15 @@ public abstract class ArtemisLauncherBaseActivity extends com.ies_net.artemis.Ar
     private boolean officialGraphics;
     private long createdAtElapsed;
     private boolean userRequestedFinish;
+    private int bootstrapFailure;
     private String resolvedLibraryName;
     private String resolvedLibraryPath;
+
+    @Keep
+    public final void recordArtemisBootstrapFailure(int status) {
+        // The fallback owner decides whether this attempt is recoverable.
+        if (status >= 1 && status <= 5) bootstrapFailure = status;
+    }
 
     /** Called by the native bootstrap before engine startup, then reused by System.load. */
     public final synchronized String resolveArtemisEngineLibraryPath(String engineLibName) throws java.io.IOException {
@@ -75,6 +86,7 @@ public abstract class ArtemisLauncherBaseActivity extends com.ies_net.artemis.Ar
 
     @Override
     public final void onCreate(Bundle bundle) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, bundle);
         Log.i("YukiArtemis", "onCreate enter pid=" + android.os.Process.myPid());
         Intent intent = getIntent();
@@ -150,12 +162,18 @@ public abstract class ArtemisLauncherBaseActivity extends com.ies_net.artemis.Ar
         // （android_app/音频/GL/dlopen lib）被二次初始化污染——同进程二次 init 挂起黑屏
         // 是部分设备黑屏/闪退的根因，与 KRKR 退出即杀进程同策略。
         boolean retryStarted = maybeRetryWithCompatibleArtemis();
+        if (!retryStarted && bootstrapFailure != 0) {
+            EngineHostDiagnostic.ENGINE_ARTEMIS_BOOTSTRAP_FAILED.record(this, new DiagnosticDetails(bootstrapFailure));
+        }
         if (!retryStarted) recordSuccessfulArtemisVersionIfNeeded();
         Log.i("YukiArtemis", "onDestroy before super retry=" + retryStarted + " pid=" + android.os.Process.myPid());
         super.onDestroy();
         if (officialGraphics) com.core.gl.ArtemisOfficialBridge.close();
         Log.i("YukiArtemis", "onDestroy killing pid=" + android.os.Process.myPid());
         try {
+            if (retryStarted) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.REPLACED);
+            else if (bootstrapFailure != 0) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.STARTUP_FAILED);
+            else if (userRequestedFinish) EngineHostDiagnostic.recordTermination(this, DiagnosticTermination.NORMAL);
             android.os.Process.killProcess(android.os.Process.myPid());
         } catch (Throwable ignored) {
             // 进程终结失败可安全忽略：系统会回收进程，下次启动仍为全新进程
@@ -202,74 +220,44 @@ public abstract class ArtemisLauncherBaseActivity extends com.ies_net.artemis.Ar
      * Retry only that short startup failure, and never override a user-selected
      * revision or a normal, longer-running game exit.
      *
-     * @return true 表示已启动兼容回退 Activity（进程不得终结）；false 表示正常退出
+     * @return true 表示已启动兼容回退 Activity
      */
     private boolean maybeRetryWithCompatibleArtemis() {
         Intent source = getIntent();
         if (source == null || userRequestedFinish
                 || !source.getBooleanExtra(LaunchContract.ARTEMIS_AUTO_FALLBACK, false)
                 || SystemClock.elapsedRealtime() - createdAtElapsed > EARLY_EXIT_WINDOW_MS) return false;
-        boolean dynamicRetried = maybeRetryWithDynamicArtemisPlan(source);
-        if (dynamicRetried) return true;
-        int stage = source.getIntExtra(LaunchContract.ARTEMIS_FALLBACK_STAGE, 0);
-        ArtemisVersion next = ArtemisVersion.legacyNext(stage);
         String path = source.getStringExtra(LaunchContract.PATH);
-        if (next == null || path == null || path.trim().isEmpty()) return false;
-
-        Intent retry = new Intent(this, next.activityClass);
-        retry.putExtras(source);
-        EnginePlayerOrientation.forwardToIntent(this, retry);
-        retry.putExtra(LaunchContract.ARTEMIS_FALLBACK_STAGE, next.fallbackStage());
-        retry.putExtra(LaunchContract.ENGINE_LIB_NAME, next.engineLibraryName);
-        retry.putExtra(LaunchContract.ARTEMIS_CURRENT_VERSION, next.id);
-        updateGraphicsRequest(retry);
-        retry.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Log.w("YukiArtemis", "Artemis exited during startup; retrying with " + next.legacyId + " path=" + path);
-        try {
-            startActivity(retry);
-        } catch (Throwable t) {
-            Log.e("YukiArtemis", "Artemis compatibility retry failed", t);
-            return false;
-        }
-        return true;
-    }
-
-    private boolean maybeRetryWithDynamicArtemisPlan(Intent source) {
+        if (path == null || path.trim().isEmpty()) return false;
         String chainText = source.getStringExtra(LaunchContract.ARTEMIS_FALLBACK_VERSIONS);
         int currentIndex = source.getIntExtra(LaunchContract.ARTEMIS_FALLBACK_INDEX, -1);
-        String path = source.getStringExtra(LaunchContract.PATH);
-        if (chainText == null || chainText.trim().isEmpty() || currentIndex < 0
-                || path == null || path.trim().isEmpty()) return false;
-        String[] rawVersions = chainText.split(",");
-        java.util.ArrayList<String> versions = new java.util.ArrayList<>();
-        for (String raw : rawVersions) {
-            String version = normalizeArtemisVersion(raw);
-            if (version != null && !versions.contains(version)) versions.add(version);
-        }
-        int nextIndex = currentIndex + 1;
-        if (nextIndex >= versions.size()) return false;
-        String nextVersion = versions.get(nextIndex);
-        ArtemisVersion next = ArtemisVersion.find(nextVersion);
+        int stage = source.getIntExtra(LaunchContract.ARTEMIS_FALLBACK_STAGE, 0);
+        ArtemisVersion next = ArtemisVersion.nextAfterEarlyExit(chainText, currentIndex, stage);
         if (next == null) return false;
 
         Intent retry = new Intent(this, next.activityClass);
         retry.putExtras(source);
+        retry.putExtra(LaunchContract.DIAGNOSTIC_ATTEMPT, source.getIntExtra(LaunchContract.DIAGNOSTIC_ATTEMPT, 1) + 1);
         EnginePlayerOrientation.forwardToIntent(this, retry);
-        retry.putExtra(LaunchContract.ARTEMIS_FALLBACK_INDEX, nextIndex);
+        int nextIndex = currentIndex + 1;
+        if (chainText != null) retry.putExtra(LaunchContract.ARTEMIS_FALLBACK_INDEX, nextIndex);
         retry.putExtra(LaunchContract.ARTEMIS_CURRENT_VERSION, next.id);
         retry.putExtra(LaunchContract.ENGINE_LIB_NAME, next.engineLibraryName);
         retry.putExtra(LaunchContract.ARTEMIS_FALLBACK_STAGE, next.fallbackStage());
         updateGraphicsRequest(retry);
         retry.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Log.w("YukiArtemis", "Artemis exited during startup; retrying dynamic version=" + nextVersion
-                + " lib=" + next.engineLibraryName + " index=" + nextIndex + "/" + versions.size()
-                + " path=" + path);
+        String position = chainText == null ? "stage=" + next.fallbackStage() : "index=" + nextIndex;
+        Log.w("YukiArtemis", "Artemis exited during startup; retrying with " + next.legacyId
+                + " " + position + " path=" + path);
         try {
             startActivity(retry);
         } catch (Throwable t) {
-            Log.e("YukiArtemis", "Artemis dynamic compatibility retry failed", t);
+            Log.e("YukiArtemis", "Artemis compatibility retry failed", t);
+            EngineHostDiagnostic.ENGINE_ARTEMIS_COMPATIBILITY_RETRY_FAILED.record(this, DiagnosticDetails.fromException(t));
             return false;
         }
+        EngineHostDiagnostic.ENGINE_ARTEMIS_COMPATIBILITY_RETRY.record(this,
+                bootstrapFailure == 0 ? new DiagnosticDetails() : new DiagnosticDetails(bootstrapFailure));
         return true;
     }
 

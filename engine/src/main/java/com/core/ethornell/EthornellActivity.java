@@ -1,5 +1,8 @@
 package com.core.ethornell;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticTermination;
 import android.app.Dialog;
 import android.content.DialogInterface;
 import android.app.ActivityManager;
@@ -139,6 +142,9 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
                     && font.equals(other.font) && nls.equals(other.nls);
         }
     }
+    private volatile DiagnosticTermination diagnosticTermination;
+    private volatile boolean diagnosticFailureObserved;
+
     @Override protected void onCreate(Bundle saved) {
         EnginePlayerOrientation.lockOnCreate(this, saved);
         super.onCreate(saved);
@@ -152,12 +158,16 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
             dispatchPid = Process.myPid(); dispatchStart = EthornellDispatchRegistry.processStart(dispatchPid);
             dispatchClaimed = EthornellDispatchRegistry.claim(getFilesDir(), dispatchToken, dispatchIdentity, dispatchPid, dispatchStart);
             if (!dispatchClaimed) {
+                EngineHostDiagnostic.recordAdmission(incoming, true);
                 processExit.afterCleanup(processVerified, true, this::finish, this::terminateOwnProcess);
                 return; // revoked/terminal/missing/old Recents dispatch never creates a runtime
             }
             payload = new Payload(incoming);
+            EngineHostDiagnostic.bind(this);
         }
         catch (RuntimeException | IOException e) {
+            diagnosticTermination = DiagnosticTermination.STARTUP_FAILED;
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this, DiagnosticDetails.fromException(e));
             toast(R.string.engine_ethornell_invalid_config);
             finishDispatch(); // If claim never happened, leave ISSUED for the parent's atomic revoke.
             processExit.afterCleanup(processVerified, true, this::finish, this::terminateOwnProcess);
@@ -187,7 +197,7 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
                 if (!destroyed && sourceGeneration == attachedGeneration && loading != null) loading.reveal();
             }
             @Override public void onFailure(EngineSurfaceReadyProbe.Failure failure) {
-                if (!destroyed && loading != null) loading.fail(null);
+                if (!destroyed && loading != null) loading.fail(null, EngineHostDiagnostic.surfaceFailure(failure));
             }
         });
         long sessionToken = TOKENS.getAndIncrement();
@@ -203,22 +213,35 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
                 ui.post(() -> hostEvent(token, event));
             }
             @Override public void failed(long token) {
+                diagnosticFailureObserved = true;
                 lifecycle.failed();
                 ui.post(() -> {
                     if (alive(token)) {
-                        if (loading != null && loading.isLoading()) loading.fail(text(R.string.engine_ethornell_failed));
+                        if (loading != null && loading.isLoading()) {
+                            diagnosticTermination = DiagnosticTermination.STARTUP_FAILED;
+                            loading.fail(text(R.string.engine_ethornell_failed), EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED);
+                        } else {
+                            EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED.record(EthornellActivity.this);
+                        }
                         toast(R.string.engine_ethornell_failed);
                     }
                 });
             }
             @Override public void failedDetail(long token, String safeDetail) { lifecycle.failedDetail(safeDetail); }
-            @Override public void forcedExit(long token, String safeReason) { lifecycle.forcedExit(safeReason); }
+            @Override public void forcedExit(long token, String safeReason) {
+                diagnosticTermination = DiagnosticTermination.WATCHDOG;
+                EngineHostDiagnostic.ENGINE_ETHORNELL_FORCED_EXIT.record(EthornellActivity.this);
+                lifecycle.forcedExit(safeReason);
+            }
             @Override public void closed(long token) { ui.post(() -> {
                 finishDispatch(); // Only reached after destroy ACK, or failed creation with no runtime.
                 EngineSessionRegistry.clear(EthornellActivity.this, EngineSessionRegistry.HOST_ETHORNELL);
                 // Listener.closed is emitted only after native destroy ACK (including failed init cleanup).
                 // Android otherwise caches this process and launcher conservatively treats it as BUSY.
                 lifecycle.cleanupExit();
+                if (diagnosticTermination == null && !diagnosticFailureObserved) {
+                    diagnosticTermination = DiagnosticTermination.NORMAL;
+                }
                 processExit.afterCleanup(processVerified, true,
                         () -> { dismissDialogs(); if (!isFinishing()) finish(); }, EthornellActivity.this::terminateOwnProcess);
             }); }
@@ -305,9 +328,11 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
             Payload candidate = new Payload(intent);
             if (payload != null && payload.same(candidate) && !destroyed && session != null
                     && session.state() != EthornellSession.State.CLOSED && session.state() != EthornellSession.State.FAILED) {
+                EngineHostDiagnostic.recordAdmission(intent, false);
                 surface.requestFocus(); return;
             }
         } catch (RuntimeException | IOException ignored) { /* Reject invalid and different payloads alike. */ }
+        EngineHostDiagnostic.recordAdmission(intent, true);
         toast(R.string.engine_another_game_running);
     }
     @Override protected void onResume() {
@@ -668,7 +693,11 @@ public final class EthornellActivity extends AppCompatActivity implements Surfac
     }
     private void terminateOwnProcess() {
         // Pre-validated before worker creation. Never kill another pid or an unverified main process.
-        if (processVerified) Process.killProcess(Process.myPid());
+        if (processVerified) {
+            DiagnosticTermination termination = diagnosticTermination;
+            if (termination != null) EngineHostDiagnostic.recordTermination(this, termination);
+            Process.killProcess(Process.myPid());
+        }
     }
     private void finishDispatch() {
         if (!dispatchClaimed) return;

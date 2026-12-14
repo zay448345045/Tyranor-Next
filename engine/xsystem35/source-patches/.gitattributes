@@ -1,0 +1,3 @@
+# 补丁文件必须保持 LF：被打补丁的源码（SDL2 解压 tar、xsystem35 checkout）都是 LF，
+# 工作区若经 core.autocrlf 转成 CRLF，git apply 会因上下文不匹配而失败。
+*.patch -text

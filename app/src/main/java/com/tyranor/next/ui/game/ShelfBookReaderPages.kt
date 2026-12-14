@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,7 +72,6 @@ import com.tyranor.next.theme.TextColor
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.ByteFormats
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.MotionHaptics
 import com.tyranor.next.ui.common.motion.pressSquish
@@ -177,8 +177,6 @@ internal fun ShelfBookReaderDetailPage(reader: ShelfBookReader, detail: ReaderDe
                 }
             }
         },
-        confirmButton = {},
-        showButtonRow = false,
         textScrollEnabled = detail !is ReaderDetail.Screens,
     )
 }
@@ -305,22 +303,21 @@ private fun LocalGuideRemovePage(reader: ShelfBookReader) {
                 color = SecondaryTextColor,
             )
         },
-        confirmButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(R.string.game_book_local_remove),
-                contentColor = MaterialTheme.colorScheme.error,
+                role = DialogActionRole.Danger,
                 onClick = {
                     reader.closeDetail(ReaderDetail.LocalRemove)
                     reader.removeLocalGuide()
                 },
-            )
-        },
-        dismissButton = {
-            DialogTextButton(
+            ),
+            DialogActionButton(
                 text = stringResource(R.string.common_cancel),
+                role = DialogActionRole.Cancel,
                 onClick = { reader.closeDetail(ReaderDetail.LocalRemove) },
-            )
-        },
+            ),
+        ),
     )
 }
 

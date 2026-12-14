@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.Context
 import android.util.Log
 import android.widget.Toast
@@ -67,9 +69,7 @@ import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.dialogListHeight
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.NoIndication
-import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
 import com.tyranor.next.ui.common.motion.rememberLastNonNull
@@ -79,7 +79,6 @@ import com.tyranor.next.ui.cover.coverErrorMessage
 import com.tyranor.next.ui.cover.coverSourceTitle
 import com.tyranor.next.ui.cover.playStatusErrorMessage
 import com.tyranor.next.ui.cover.playStatusError
-import com.tyranor.next.theme.DangerFill
 import com.tyranor.next.theme.DialogItemSurface
 import com.tyranor.next.theme.SecondaryTextColor
 import kotlinx.coroutines.CancellationException
@@ -634,7 +633,6 @@ internal fun PlayStatusDialog(
     AppAlertDialog(
         onDismissRequest = onDismiss,
         textScrollEnabled = true,
-        showButtonRow = false,
         title = { Text(stringResource(R.string.game_play_status_title), style = MaterialTheme.typography.titleMedium) },
         text = {
             PlayStatusSourceList(
@@ -649,7 +647,6 @@ internal fun PlayStatusDialog(
                 onBindSource = { bindSource = it },
             )
         },
-        confirmButton = {},
     )
 
     activePickSource?.let { source ->
@@ -1025,32 +1022,20 @@ private fun PlayStatusPickDialog(
                 }
             }
         },
-        confirmButton = {
-            val displayRetry = rememberLastNonNull(onRetry)
-            Column(Modifier.fillMaxWidth()) {
-                ExpandVisibility(visible = onRetry != null) {
-                    if (displayRetry != null) {
-                        NoRippleButton(
-                            text = stringResource(R.string.common_retry),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            // 退场时保留按钮用于绘制，同时禁用点击。
-                            enabled = !writing && onRetry != null,
-                            leadingIcon = painterResource(R.drawable.ic_game_scan),
-                            maxLines = 2,
-                            onClick = displayRetry,
-                        )
-                    }
-                }
-                NoRippleButton(
-                    text = stringResource(R.string.game_play_status_unbind),
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !writing,
-                    leadingIcon = painterResource(R.drawable.ic_sheet_delete),
-                    fillColor = DangerFill,
-                    maxLines = 2,
-                    onClick = onUnbind,
-                )
-            }
+        actions = buildList {
+            add(
+                DialogActionButton(
+                    stringResource(R.string.common_retry), DialogActionRole.Primary,
+                    visible = onRetry != null, enabled = !writing && onRetry != null,
+                    leadingIcon = R.drawable.ic_game_scan, onClick = { onRetry?.invoke() },
+                ),
+            )
+            add(
+                DialogActionButton(
+                    stringResource(R.string.game_play_status_unbind), DialogActionRole.Danger,
+                    enabled = !writing, leadingIcon = R.drawable.ic_sheet_delete, onClick = onUnbind,
+                ),
+            )
         },
     )
 }
@@ -1248,29 +1233,22 @@ internal fun SubjectBindDialog(
                 }
             }
         },
-        dismissButton = {
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
+                text = stringResource(if (searching) R.string.game_searching else R.string.game_search),
+                role = DialogActionRole.Primary,
+                animateLabel = true,
+                enabled = keyword.trim().isNotEmpty() && !searching && !binding,
+                onClick = { search() },
+            ),
+            // 绑定无法中途取消，和遮罩/返回键采用相同的关闭规则。
+            DialogActionButton(
                 text = stringResource(R.string.common_cancel),
+                role = DialogActionRole.Cancel,
                 enabled = !binding,
-                // 与遮罩/返回键一致：绑定进行中不允许取消（绑定协程后台继续，同状态选择弹窗口径；
-                // BK-56：单请求最坏 ~35s 无中途取消途径，等待语义与凭据弹窗同口径）
                 onClick = { if (!binding) onDismiss() },
-            )
-        },
-        confirmButton = {
-            val canSearch = keyword.trim().isNotEmpty() && !searching && !binding
-            BlurCrossfade(
-                targetState = searching,
-                contentAlignment = Alignment.Center,
-                label = "subjectBindSearchButton",
-            ) { isSearching ->
-                DialogTextButton(
-                    text = if (isSearching) stringResource(R.string.game_searching) else stringResource(R.string.game_search),
-                    enabled = canSearch,
-                    onClick = { search() },
-                )
-            }
-        },
+            ),
+        ),
     )
 }
 

@@ -1,5 +1,7 @@
 package com.core.games;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
 import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -195,6 +197,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState);
         super.onCreate(savedInstanceState);
 
@@ -206,6 +209,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
                 getIntent().getStringExtra(LaunchContract.PROJECT_ROOT),
                 getIntent().getStringExtra(LaunchContract.GAME_DIR));
         if (gameRoot == null || gameRoot.trim().isEmpty()) {
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
             Toast.makeText(this, uiString(R.string.engine_fb_missing_game_dir), Toast.LENGTH_LONG).show();
             finish();
             return;
@@ -215,6 +219,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
 
         // 运行库已由启动编排解压到应用私有目录；缺失说明安装包不完整或解压失败。
         if (!NativeGames.prepareEngineLibrary(this)) {
+            EngineHostDiagnostic.ENGINE_LIBRARY_UNAVAILABLE.record(this);
             Toast.makeText(this, uiString(R.string.engine_fb_init_failed), Toast.LENGTH_LONG).show();
             finish();
             return;
@@ -249,6 +254,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
             // 捕获面刻意不含 ThreadDeath / StackOverflowError / 其它 VirtualMachineError：
             // 那些属进程级致命错误，吞掉只会让状态更不可信；OOM 单独放行是因为暂态分配
             // 失败可以安全降级。
+            EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(this, DiagnosticDetails.fromException(failure));
             Log.w(TAG, "Graphics proxy unavailable; using the classic bitmap path", failure);
             graphicsProxy = null;
             return;
@@ -347,6 +353,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        EngineHostDiagnostic.recordAdmission(intent, true);
         Toast.makeText(this, uiString(R.string.engine_another_game_running), Toast.LENGTH_SHORT).show();
     }
 
@@ -372,6 +379,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
             return;
         }
         if (created == 0L) {
+            EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED.record(this);
             String message = error[0] != null && !error[0].trim().isEmpty()
                     ? error[0]
                     : uiString(R.string.engine_fb_init_failed);
@@ -707,6 +715,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
 
         int status = NativeGames.fbStep(handle, dtMs);
         if (status != 0) {
+            if (status < 0) EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED.record(this, new DiagnosticDetails(status));
             closeGame();
             finish();
             return;
@@ -780,6 +789,7 @@ public final class FramebufferGameActivity extends AppCompatActivity
         if (!filterActive || isFinishing() || isDestroyed()) {
             return;
         }
+        EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(this);
         Log.w(TAG, "Filter presentation failed; falling back to the classic bitmap path");
         filterActive = false;
         cancelPendingTouchAndLeftButton();

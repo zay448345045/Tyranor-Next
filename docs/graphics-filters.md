@@ -7,7 +7,7 @@
 - 全局和单游戏的单模式“画面超分”入口由“画质滤镜链”的有序滤镜链替代；原有 Anime4K 配置只读迁移，原偏好不删除。
 - 随包支持 **krkrsdl3 OpenGL** 的尺寸限制舞台输出，并保留 **Kirikiroid2 1.3.4 / 1.3.9**（Kirikiroid2 1.2.6 已移除，详见本文顶部「更新（当前实现）」说明）。不恢复旧屏幕级 Anime4K，不将缩放后的屏幕帧冒充原始输入。实现、二进制身份和验证边界见 [KR 接入报告](krkr-local-raw-filters.md)。
 - 设置页按实际内核及渲染器判定能力；krkrsdl3 软件渲染仍标为不支持滤镜，已有自定义链和分析器偏好继续保存。SDL3 的能力不受 Kirikiroid2 版本选择影响。
-- 自研 Artemis 的画质增强接入待 artemis-compat 上游合并。官方 Artemis 支持范围见下表；不能将所有 Artemis 版本统称为 V1–V6。
+- 自研 Artemis 当前直接渲染到窗口，尚未接入共用画质滤镜链。官方 Artemis 支持范围见下表。
 - `AGENTS.md` 已完整恢复为 PR 基线；输入兼容、无图标入口和弹窗取色仅在实际代码处说明，不修改项目规范。krkrsdl3 OpenGL 接入与 Kirikiroid2 1.2.6 移除后的清理已按维护约定整理；无图标跳转入口仍待维护者批准，局部注释不等同于规范豁免。
 
 ## 功能与设置
@@ -38,7 +38,7 @@
 
 ### Siglus
 
-使用 [运行库清单](../engine/patches/siglus-bundled.json) 固定的 `libsiglus.so`。启动时根据生效开关和解析后的有效
+使用随 APK 分发的 `libsiglus.so`。构建与校验见 [Siglus 运行库说明](../engine/patches/siglus/README.md)。启动时根据生效开关和解析后的有效
 滤镜链选定路径，同一游戏实例运行期间不迁移句柄或切换原生调用线程。
 
 - **关闭滤镜、空链或无效链**：恢复上游 SurfaceView 与主线程同步 JNI/Choreographer 逻辑。
@@ -92,7 +92,7 @@ owner 确认断开显示，再由 engine owner 确认替换私有 producer，最
 
 单上下文 GLES3 路线的静态帧判定（`frameDirty`）按被 hook 的 GL 命令流哈希推导：帧开始需先经全表面清除（`GL_COLOR_BUFFER_BIT`、全通道写入与覆盖舞台区域的裁剪范围；启用深度/模板测试时同样要求对应的全表面清除否则 fail-closed 判脏），随后在被跟踪纹理单元的绑定与内容版本、绑定/状态类命令（含每次 `glClear` 实际生效的清除颜色/模板/深度清除值）、uniform 与 draw/clear 命令均进哈希；内容变更入口按 mutate 语义递增版本并进哈希，附件挂载（含重挂载与 `glFramebufferRenderbuffer`）与程序生命周期（`glDeleteProgram`/`glLinkProgram`）均纳入追踪，`glCopyTexSubImage2D` 在逻辑 framebuffer 0 仅惰性重定向绘制端时临时从阶段 FBO 读取并恢复原读取绑定，非 2D 纹理目标绑定与窗口内未知 FBO 目标绘制因无法纳入版本模型而保守判脏，删除类 hook 同步清理版本映射以避免驱动句柄复用污染。stage 窗口外的内容变更同样记账：blit、clear 与 draw 族对已知 RTT 目标递增版本、未知目标与清除状态/已挂钩 uniform/视口/剔除/卷绕/混合/`glEnable`/`glDisable`/模板/深度函数值变化走单调外部计数器，帧哈希仍是窗口内命令流的纯函数。安装期 fail-closed：强制 hook 全有全无安装（缺失项记 WARN 日志），且内核 PLT 导入任何「未挂钩内容变更/状态修改入口」（deny 集，共 117 项）即拒绝进入单上下文模式、回退 producer 路径并留 WARN 日志。受支持内核 `libartemis.so` / `libartemis-v6.so` 的导入面经 ELF dynsym 核对：其导入的内容变更与状态修改入口均已被 hook 且不在 deny 集内（deny 命中为 0）。强制/optional hook 与 deny 集的逐项清单、推导口径、无害豁免与残余覆盖姿态以 SPEC 第 12 节「宿主脏帧静态复用」条目及其指向的 `artemis_official_graphics.cpp` 安装表为唯一权威源，本节不重复维护逐项清单。判定判 clean 且缓存命中时，在连续复用上限（`MAX_CONSECUTIVE_STATIC_REUSES = 60` 帧）内跳过 CNN 与重采样绘制并复用上一帧输出，达到上限后强制重跑 1 帧自愈（开启性能分析且存在有效 GPU 计时器时仍可调用 `timer.poll(stats)` 查询已有计时样本；方向安全，不输出错误内容）。
 
-自研 Artemis 的画质增强接入等待 [artemis-compat PR #11](https://github.com/Weiss-UltimateSavior/artemis-compat/pull/11) 合并。
+[artemis-compat PR #11](https://github.com/SIRENA-Core/artemis-compat/pull/11) 已合入 Android 会话恢复、音频和文本布局修复。自研内核仍缺少供 Android 宿主接入滤镜的阶段帧 ABI。
 
 ### RealLive / AVG32 / UK2（CPU 帧缓冲模式）
 
@@ -166,9 +166,9 @@ python tools/prepare-filter-sources.py --repository ../FidelityFX-CAS --manifest
 python tools/generate-cas-filters.py --sources build/filter-sources/cas --check
 ```
 
-`prepare-filter-sources.py` 从完整提交读取原始 blob，不受检出换行转换影响；CAS 生成器固定 revision 并验证 blob。普通构建的 `verifyGraphicsResources` 核对各贡献本地 SHA-256、Anime4K 补充资源、CAS 生成资源及许可、Siglus 原库及配置读取器的来源许可。它不下载上游，不替代生成器重建；原 Anime4K GLSL 全部采用字节保留属性。Android CI 执行 app / engine JVM 回归和普通原库哈希校验，不再重建 Siglus Rust 运行库；CAS 的来源生成复核仍按下方命令独立执行。
+`prepare-filter-sources.py` 从完整提交读取原始 blob，不受检出换行转换影响；CAS 生成器固定 revision 并验证 blob。普通构建的 `verifyGraphicsResources` 核对各贡献本地 SHA-256、Anime4K 补充资源、CAS 生成资源及许可、Siglus 配置读取器的来源许可。它不下载上游，不替代生成器重建；原 Anime4K GLSL 全部采用字节保留属性。Android CI 执行 app / engine JVM 回归。Siglus Rust 运行库由独立构建任务核对来源和 ABI。CAS 的来源生成复核仍按下方命令独立执行。
 
-描述符的 `asset` 必须是完整的相对 `.glsl` 路径（例如 `anime4k/Anime4K_Restore_CNN_S.glsl`），不能依赖目录或扩展名拼接。生成器中的路径规则同时生成到运行时目录，普通构建检查路径、文件存在性与来源记录；贡献所有权目录及其子目录内的未登记 GLSL 阻止构建；所有权由清单的 `assetDirectory` 或已校验 generated GLSL 的父目录确定，按 canonical 路径边界判断。独立引擎着色器仍作为任务输入，但无需登记为滤镜贡献；描述器实际引用的每份资源仍必须有来源记录。Android CI 的 `graphicsResourcesRegression` 直接调用生产校验逻辑，覆盖目录、描述器、来源路径与哈希回归，并拒绝同时携带 `haloPerPass>0` 与 `outputSized:true` 的滤镜定义（分块处理要求固定原生倍率输出几何，构建期拒绝含该组合的描述符；运行时规划器不对此类定义尝试分块，整帧超预算时以 `targetRetry.failed(false)` 记录拒绝并保持 `planValid=false` 与 `temporaryFailed=true`，此类确定性超预算会持续旁路而不会仅因等待而退避重试，直到帧几何/裁剪尺寸变化或管线重置；这区别于 `planValid=true` 下临时显存/句柄压力触发的退避重试）。该校验针对已提交滤镜资源及补丁清单，不是全仓文件清点。Siglus 当前安装库由 `siglus-bundled.json` 的 `librarySha256` 核验，文件与固定 TYN 上游提交保持一致；旧补丁库与 ABI 锚点已撤回。
+描述符的 `asset` 必须是完整的相对 `.glsl` 路径（例如 `anime4k/Anime4K_Restore_CNN_S.glsl`），不能依赖目录或扩展名拼接。生成器中的路径规则同时生成到运行时目录，普通构建检查路径、文件存在性与来源记录；贡献所有权目录及其子目录内的未登记 GLSL 阻止构建；所有权由清单的 `assetDirectory` 或已校验 generated GLSL 的父目录确定，按 canonical 路径边界判断。独立引擎着色器仍作为任务输入，但无需登记为滤镜贡献；描述器实际引用的每份资源仍必须有来源记录。Android CI 的 `graphicsResourcesRegression` 直接调用生产校验逻辑，覆盖目录、描述器、来源路径与哈希回归，并拒绝同时携带 `haloPerPass>0` 与 `outputSized:true` 的滤镜定义（分块处理要求固定原生倍率输出几何，构建期拒绝含该组合的描述符；运行时规划器不对此类定义尝试分块，整帧超预算时以 `targetRetry.failed(false)` 记录拒绝并保持 `planValid=false` 与 `temporaryFailed=true`，此类确定性超预算会持续旁路而不会仅因等待而退避重试，直到帧几何/裁剪尺寸变化或管线重置；这区别于 `planValid=true` 下临时显存/句柄压力触发的退避重试）。该校验针对已提交滤镜资源及补丁清单，不是全仓文件清点。Siglus 配置读取器的固定格式参考和许可证见 `siglus-bundled.json`。随包库的来源与 SHA-256 以本次构建的 `siglus-provenance.json` 为准。
 
 ## 验证边界
 

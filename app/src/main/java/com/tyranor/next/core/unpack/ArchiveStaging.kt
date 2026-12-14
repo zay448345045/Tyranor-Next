@@ -273,10 +273,25 @@ object ArchiveStaging {
 
     private data class ChildDoc(val uri: Uri, val isDir: Boolean)
 
-    /** provider 显示名不可信：剥掉路径分隔符与 `..`，防暂存区路径注入；清洗后为空走兜底名。 */
-    private fun sanitizeName(name: String): String =
-        name.replace('/', '_').replace('\\', '_').replace("..", "_")
-            .takeIf { it.isNotBlank() } ?: "archive.bin"
+    /**
+     * provider 显示名不可信：只挡真正会造成路径注入的部分——路径分隔符、控制字符，
+     * 以及「整段就是 `.` 或 `..`」的名字。
+     *
+     * 名字中间出现 `..` 是合法文件名（如 `foo..bar.ald`），不能改名：补丁目录来源一旦被改成
+     * `foo_bar.ald`，预演就会把它当成另一个落点，安装「成功」但没覆盖原资源。
+     */
+    private fun sanitizeName(name: String): String {
+        // 含控制字符的名字直接拒绝，不要先删掉再继续：
+        // `data\n.ald` 会被清洗成 `data.ald`，于是暂存和后续校验看到的是另一个（合法的）名字，
+        // 补丁会去覆盖游戏里那个 `data.ald`。直接读原目录时同一个非法路径本会被拒绝。
+        if (name.any { it.code < 0x20 || it.code == 0x7F }) throw ArchiveIllegalNameException(name)
+        val cleaned = name.replace('/', '_').replace('\\', '_')
+        return when {
+            cleaned.isBlank() -> "archive.bin"
+            cleaned == "." || cleaned == ".." -> "archive.bin"
+            else -> cleaned
+        }
+    }
 
     private fun displayName(context: Context, uri: Uri): String? {
         // OpenableColumns 对单文档/树子文档均适用；失败回 null 走兜底名。

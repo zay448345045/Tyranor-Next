@@ -233,6 +233,17 @@
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection">
             <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
         </activity>
+        <activity
+            android:name="com.core.xsys4.Xs4AuditActivity"
+            android:exported="false"
+            android:process=":xsys4audit"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.core.Xsys4Audit"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Xsys4"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection">
+            <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
+        </activity>
         <!-- System4 游戏手册页（WebView，只读游戏 Manual/，与宿主同进程） -->
         <activity
             android:name="com.core.xsys4.Xs4ManualActivity"

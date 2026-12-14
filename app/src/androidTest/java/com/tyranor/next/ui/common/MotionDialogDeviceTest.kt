@@ -38,12 +38,12 @@ class MotionDialogDeviceTest {
                     AppAlertDialog(
                         onDismissRequest = { visible = false },
                         title = { Text("Title") },
-                        text = { Text("Body") },
-                        confirmButton = {
-                            val exit = LocalDialogExit.current
+                        text = {
+                            val exit = LocalDialogBodyExit.current
                             SideEffect { controller = exit }
-                            Text("Close")
+                            Text("Body")
                         },
+                        actions = listOf(DialogActionButton("Close", DialogActionRole.Cancel) { visible = false }),
                     )
                 }
             }

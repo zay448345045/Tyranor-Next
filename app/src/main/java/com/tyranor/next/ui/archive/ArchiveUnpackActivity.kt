@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.archive
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -66,7 +68,6 @@ import com.tyranor.next.theme.glassBorder
 import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppSecondaryTopBar
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.ByteFormats
 import com.tyranor.next.ui.common.NoRippleTextButton
 import com.tyranor.next.ui.common.NoRippleButton
@@ -706,16 +707,18 @@ private fun ArchiveProgressDialog(vm: ArchiveViewModel, onDismissRequest: () -> 
             }
             }
         },
-        confirmButton = {
-            // 「取消」→「完成」与正文的结果替换同步模糊切换
-            BlurCrossfade(targetState = vm.working, label = "archiveDialogAction") { working ->
-                if (working) {
-                    DialogTextButton(stringResource(R.string.common_cancel), onClick = { vm.cancel() })
-                } else {
-                    DialogTextButton(stringResource(R.string.common_done), onClick = { vm.dismissDialog() })
+        actions = listOf(
+            if (vm.working) {
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel, closeBeforeClick = false, animateLabel = true) { vm.cancel() }
+            } else {
+                DialogActionButton(
+                    stringResource(R.string.common_done), DialogActionRole.Primary,
+                    closeBeforeClick = true, animateLabel = true,
+                ) {
+                    vm.dismissDialog()
                 }
-            }
-        },
+            },
+        ),
     )
 }
 

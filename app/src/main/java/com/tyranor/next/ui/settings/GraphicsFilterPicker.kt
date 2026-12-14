@@ -25,7 +25,8 @@ import com.tyranor.next.R
 import com.tyranor.next.core.settings.GraphicsFilterCategory
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppNavItem
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ProvideEntrance
 import com.tyranor.next.ui.common.motion.skipEntranceOnDrag
@@ -57,6 +58,19 @@ internal fun GraphicsFilterPicker(
         onClick = if (enabled) ({ category = null; open = true }) else null,
     )
     if (!open) return
+    val cancelAction = DialogActionButton(
+        stringResource(R.string.common_cancel), DialogActionRole.Cancel,
+        closeBeforeClick = category == null,
+    ) { open = false }
+    val backAction = if (category != null) {
+        DialogActionButton(
+            text = stringResource(R.string.graphics_filter_back_categories),
+            role = DialogActionRole.Secondary,
+            closeBeforeClick = true,
+        ) { category = null }
+    } else {
+        null
+    }
     AppAlertDialog(
         onDismissRequest = { open = false; category = null },
         title = { Text(stringResource(R.string.graphics_chain_add_type), style = MaterialTheme.typography.titleMedium) },
@@ -99,13 +113,7 @@ internal fun GraphicsFilterPicker(
                 }
             }
         },
-        buttonArrangement = if (category != null) Arrangement.SpaceBetween else Arrangement.End,
-        dismissButton = if (category != null) ({
-            DialogTextButton(stringResource(R.string.graphics_filter_back_categories), onClick = { category = null })
-        }) else null,
-        confirmButton = {
-            DialogTextButton(stringResource(R.string.common_cancel), onClick = { open = false })
-        },
+        actions = if (backAction != null) listOf(backAction, cancelAction) else listOf(cancelAction),
     )
 }
 

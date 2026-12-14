@@ -1,0 +1,325 @@
+diff --git a/include/vm.h b/include/vm.h
+index 6e76e35..54c49d1 100644
+--- a/include/vm.h
++++ b/include/vm.h
+@@ -116,6 +116,7 @@ void vm_sleep(int ms);
+ void hll_call(int libno, int fno);
+ bool library_exists(int libno);
+ bool library_function_exists(int libno, int fno);
++void link_libraries(void);
+ void init_libraries(void);
+ void exit_libraries(void);
+ 
+diff --git a/src/ffi.c b/src/ffi.c
+index 6212fc1..ac7710f 100644
+--- a/src/ffi.c
++++ b/src/ffi.c
+@@ -746,7 +746,7 @@ static void library_run_all(const char *name)
+ 	}
+ }
+ 
+-static void link_libraries(void)
++void link_libraries(void)
+ {
+ 	if (libraries)
+ 		return;
+diff --git a/src/system4.c b/src/system4.c
+index a9299f0..63bdd7e 100644
+--- a/src/system4.c
++++ b/src/system4.c
+@@ -24,6 +24,7 @@
+ #include <time.h>
+ #include <math.h>
+ #include <limits.h>
++#include <errno.h>
+ 
+ #include "system4.h"
+ #include "system4/ain.h"
+@@ -347,19 +348,27 @@ static void config_init_with_ain(const char *ain_path)
+ 
+ static void ain_audit(FILE *f, struct ain *ain)
+ {
+-	init_libraries();
++	// Only link built-in exports. Game initialization hooks may touch saves or load assets.
++	link_libraries();
+ 
+-	for (size_t addr = 0; addr < ain->code_size;) {
+-		uint16_t opcode = LittleEndian_getW(ain->code, addr);
++	for (size_t addr = 0; addr < ain->code_size && !ferror(f);) {
++		if (ain->code_size - addr < 2)
++			ERROR("0x%08zx: Truncated opcode", addr);
++
++		const uint8_t *instruction = ain->code + addr;
++		uint16_t opcode = LittleEndian_getW(instruction, 0);
++		if (opcode >= NR_OPCODES)
++			ERROR("0x%08zx: Invalid/unknown opcode: %x", addr, opcode);
++
++		size_t width = instruction_width(opcode);
++		if (width > ain->code_size - addr)
++			ERROR("0x%08zx: Truncated instruction", addr);
+ 		const struct instruction *instr = &instructions[opcode];
+-		if (opcode >= NR_OPCODES) {
+-			ERROR("0x%08zx: Invalid/unknown opcode: %x", opcode);
+-		}
+ 		if (!instr->implemented) {
+ 			fprintf(f, "0x%08zx: %s (unimplemented instruction)\n", addr, instr->name);
+ 		}
+ 		if (opcode == CALLSYS) {
+-			uint32_t syscode = LittleEndian_getDW(ain->code, addr + 2);
++			uint32_t syscode = LittleEndian_getDW(instruction, 2);
+ 			if (syscode >= NR_SYSCALLS) {
+ 				ERROR("0x%08zx: CALLSYS system.(0x%x)\n", addr, syscode);
+ 			}
+@@ -372,22 +381,60 @@ static void ain_audit(FILE *f, struct ain *ain)
+ 
+ 		}
+ 		if (opcode == CALLHLL) {
+-			uint32_t lib = LittleEndian_getDW(ain->code, addr+2);
+-			uint32_t fun = LittleEndian_getDW(ain->code, addr+6);
+-			if (!library_exists(lib)) {
+-				fprintf(f, "0x%08zx: CALLHLL %s.%s (unimplemented library)\n", addr,
+-					ain->libraries[lib].name, ain->libraries[lib].functions[fun].name);
+-			} else if (!library_function_exists(lib, fun)) {
+-				fprintf(f, "0x%08zx: CALLHLL %s.%s (unimplemented function)\n", addr,
+-					ain->libraries[lib].name, ain->libraries[lib].functions[fun].name);
++			uint32_t lib = LittleEndian_getDW(instruction, 2);
++			uint32_t fun = LittleEndian_getDW(instruction, 6);
++			if (lib >= (uint32_t)ain->nr_libraries
++					|| fun >= (uint32_t)ain->libraries[lib].nr_functions)
++				ERROR("0x%08zx: Invalid CALLHLL indices: %u.%u", addr, lib, fun);
++			const char *missing = !library_exists(lib) ? "library"
++				: (!library_function_exists(lib, fun) ? "function" : NULL);
++			if (missing) {
++				fprintf(f, "0x%08zx: CALLHLL %s.%s (unimplemented %s)\n", addr,
++					display_sjis0(ain->libraries[lib].name),
++					display_sjis1(ain->libraries[lib].functions[fun].name), missing);
+ 			}
+ 		}
+-		// TODO: audit library calls
+-		addr += instruction_width(opcode);
++		addr += width;
+ 	}
+ 	fflush(f);
+ }
+ 
++#ifdef __ANDROID__
++static const char *audit_text(const char *key, const char *fallback)
++{
++	const char *value = SDL_getenv(key);
++	return value && *value ? value : fallback;
++}
++
++static void show_android_audit(struct ain *ain)
++{
++	enum { REPORT_BYTES = 32 * 1024, FOOTER_BYTES = 512 };
++	char *report = xcalloc(REPORT_BYTES + FOOTER_BYTES, 1);
++	FILE *output = fmemopen(report, REPORT_BYTES, "w");
++	if (!output)
++		ERROR("Failed to open AIN audit report");
++
++	// Stop on the first write that exceeds the report buffer.
++	setbuf(output, NULL);
++	ain_audit(output, ain);
++	bool truncated = ferror(output);
++	fclose(output);
++
++	if (truncated) {
++		// A short write can end inside a UTF-8 character. Keep complete lines only.
++		char *line_end = strrchr(report, '\n');
++		char *footer = line_end ? line_end + 1 : report;
++		snprintf(footer, FOOTER_BYTES, "%s", audit_text("TYRANOR_XS4_AUDIT_TRUNCATED",
++					"Additional findings omitted."));
++	}
++	const char *body = *report ? report : audit_text("TYRANOR_XS4_AUDIT_EMPTY",
++			"No unsupported instructions or calls found in this scan.");
++	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,
++			audit_text("TYRANOR_XS4_AUDIT_TITLE", "AIN audit"), body, NULL);
++	free(report);
++}
++#endif
++
+ static void usage(void)
+ {
+ 	puts("Usage: xsystem4 [options] [inifile-or-directory]");
+@@ -401,10 +448,11 @@ static void usage(void)
+ 	puts("        --font-fnl       Specify the path to a .fnl font library to use");
+ 	puts("        --font-x-scale   Specify the x scale for text rendering (1.0 = default scale)");
+ 	puts("        --font-proportional  Use the font's own glyph widths instead of fixed-width spacing");
++	puts("        --no-font-proportional  Use fixed-width spacing");
+ 	puts("    -j, --joypad         Enable joypad");
+ 	puts("        --msgskip-delay  Specify the delay in ms to add when skipping messages with CTRL");
+ 	puts("        --save-folder    Override save folder location");
+-	puts("        --save-format    Specify the resume save file format. json (default) or rsm");
++	puts("        --save-format    Specify the resume save file format. json or rsm (default)");
+ #ifdef DEBUGGER_ENABLED
+ 	puts("        --nodebug        Disable debugger");
+ 	puts("        --debug          Start in debugger");
+@@ -434,6 +482,7 @@ enum {
+ 	LOPT_FONT_FNL,
+ 	LOPT_FONT_X_SCALE,
+ 	LOPT_FONT_PROPORTIONAL,
++	LOPT_NO_FONT_PROPORTIONAL,
+ 	LOPT_JOYPAD,
+ 	LOPT_MSGSKIP_DELAY,
+ 	LOPT_SAVE_FOLDER,
+@@ -455,7 +504,7 @@ int main(int argc, char *argv[])
+ {
+ 	sys_error_handler = error_handler;
+ 
+-	char *ainfile;
++	char *ainfile = NULL;
+ 	int err = AIN_SUCCESS;
+ 	bool audit = false;
+ 	char *encoding = NULL;
+@@ -466,6 +515,10 @@ int main(int argc, char *argv[])
+ 	char *joypad = NULL;
+ 	char *savedir = NULL;
+ 	char *debug_info_path = NULL;
++	float text_x_scale = 0;
++	int proportional_text = -1;
++	int msgskip_delay = -1;
++	int save_format = -1;
+ 
+ 	while (1) {
+ 		static struct option long_options[] = {
+@@ -479,6 +532,7 @@ int main(int argc, char *argv[])
+ 			{ "font-fnl",      required_argument, 0, LOPT_FONT_FNL },
+ 			{ "font-x-scale",  required_argument, 0, LOPT_FONT_X_SCALE },
+ 			{ "font-proportional", no_argument,   0, LOPT_FONT_PROPORTIONAL },
++			{ "no-font-proportional", no_argument, 0, LOPT_NO_FONT_PROPORTIONAL },
+ 			{ "joypad",        optional_argument, 0, LOPT_JOYPAD },
+ 			{ "msgskip-delay", required_argument, 0, LOPT_MSGSKIP_DELAY },
+ 			{ "save-folder",   required_argument, 0, LOPT_SAVE_FOLDER },
+@@ -525,37 +579,43 @@ int main(int argc, char *argv[])
+ 		case LOPT_FONT_FNL:
+ 			font_fnl = optarg;
+ 			break;
+-		case LOPT_FONT_X_SCALE:
+-			config.manual_text_x_scale = true;
+-			config.text_x_scale = strtof(optarg, NULL);
+-			if (fabsf(config.text_x_scale) < 0.01) {
++		case LOPT_FONT_X_SCALE: {
++			char *end;
++			float scale = strtof(optarg, &end);
++			if (end == optarg || *end || !isfinite(scale) || fabsf(scale) < 0.01f)
+ 				WARNING("Invalid value for --font-x-scale option: \"%s\"", optarg);
+-				config.manual_text_x_scale = false;
+-				config.text_x_scale = 1.0;
+-			}
++			else
++				text_x_scale = scale;
+ 			break;
++		}
+ 		case LOPT_FONT_PROPORTIONAL:
+-			config.proportional_text = true;
++			proportional_text = 1;
++			break;
++		case LOPT_NO_FONT_PROPORTIONAL:
++			proportional_text = 0;
+ 			break;
+ 		case 'j':
+ 		case LOPT_JOYPAD:
+ 			joypad = optarg ? optarg : "on";
+ 			break;
+-		case LOPT_MSGSKIP_DELAY:
+-			config.msgskip_delay = atoi(optarg);
+-			if (config.msgskip_delay <= 0) {
++		case LOPT_MSGSKIP_DELAY: {
++			char *end;
++			errno = 0;
++			long delay = strtol(optarg, &end, 10);
++			if (end == optarg || *end || errno == ERANGE || delay < 0 || delay > INT_MAX)
+ 				WARNING("Invalid value for --msgskip-delay: \"%s\"", optarg);
+-				config.msgskip_delay = 0;
+-			}
++			else
++				msgskip_delay = delay;
+ 			break;
++		}
+ 		case LOPT_SAVE_FOLDER:
+ 			savedir = optarg;
+ 			break;
+ 		case LOPT_SAVE_FORMAT:
+ 			if (!strcmp(optarg, "json")) {
+-				config.save_format = SAVE_FORMAT_JSON;
++				save_format = SAVE_FORMAT_JSON;
+ 			} else if (!strcmp(optarg, "rsm")) {
+-				config.save_format = SAVE_FORMAT_RSM;
++				save_format = SAVE_FORMAT_RSM;
+ 			} else {
+ 				WARNING("Invalid value for --save-format option: \"%s\"", optarg);
+ 			}
+@@ -595,12 +655,12 @@ int main(int argc, char *argv[])
+ 			usage_error("Failed to read .ini file '%s'", argv[0]);
+ 	} else if (!strcasecmp(file_extension(argv[0]), "ain")) {
+ 		config_init_with_ain(argv[0]);
++		// An explicit filesystem path is already UTF-8 on Android.
++		if (file_exists(argv[0]))
++			ainfile = strdup(argv[0]);
+ 	} else {
+ 		usage_error("Can't initialize game with argument '%s'", argv[0]);
+ 	}
+-	ainfile = gamedir_path_icase(config.ain_filename);
+-	if (!ainfile)
+-		ERROR("AIN file not found: %s", display_sjis0(config.ain_filename));
+ 
+ 	read_user_config();
+ 
+@@ -614,6 +674,16 @@ int main(int argc, char *argv[])
+ 		config.font_paths[FONT_GOTHIC] = font_gothic;
+ 	if (font_fnl)
+ 		config.fnl_path = font_fnl;
++	if (text_x_scale) {
++		config.manual_text_x_scale = true;
++		config.text_x_scale = text_x_scale;
++	}
++	if (proportional_text >= 0)
++		config.proportional_text = proportional_text;
++	if (msgskip_delay >= 0)
++		config.msgskip_delay = msgskip_delay;
++	if (save_format >= 0)
++		config.save_format = save_format;
+ 	if (joypad) {
+ 		if (!strcmp(joypad, "on"))
+ 			config.joypad = true;
+@@ -630,12 +700,22 @@ int main(int argc, char *argv[])
+ 		config.save_dir = get_save_path(ini_save_folder);
+ 	free(ini_save_folder);
+ 
++	// Resolve the INI's CodeName using the encoding selected by rc or the host.
++	if (!ainfile)
++		ainfile = gamedir_path_icase(config.ain_filename);
++	if (!ainfile)
++		ERROR("AIN file not found: %s", display_sjis0(config.ain_filename));
+ 	if (!(ain = ain_open(ainfile, &err))) {
+ 		ERROR("%s", ain_strerror(err));
+ 	}
++	free(ainfile);
+ 
+ 	if (audit) {
++#ifdef __ANDROID__
++		show_android_audit(ain);
++#else
+ 		ain_audit(stdout, ain);
++#endif
+ 		ain_free(ain);
+ 		return 0;
+ 	}
+diff --git a/src/text.c b/src/text.c
+index e6ec3b6..b30daf0 100644
+--- a/src/text.c
++++ b/src/text.c
+@@ -65,6 +65,13 @@ static struct font *load_font(enum font_face type)
+ 			return font;
+ 		WARNING("Failed to load font '%s'; using the default font", config.font_paths[type]);
+ 	}
++#ifdef __ANDROID__
++	// Tyranor shares these assets with System35 and ONS.
++	const char *bundled = use_gbk ? "DroidSansFallback.ttf"
++		: (type == FONT_GOTHIC ? "MTLc3m.ttf" : "mincho.ttf");
++	if ((font = ft_font_load(bundled)))
++		return font;
++#endif
+ 	// installed default font
+ 	if ((font = ft_font_load(default_font_paths[type])))
+ 		return font;

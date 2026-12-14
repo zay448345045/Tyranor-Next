@@ -46,16 +46,20 @@ import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.SettingsEntryCard
 import com.tyranor.next.ui.common.AppScreenActivity
 import com.tyranor.next.ui.common.AppSecondaryTopBar
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.motion.ProvideEntrance
 import com.tyranor.next.ui.common.motion.staggeredEntrance
+import com.tyranor.next.ui.common.page.AppPage
+import com.tyranor.next.ui.common.page.AppPageContent
 
 /** 关于应用二级页：应用图标 + 版本号 + 项目地址 / 致谢说明 / 免责声明。 */
 class AboutAppActivity : AppScreenActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 正文只有一处实现（AppPageContent）：同窗口路径与这个 Activity 外壳组合的是同一个页面
         setAppScreenContent {
-            AboutAppScreen()
+            AppPageContent(AppPage.About)
         }
     }
 
@@ -173,12 +177,14 @@ internal fun AboutAppScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
-            confirmButton = {
-                DialogTextButton(
+            actions = listOf(
+                // 唯一的「确定」只关闭弹窗：先走退场再移除（原 DialogTextButton 的单按钮语义）
+                DialogActionButton(
                     text = stringResource(R.string.common_confirm),
-                    onClick = { showDisclaimer = false },
-                )
-            },
+                    role = DialogActionRole.Primary,
+                    closeBeforeClick = true,
+                ) { showDisclaimer = false },
+            ),
         )
     }
 }

@@ -56,6 +56,43 @@ class PagePopLevelsTest {
         assertEquals(1, unfolds)
     }
 
+    @Test fun layersUseTheirOwnStableIdentityInsteadOfBoxedIds() {
+        val levels = PagePopLevels<Any>()
+        val calls = ArrayList<String>()
+        // 同窗口的层用每层自己的身份对象登记：Long id 反复装箱后 !== 永不成立，级别会一直留着
+        val baseLayer = Any()
+        val pushedLayer = Any()
+        levels.bind(levels.push(), baseLayer)
+        levels.register { calls += "base" }
+        levels.bind(levels.push(), pushedLayer)
+        levels.register { calls += "page" }
+
+        levels.pop(Any())
+        assertEquals(emptyList<String>(), calls)
+        levels.pop(pushedLayer)
+        levels.pop(baseLayer)
+        assertEquals(listOf("page", "base"), calls)
+    }
+
+    @Test fun forgetDropsOnlyTheUnpairedLevelsOfThatOwner() {
+        val levels = PagePopLevels<Owner>()
+        val abandoned = Owner("destroyed layer")
+        val live = Owner("live layer")
+        var calls = 0
+        levels.bind(levels.push(), abandoned)
+        levels.register { calls += 100 }
+        levels.bind(levels.push(), live)
+        levels.register { calls++ }
+
+        levels.forget(abandoned)
+        levels.pop(abandoned)
+        assertEquals(0, calls)
+        levels.pop(live)
+        assertEquals(1, calls)
+        levels.pop(abandoned)
+        assertEquals(1, calls)
+    }
+
     @Test fun failedPushCancelsOnlyItsTokenAndDisposedCallbacksStayRemoved() {
         val levels = PagePopLevels<Owner>()
         val failed = levels.push()

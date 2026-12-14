@@ -31,7 +31,13 @@ import com.core.engine.DoubleBackExit
 import com.core.engine.EnginePlayerOrientation
 import com.core.engine.EnginePrefs
 import com.core.engine.EngineSessionRegistry
+import com.core.diagnostics.DiagnosticContext
+import com.core.diagnostics.DiagnosticDetails
+import com.core.diagnostics.DiagnosticTermination
+import com.core.diagnostics.Diagnostics
+import com.core.engine.EngineHostDiagnostic
 import com.core.engine.EngineStartupOverlay
+import com.core.engine.EngineWebDiagnostic
 import com.core.engine.EngineWebChromeClient
 import com.core.engine.EngineThemeColors
 import com.core.engine.LaunchContract
@@ -41,6 +47,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 import org.tvp.kirikiri2.KrDialogStyle
 
@@ -72,6 +79,9 @@ class TyranoActivity : Activity() {
     private var rpgMakerModEnabled = false
     private var rpgMakerModGameId = ""
     private val processExitScheduled = AtomicBoolean(false)
+    private var processOwnerAtCreate = 0L
+    private var diagnosticContext = DiagnosticContext()
+    private var startupFailed = false
     private var startupOverlay: EngineStartupOverlay? = null
     private var initialMainFramePending = true
     private var startupNavigationGeneration = 0L
@@ -86,13 +96,24 @@ class TyranoActivity : Activity() {
         // singleInstance 启动模式下切换游戏只走到这里：路径或行为相关 extras
         // （独立存档目录、修改器开关等）变化时整体重建，让 onCreate 按 Intent 重新解析
         val newDir = resolveGameDir(intent)
-        if (newDir.isNullOrBlank()) return // 无法解析的意图不接管当前游戏，保留原 Intent
+        val requestedDiagnostics = DiagnosticContext.fromIntent(intent)
+        if (newDir.isNullOrBlank() || isFinishing) {
+            EngineHostDiagnostic.recordAdmission(intent, rejected = true)
+            if (newDir.isNullOrBlank()) return
+        }
         val changed = newDir != gameDir || behaviorSignature(intent) != behaviorSignature(getIntent())
         val activeRootUri = getIntent().getStringExtra(LaunchContract.ROOT_URI)
         val requestedRootUri = intent.getStringExtra(LaunchContract.ROOT_URI)
         if (!changed && !activeRootUri.isNullOrBlank() && activeRootUri == requestedRootUri) {
             // Same running game re-dispatched (e.g. shortcut/update): keep its original time session.
             LaunchContract.forwardPlaytimeSession(getIntent(), intent)
+        }
+        if (!changed && !isFinishing) {
+            if (requestedDiagnostics.launchId != null && requestedDiagnostics.launchId != diagnosticContext.launchId) {
+                EngineHostDiagnostic.ENGINE_LAUNCH_CONTEXT_REUSED.record(requestedDiagnostics)
+            }
+            // Keep the active session even when an equivalent launch supplies a different root URI.
+            LaunchContract.forwardDiagnostics(getIntent(), intent)
         }
         EnginePlayerOrientation.syncOnNewIntent(this, intent, changed)
         setIntent(intent)
@@ -125,6 +146,9 @@ class TyranoActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState)
         super.onCreate(savedInstanceState)
+        processOwnerAtCreate = processOwner.incrementAndGet()
+        diagnosticContext = DiagnosticContext.fromIntent(intent)
+        Diagnostics.bindHost(diagnosticContext)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterFullscreen()
         allowExternalNetwork = if (intent.hasExtra(LaunchContract.WEB_EXTERNAL_NETWORK)) {
@@ -138,7 +162,7 @@ class TyranoActivity : Activity() {
         Log.i(TAG, "onCreate gameDir=$gameDir")
         val resolvedGameDir = gameDir
         if (resolvedGameDir.isNullOrBlank()) {
-            failLaunch(getString(R.string.engine_tyrano_empty_game_directory))
+            failLaunch(getString(R.string.engine_tyrano_empty_game_directory), EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID)
             return
         }
 
@@ -153,7 +177,7 @@ class TyranoActivity : Activity() {
             val resourcesAsar = File(File(gameRoot, "resources"), "app.asar")
             val index = File(gameRoot, "index.html")
             Log.e(TAG, "entry not found index=${index.absolutePath} app.asar=${rootAsar.absolutePath} resources/app.asar=${resourcesAsar.absolutePath} (searched subdirs: ${WEB_ENTRY_SUBDIRS.joinToString()})")
-            failLaunch(getString(R.string.engine_tyrano_entry_not_found))
+            failLaunch(getString(R.string.engine_tyrano_entry_not_found), EngineHostDiagnostic.ENGINE_ENTRY_MISSING)
             return
         }
         val contentRoot = entry.contentRoot
@@ -169,7 +193,7 @@ class TyranoActivity : Activity() {
                 asarArchive = AsarArchive(File(requireNotNull(asarPath)))
             } catch (error: Throwable) {
                 Log.e(TAG, "open asar failed", error)
-                failLaunch(getString(R.string.engine_tyrano_asar_unreadable))
+                failLaunch(getString(R.string.engine_tyrano_asar_unreadable), EngineHostDiagnostic.ENGINE_ASAR_UNREADABLE, error)
                 return
             }
         }
@@ -185,7 +209,7 @@ class TyranoActivity : Activity() {
         val saves = if (needsSaveBridge) resolveSaveDirectory(intent, gameRoot) else null
         saveDirectory = saves
         if (needsSaveBridge && !ensureWritableSaveDirectory(saves)) {
-            failLaunch(getString(R.string.engine_tyrano_unwritable_save_directory))
+            failLaunch(getString(R.string.engine_tyrano_unwritable_save_directory), EngineHostDiagnostic.ENGINE_SAVE_DIRECTORY_UNAVAILABLE)
             return
         }
         Log.i(TAG, "save directory=${saves?.absolutePath ?: "none"} scoped=${intent.getBooleanExtra(LaunchContract.SCOPED_SAVE_DIR, false)}")
@@ -238,7 +262,7 @@ class TyranoActivity : Activity() {
             }.also { it.start() }
         } catch (error: Throwable) {
             Log.e(TAG, "start local server failed", error)
-            failLaunch(getString(R.string.engine_tyrano_server_failed))
+            failLaunch(getString(R.string.engine_tyrano_server_failed), EngineHostDiagnostic.ENGINE_WEB_SERVER_START_FAILED, error)
             return
         }
 
@@ -313,7 +337,9 @@ class TyranoActivity : Activity() {
         browser.loadUrl(url)
     }
 
-    private fun failLaunch(message: String) {
+    private fun failLaunch(message: String, diagnostic: EngineHostDiagnostic, failure: Throwable? = null) {
+        startupFailed = true
+        diagnostic.record(diagnosticContext, failure?.let { DiagnosticDetails.fromException(it) } ?: DiagnosticDetails())
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         finish()
     }
@@ -412,42 +438,48 @@ class TyranoActivity : Activity() {
 
             override fun onReceivedError(
                 view: WebView?,
-                request: android.webkit.WebResourceRequest?,
+                request: WebResourceRequest?,
                 error: android.webkit.WebResourceError?,
             ) {
-                super.onReceivedError(view, request, error)
-                Log.e(TAG, "onReceivedError url=${request?.url} code=${error?.errorCode} desc=${error?.description}")
-                if (view === webView && !isFinishing && !isDestroyed && request?.isForMainFrame == true && initialMainFramePending) {
-                    initialMainFramePending = false
-                    startupOverlay?.fail(null)
+                if (!isCurrentWebView(view)) return
+                val mainFrame = request?.isForMainFrame == true
+                val initial = mainFrame && initialMainFramePending
+                EngineWebDiagnostic.network(diagnosticContext, mainFrame, initial, error?.errorCode)
+                if (initial) failStartupPresentation()
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: android.webkit.SslErrorHandler?,
+                error: android.net.http.SslError?,
+            ) {
+                super.onReceivedSslError(view, handler, error)
+                if (isCurrentWebView(view)) {
+                    EngineHostDiagnostic.ENGINE_WEB_CERTIFICATE_REJECTED.record(
+                        diagnosticContext, DiagnosticDetails(status = error?.primaryError),
+                    )
                 }
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                 if (view == null) return true
-                return handleRendererGone(view)
+                return handleRendererGone(view, detail?.didCrash() == true)
             }
 
-            @Suppress("DEPRECATION")
-            override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
-                super.onReceivedError(view, errorCode, description, failingUrl)
-                Log.e(TAG, "onReceivedError(code=$errorCode, url=$failingUrl, desc=$description)")
-            }
-
-            @Suppress("DEPRECATION")
             override fun onReceivedHttpError(
                 view: WebView?,
                 request: WebResourceRequest?,
-                errorResponse: android.webkit.WebResourceResponse?,
+                errorResponse: WebResourceResponse?,
             ) {
-                super.onReceivedHttpError(view, request, errorResponse)
-                Log.w(TAG, "onReceivedHttpError url=${request?.url} status=${errorResponse?.statusCode}")
-                if (view === webView && !isFinishing && !isDestroyed && request?.isForMainFrame == true &&
-                    initialMainFramePending && (errorResponse?.statusCode ?: 0) >= 400
-                ) {
-                    initialMainFramePending = false
-                    startupOverlay?.fail(null)
+                val status = errorResponse?.statusCode ?: return
+                if (!isCurrentWebView(view) || status < 400) return
+                val mainFrame = request?.isForMainFrame == true
+                val initial = mainFrame && initialMainFramePending
+                // The interception policy deliberately denies requests outside our allowed origins.
+                if (request?.url?.let(::isAllowedGameResource) != false) {
+                    EngineWebDiagnostic.http(diagnosticContext, mainFrame, initial, status)
                 }
+                if (initial) failStartupPresentation()
             }
 
             override fun shouldInterceptRequest(
@@ -465,15 +497,8 @@ class TyranoActivity : Activity() {
         }
         browser.webChromeClient = object : EngineWebChromeClient(this) {
             override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
-                if (consoleMessage != null) {
-                    val level = Log.INFO
-                    if (consoleMessage.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR ||
-                        consoleMessage.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.WARNING
-                    ) {
-                        Log.w(TAG, "JS[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})")
-                    } else {
-                        Log.i(TAG, "JS[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})")
-                    }
+                if (isCurrentWebView(browser)) {
+                    EngineWebDiagnostic.console(diagnosticContext, consoleMessage?.messageLevel())
                 }
                 return super.onConsoleMessage(consoleMessage)
             }
@@ -507,12 +532,27 @@ class TyranoActivity : Activity() {
         }
     }
 
-    private fun handleRendererGone(view: WebView): Boolean {
+    private fun isCurrentWebView(view: WebView?): Boolean =
+        view != null && view === webView && !isFinishing && !isDestroyed
+
+    private fun failStartupPresentation() {
+        startupFailed = true
+        initialMainFramePending = false
+        startupOverlay?.fail(null, null)
+    }
+
+    private fun handleRendererGone(view: WebView, didCrash: Boolean): Boolean {
         (view.webChromeClient as? EngineWebChromeClient)?.dismissDialogs()
         if (webView !== view) {
             (view.parent as? ViewGroup)?.removeView(view)
             runCatching { view.destroy() }
             return true
+        }
+        if (isCurrentWebView(view)) {
+            val diagnostic = if (didCrash) EngineHostDiagnostic.ENGINE_WEB_RENDERER_CRASHED
+            else EngineHostDiagnostic.ENGINE_WEB_RENDERER_RECLAIMED
+            diagnostic.record(diagnosticContext)
+            startupFailed = startupFailed || initialMainFramePending
         }
         webView = null
         (view.parent as? ViewGroup)?.removeView(view)
@@ -521,7 +561,7 @@ class TyranoActivity : Activity() {
         runCatching { inputRemap?.onDestroy() }
         inputRemap = null
         initialMainFramePending = false
-        if (!isFinishing && !isDestroyed) startupOverlay?.fail(null)
+        if (!isFinishing && !isDestroyed) startupOverlay?.fail(null, null)
         Log.e(TAG, "WebView renderer exited; rendered WebView was discarded")
         return true
     }
@@ -542,9 +582,9 @@ class TyranoActivity : Activity() {
 
     private fun finishStartupForConsumedNavigation() {
         if (!initialMainFramePending || isFinishing || isDestroyed) return
-        initialMainFramePending = false
         startupNavigationGeneration++
-        startupOverlay?.fail(null)
+        EngineHostDiagnostic.ENGINE_WEB_NAVIGATION_CONSUMED.record(diagnosticContext)
+        failStartupPresentation()
     }
 
     private fun requestStartupVisualReveal(view: WebView?) {
@@ -566,9 +606,11 @@ class TyranoActivity : Activity() {
             if (view === webView && !isFinishing && !isDestroyed && initialMainFramePending &&
                 startupNavigationGeneration == navigationGeneration
             ) {
-                initialMainFramePending = false
                 startupNavigationGeneration++
-                startupOverlay?.fail(null)
+                EngineHostDiagnostic.ENGINE_WEB_VISUAL_STATE_FAILED.record(
+                    diagnosticContext, DiagnosticDetails.fromException(error),
+                )
+                failStartupPresentation()
             }
         }
     }
@@ -677,7 +719,7 @@ class TyranoActivity : Activity() {
         try {
             TyranoStorage.write(saveDirectory, queryParam(url, "key"), queryParam(url, "data"))
         } catch (error: Throwable) {
-            Log.w(TAG, "persistTyranoPlayerSave failed url=$url", error)
+            EngineHostDiagnostic.ENGINE_SAVE_WRITE_FAILED.record(diagnosticContext, DiagnosticDetails.fromException(error))
         }
     }
 
@@ -712,6 +754,12 @@ class TyranoActivity : Activity() {
         super.finish()
         if (processExitScheduled.compareAndSet(false, true)) {
             Handler(Looper.getMainLooper()).postDelayed({
+                // Reopening during the delayed exit gives the new host ownership of this process.
+                if (processOwnerAtCreate != processOwner.get()) return@postDelayed
+                Diagnostics.recordTermination(
+                    diagnosticContext,
+                    if (startupFailed) DiagnosticTermination.STARTUP_FAILED else DiagnosticTermination.NORMAL,
+                )
                 runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
             }, PROCESS_EXIT_DELAY_MS)
         }
@@ -789,7 +837,9 @@ class TyranoActivity : Activity() {
 
     override fun onDestroy() {
         (webView?.webChromeClient as? EngineWebChromeClient)?.dismissDialogs()
-        EngineSessionRegistry.clear(this, EngineSessionRegistry.HOST_TYRANO)
+        if (processOwnerAtCreate == processOwner.get()) {
+            EngineSessionRegistry.clear(this, EngineSessionRegistry.HOST_TYRANO)
+        }
         DoubleBackExit.clear(this)
         startupOverlay?.dispose()
         startupOverlay = null
@@ -978,6 +1028,7 @@ class TyranoActivity : Activity() {
     }
 
     companion object {
+        private val processOwner = AtomicLong(0L)
         private const val TAG = "YukiTyrano"
         private const val TYRANO_HOOK_ASSET = "__tyrano__.js"
         private const val TYRANO_TAG_PATCH_ASSET = "__tyrano_tag_patch.js"

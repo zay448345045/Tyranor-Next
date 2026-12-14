@@ -1,0 +1,7 @@
+# 补丁文件必须保持 LF：被打补丁的上游源码（SDL2 解压 tar）为 LF，
+# 工作区若经 core.autocrlf 转成 CRLF，git apply 会因上下文不匹配而失败。
+*.patch -text
+
+# 补丁文件必须保持 LF：被补丁的上游源码（SDL2 解压 tar 等）为 LF，
+# 工作区若经 core.autocrlf 转成 CRLF，git apply 会因上下文不匹配而失败。
+*.patch text eol=lf

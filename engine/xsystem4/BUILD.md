@@ -8,7 +8,7 @@
 - 着色器 53 个**原样复制**入 `engine/src/main/assets/shaders/`（保留 `effects/` 子目录）。
 - **xsystem4 / libsys4 / libsndfile 源码与全部静态依赖不随主仓分发**：源码来自本账号 fork 的固定 commit，
   依赖按 SHA 校验下载到**仓库外**构建目录（默认 `${TMPDIR:-/tmp}/xsys4-build`，`--build-dir` 覆盖）。
-- 本仓库不包含 `patches/`：本次构建未对上游源码打任何补丁（见 §5 偏差与说明）。
+- Android 宿主补丁位于 `patches/0001-android-host-options.patch`。脚本在仓库外的固定基线检出上应用。
 
 主仓目录布局：
 
@@ -17,6 +17,7 @@ engine/xsystem4/
 ├── android-host/cmake/     ← 自研 find 模块：FindSDL2.cmake / FindFreetype.cmake / FindSndFile.cmake
 ├── scripts/build-xsys4.sh  ← 一键可复现构建（源码 + 依赖 + staging + 构建 + 门禁 + 入库）
 ├── licenses/               ← 随二进制分发的许可文本（§7）
+├── patches/                ← 与固定基线配套的 Android 宿主补丁
 └── BUILD.md                ← 本文档
 ```
 
@@ -26,13 +27,13 @@ engine/xsystem4/
 
 | 项 | 值 |
 | --- | --- |
-| xsystem4 fork | <https://github.com/Weiss-UltimateSavior/xsystem4> @ `46f7c253d63d7b513516f42af027419314cbf047`（`master`，含 `--encoding`；2026-11-14 基线，上一基线 `6a94a0c5…`） |
+| xsystem4 fork | <https://github.com/Weiss-UltimateSavior/xsystem4> @ `4caecfd7a524e3edc6412b962b4c28ebdaabf929`（2026-12-06 入库，上一基线 `46f7c25`） |
 | 上游 | <https://github.com/nunuhara/xsystem4>（fork 内容与其一致，不含源码改动） |
 | libsys4 fork | <https://github.com/Weiss-UltimateSavior/libsys4> @ `e2bf438d0156a2ca70fc6018fddf7c870794a2ca`（脚本 clone 到 `subprojects/libsys4` 并检出；不改 `.gitmodules`） |
 | libsndfile fork | <https://github.com/Weiss-UltimateSavior/libsndfile>，**`xsystem4` 分支**，@ `be82f4be73c77f1e759bda9dfe1625204441465a`（不在默认分支） |
 | 许可 | xsystem4 / libsys4：GPL-2.0-or-later；libsndfile：LGPL-2.1-or-later |
 
-> **修改声明**：fork 本身不承载修改；构建参数（§5）与自研 find 模块（§4）位于主仓。
+> **修改声明**。主仓提供补丁、构建参数和自研 find 模块。原始 fork 保留上游历史。
 > 壳仓库 `kichikuou/xsystem4-android` 及其 fork **未作为构建输入**，其 Kotlin / CMake / `cmake/Find*.cmake` 均未拷贝（无 LICENSE）。
 
 ---
@@ -106,7 +107,7 @@ libsys4 自身的 `find_package(libdeflate / libjpeg-turbo / WebP / PNG / FLEX /
 
 1. **顶层 `-S`**：xsystem4 fork 检出（不使用 wrapper）。`--src` 模式下脚本先 `git clone --no-hardlinks` 本地 checkout 到
    `<build-dir>/src/xsystem4` 再检出目标 commit（`--ref`，缺省固定基线），**不修改源仓库**（也不在源仓库内放置 libsys4）。
-   克隆保留 `.git`，因此上游 `git rev-parse --short HEAD` 得到检出 commit 的短哈希（本次为 `46f7c25`，`strings` 实测：`xsystem4 46f7c25`）。
+   克隆保留 `.git`，因此上游 `git rev-parse --short HEAD` 得到检出 commit 的短哈希（当前基线为 `4caecfd`）。
 2. **工具链参数**：`CMAKE_FIND_ROOT_PATH=<staging>` 并把 `CMAKE_FIND_ROOT_PATH_MODE_{LIBRARY,INCLUDE,PACKAGE}=ONLY`
    （依赖只从 staging 与 NDK sysroot 解析，避免误用宿主 `/usr`、Homebrew 头库）；公共参数见脚本 `COMMON_CMAKE_ARGS`。
 3. **`CMAKE_STAGING_PREFIX` = `CMAKE_INSTALL_PREFIX` = staging**：实测 install 落点为 `staging/lib`、`staging/include`，无路径叠加。
@@ -125,7 +126,7 @@ libsys4 自身的 `find_package(libdeflate / libjpeg-turbo / WebP / PNG / FLEX /
    cglm 0.9.2 的 `cmake_minimum_required` 为旧策略，CMake 报告 `CMP0069` 下 `INTERPROCEDURAL_OPTIMIZATION` 对 `cglm` **被忽略**（仅该静态库不做 LTO，不影响功能；已记录）。
 9. **增量 stamp**：每个依赖在 `staging/.stamps/` 记录输入指纹（tar SHA + 全部参数 + CMake 版本），一致即跳过；`--clean` 清空 `build/`、`staging/`、`third_party/`（保留 downloads 与源码克隆）。
 10. **门禁**：`build.ninja` 中必须含 `-DHAVE_LIBDEFLATE`（实测 36 处命中，libsys4 未静默回落 ZLIB）；构建树与 staging 中除 `libxsystem4.so` 外出现任何 `.so` 即报错（实测 0 个）。
-11. **未打补丁**：上游 xsystem4 / libsys4 / libsndfile / 依赖源码均未修改，`patches/` 未创建。
+11. **宿主补丁**。尊重游戏配置并提供默认共享字体回退、在读取配置后应用显式设置、支持非 ASCII AIN 路径，并在 Android 共用消息框显示有界 AIN 审计结果。libsys4 和 libsndfile 固定来源未变。
 12. **libjpeg-turbo 构建字符串固定（复现性修复）**：libjpeg-turbo 3.1.0 的 `BUILD` 缓存变量默认为 `string(TIMESTAMP "%Y%m%d")`（`CMakeLists.txt:82-83`），
     经 `src/jconfigint.h.in` 写入 `src/jcmaster.c:800` 的版本串 `libjpeg-turbo version 3.1.0 (build YYYYMMDD)`。
     **问题**：同一脚本隔天重建时 `libxsystem4.so` 的 SHA-256 随之变化（字符串由 `(build 20261017)` 变为 `(build 20261018)`，已查明为唯一文本差异），
@@ -147,9 +148,9 @@ bash engine/xsystem4/scripts/build-xsys4.sh
 # 从零重建（清空 build/ staging/ third_party/）
 bash engine/xsystem4/scripts/build-xsys4.sh --clean
 
-# 指定引擎版本（--ref 接受 commit / 分支 / tag，在 --src 克隆内解析；2026-11-14 入库即用此命令）
+# 指定引擎版本（--ref 接受 commit / 分支 / tag，在 --src 克隆内解析）
 bash engine/xsystem4/scripts/build-xsys4.sh --src /Volumes/HUAWEI-M2LITE/app/xsystem4 \
-    --ref 46f7c253d63d7b513516f42af027419314cbf047
+    --ref 4caecfd7a524e3edc6412b962b4c28ebdaabf929
 
 # 复用本地 checkout，全部输出到仓库外（审核 / 复现用）
 bash engine/xsystem4/scripts/build-xsys4.sh --src /Volumes/HUAWEI-M2LITE/app/xsystem4 \
@@ -157,7 +158,15 @@ bash engine/xsystem4/scripts/build-xsys4.sh --src /Volumes/HUAWEI-M2LITE/app/xsy
     --shaders-out "$TMPDIR/xsys4-verify/shaders" --licenses-out "$TMPDIR/xsys4-verify/licenses"
 ```
 
-脚本参数：`--build-dir` `--out` `--shaders-out` `--licenses-out` `--src` `--ref` `--sdk` `--cmake` `--ndk` `--jobs` `--clean` `--help`。
+脚本参数：`--build-dir` `--out` `--shaders-out` `--licenses-out` `--src` `--ref` `--sdk` `--cmake` `--ndk` `--jobs` `--clean` `--allow-unsynced-fork` `--help`。
+
+`--allow-unsynced-fork` 只在本地验证尚未同步到固定基线的 fork 时使用：脚本会跳过
+「fork master 是否包含目标 commit」的来源可得性校验并打印 warning，**该产物不能作为发版来源**。
+正常构建在 fork master 取不到、解析失败或未包含目标 commit 时直接终止。
+
+脚本对 `--build-dir` 加独占锁（`<build-dir>/.build.lock`，内含 PID）：同一构建目录的第二次并发运行
+会直接失败，避免两次构建共用 `<build-dir>/src` 克隆而互相重置源码。构建正常退出时锁随 `EXIT` 清理；
+异常退出（如 SIGKILL）会留下残留锁，脚本会识别「PID 已不存在」并提示删除该目录后重试。
 
 ---
 
@@ -193,8 +202,8 @@ bash engine/xsystem4/scripts/build-xsys4.sh --src /Volumes/HUAWEI-M2LITE/app/xsy
 
 | 项 | 实测值 |
 | --- | --- |
-| 体积 | **5 719 640 B（≈5.45 MiB）** |
-| SHA-256 | **`7489a041b35c234aa41a24a4b1100d19a70eb479ac21a999b60ff7997d7686c3`**（2026-11-14，xsystem4 `46f7c25`；旧值 `56a4063e…` 为 `6a94a0c` 基线，见 §10） |
+| 体积 | **5 764 128 B（≈5.50 MiB）** |
+| SHA-256 | **`15eff2d501b9dc4404da749522f24ab936b6105ba8a48adb2415ed4f6fee4f1d`**（2026-12-06，xsystem4 `4caecfd`） |
 | 构建 | Release、LTO（`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`），`-DANDROID_PLATFORM=android-26`，`c++_static` |
 | ELF | `ELF 64-bit LSB shared object, ARM aarch64, dynamically linked, stripped` |
 
@@ -212,16 +221,17 @@ bash engine/xsystem4/scripts/build-xsys4.sh --src /Volumes/HUAWEI-M2LITE/app/xsy
 ```
 
 - NEEDED 集合 = `{libm, libz, libSDL2x, libGLESv3, libdl, liblog, libc}`，**不含** `libSDL2.so` / `libcglm.so`（门禁通过）。
-- `llvm-nm -D | grep -w SDL_main` → `000000000025f1bc T SDL_main`（门禁通过）。
+- `llvm-nm -D | grep -w SDL_main` → `000000000026330c T SDL_main`（门禁通过）。
 - `llvm-readelf -l` 的 LOAD 段（3 个）：`p_align = 0x4000`（16 KB 对齐，门禁通过）：
 
 ```
-LOAD  0x000000 0x0000000000000000 0x0000000000000000 0x52b920 0x52b920 R E 0x4000
-LOAD  0x52b920 0x000000000052f920 0x000000000052f920 0x024dc0 0x0256e0 RW  0x4000
-LOAD  0x5506e0 0x00000000005586e0 0x00000000005586e0 0x0236c0 0x053734 RW  0x4000
+LOAD  0x000000 0x0000000000000000 0x0000000000000000 0x536440 0x536440 R E 0x4000
+LOAD  0x536440 0x000000000053a440 0x000000000053a440 0x024f90 0x025bc0 RW  0x4000
+LOAD  0x55b3d0 0x00000000005633d0 0x00000000005633d0 0x023798 0x053814 RW  0x4000
 ```
 
-- 版本串：`strings` 含 `xsystem4 46f7c25`（`VCS_TAG` 正确）；`strings` 含 `libjpeg-turbo version 3.1.0 (build xsys4)`（第 12 条）。
+- `strings` 含 `xsystem4 4caecfd` 与 `libjpeg-turbo version 3.1.0 (build xsys4)`（§5 第 12 条）。ELF Android 注记为 API 26、NDK r28。
+- 当前产物比 `46f7c25` 增加 44 488 B。重建输出的 53 个着色器和 24 份许可文本与本仓库逐文件一致。
 - 2026-11-14 重编（`46f7c25`）：NEEDED 集合与 SONAME 不变（`SDL_main` 为 `T`，`LOAD p_align = 0x4000` ×3，计划外 `.so` 0 个）；
   体积由 5 671 944 B 增至 5 719 640 B（+47 696 B），增量来自 `6a94a0c..46f7c25` 的 parts activity、音频元数据与 HLL 导出。
 - 2026-10-18 重建复核：NEEDED 集合 = `{libm, libz, libSDL2x, libGLESv3, libdl, liblog, libc}`（与上文一致，`SDL_main` 为 `T`，`LOAD p_align = 0x4000` ×3）；
@@ -306,7 +316,9 @@ a6b11b8c1ec7b6e6478186eb741d7e4b2bf9f224e30e1727124b9c685124f158  reign_shadow.f
 
 ## 10. 复现性记录
 
-同一基线各做两轮 `--clean` 全量构建（从零下载校验、从零编译全部依赖），**构建目录不同**：
+2026-12-06 分别在两个独立的仓库外目录使用固定版本和 Android 宿主补丁重编。两处曾从零构建本基线和依赖，补丁重编复用了各自校验过的缓存。两份补丁版产物经 `cmp` 确认逐字节一致，哈希见 §8。着色器与许可目录也逐文件一致。
+
+旧基线在不同构建目录各执行了两轮全量构建。
 
 | 轮次 | 构建目录 | 输出 | SHA-256 |
 | --- | --- | --- | --- |
@@ -334,11 +346,45 @@ a6b11b8c1ec7b6e6478186eb741d7e4b2bf9f224e30e1727124b9c685124f158  reign_shadow.f
 
 ## 11. 注意事项
 
-1. **体积**：`libxsystem4.so` 5.72 MB（strip 后；gzip -9 约 2.17 MiB，`useLegacyPackaging=true` 下 APK 增量约 2.3 MB），高于最初估算（2.5–3.5 MB）。
+1. **体积**：当前 `libxsystem4.so` 为 5.76 MB（strip 后），经 `xsystem.zip.xz` 运行库包随 APK 分发。
    如需压缩，可考虑：libwebp 只保留 decoder（`libwebpdecoder`，去 demux/mux）、确认 libsys4 对 libjpeg-turbo 的 `turbojpeg` 依赖是否可去。当前未裁剪，以保持与 §5 构建参数一致。
 2. **`--build-id=none`**：为跨构建目录逐字节可复现而加（§5-5）。若要求保留 build-id，需接受其随构建目录路径变化。
 3. **LTO**：xsystem4 与 libsys4 为 LTO；cglm（旧 cmake 策略）未 LTO，见 §5-8。
 4. **libSDL2x.so**：由 System35 构建与入库，本目录不构建它，只校验 SHA-256（`cee53fbc…`，见 `engine/xsystem35/BUILD.md`）。该库同时被 System35 与 System4 依赖，
    升级 SDL2 或改动导出符号必须回归两者（`engine/xsystem35/BUILD.md` §7 已有反向声明）。运行期 SDL 版本差异（xsystem4 上游壳用 2.30.9，本项目 2.32.10）靠真机验收覆盖。
 5. **外网依赖**：脚本在收集许可文本时会从 `www.gnu.org` 下载 `LGPL-2.0.txt`，网络异常会使整次构建以非零退出（`.so` 与 shaders 此时已生成）；`licenses/` 目录里已入库一份校验过的副本。
-6. `patches/` 目录未创建：当前基线无需对 xsystem4 / libsys4 源码打补丁，所有适配都通过构建参数与自研 find 模块完成。
+6. 固定基线使用本仓 Android 补丁。显式指定其它 `--ref` 只构建该版本的上游实现。
+
+## 12. Android 宿主接口与验收
+
+2026-12-06 核对本地 xsystem4 `46f7c25..4caecfd`、当前 Android 宿主及本地 Android 参考壳。引擎基线取指定本地仓库的干净检出，完整提交与公开 fork、上游的 `master` 一致。分发产物另应用本仓 Android 宿主补丁。Android CMake 纳入五个新增 Parts 源文件，Windows CI 的 libjpeg-turbo 调整与此构建无关。
+
+| 接口 | 核对结果 |
+| --- | --- |
+| 装载 | `NativeRuntimePack` 解压 `xsystem` 包。宿主先加载 `libSDL2x.so`，再加载 `libxsystem4.so`。SDL 通过 `SDL_main` 进入引擎。 |
+| 启动 | 游戏库可选择游戏根目录中的 INI 或 AIN。自动选择优先标准 INI，无标准 INI 时接受唯一有效的 AIN。App 统一下发存档目录并与存档管理共用解析。 |
+| 字体与设置 | 编码与常规字体未显式配置时读取游戏配置。单游戏高级设置可设置 TTC/OTC 字面编号、FNL 字库、字宽缩放、比例字宽、RSM/JSON、跳字延迟和文本日志。显式参数在 `.xsys4rc` 之后应用。 |
+| 手册 | `0x8000` 回调打开手册，显示网页标题和返回栏。可读取游戏目录内的本地资源。用户点按的 HTTP(S) 外链由系统浏览器打开。 |
+| 诊断 | `--audit` 独立进程扫描 AIN 指令和内置调用，用 SDL 共用弹窗展示报告。检查不启动游戏逻辑，也不创建存档目录或游戏时长。文本日志写入 `libsys4` Logcat。 |
+| 存档迁移 | 能读取且唯一的旧壳 `.xsystem4/<GameName>/<SaveFolder>` 在启动前合并一次。同名目标和旧源保留。无法直接访问原壳目录时，可在存档管理选择复制到共享存储的旧游戏目录或原名的存档子目录。 |
+| 游戏脚本 | 新增 PartsEngine、ReignEngine、SystemService 和 VM 功能在原生层处理。Android arm64 的 CPU 品牌名通常回落到架构名，厂商名为空，CPUID 签名与标志为 0。 |
+
+PartsEngine 内部 `XPE` 序列化由 v7 升至 v9。新版拒绝包含旧 LayoutBox sprite 的记录，旧运行库也拒绝 v9。业务影响取决于游戏是否在存档中保存这类记录。宿主仍使用原有存档位置，分发库保留上游的读取行为。
+
+### 上游基线的初次验证记录
+
+下列记录对应未应用宿主补丁的 `4caecfd`，旧产物 SHA-256 为 `4bc929d73d96f692c80dab4afb9a9420ee0c696fbf1dd57695432e5205a20456`。
+
+- `:app:assembleDebug` 通过。解包实际 APK 的 `assets/engine-runtime/xsystem.zip.xz`，确认 System35、System4 和 SDL2 共享运行库共三份文件均与仓库源文件逐字节一致。三份库均由运行库包分发。
+- `:engine:testDebugUnitTest --tests 'com.core.xsys4.*' :app:testDebugUnitTest --tests '*Xs4*'` 共 138 例通过。另有 1 例依赖大小写敏感文件系统，在本机按测试条件跳过。三语言字符串和构建脚本语法检查通过。
+- `:app:lintDebug` 通过。`:engine:lintDebug` 报告 54 个存量错误，首项为 SDL BLE 手柄的 `MissingPermission`。两份报告经 `tools/check-lint-diff.py --base HEAD` 核对，改动源码为 0 个错误。
+- 联想小新 Pad Pro 12.7（TB375FC、Android 16 / API 36、arm64、Mali-G615、4 KB 页）安装独立 Debug 包 `com.tyranor.next.xsys4check`。游戏库扫描识别上游 `test/Run/test.ain` 与测试 ini，经「启动游戏」解压运行库并进入 `SDL_main`。设备库的 SHA-256 与该轮产物一致。独立存档目录已创建，上游测试程序共 262 项断言通过并退出，返回游戏库。引擎页显示 `xsystem4-4caecfd`。
+- 设备冒烟使用上游 VM 测试程序。商业游戏、真实旧存档、新增 PartsEngine 等脚本功能、首帧揭层、手册与 SDL 弹窗逐项交互，以及 System35 / ONS 真机共存仍待验收。
+
+### Android 宿主补丁验收
+
+- 仓库外两个构建目录重编的 arm64 运行库逐字节一致。新库保留 `SDL_main`、SONAME、原有动态依赖集合与 16 KB 段对齐，APK 运行库包中的三份文件与仓库源文件逐字节一致。
+- Debug APK 构建通过。System4 和字体导入相关 JVM 测试通过 136 项，1 项按文件系统条件跳过。三语言资源、宿主脚本语法和改动范围 lint 检查通过。App lint 通过，Engine lint 仍有 54 个存量错误，改动源码为 0 个错误。
+- 在联想 TB375FC（Android 16 / API 36、arm64、Mali-G615）使用独立 Debug 包。游戏库识别上游 AIN 夹具，分别从非 ASCII 名称的 AIN 及显式选择的非标准 INI 启动，VM 262 项断言均通过。独立审计进程读取当前选中的 `Other.ini`，显示报告，确认后返回设置页。
+- 设备验证手册标题、跨 `Manual/` 的同游戏目录跳页。存档管理从共享存储导入测试夹具，确认目标同名文件未被覆盖、已读文件完成复制、旧源文件保留。
+- 真机使用测试夹具。商业游戏兼容性、旧壳私有目录的自动发现、真实存档内容读写、新字体视觉效果及外部浏览器交互仍需对应样本验收。

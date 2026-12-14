@@ -321,8 +321,8 @@ certutil -hashfile libartemis-<ver>.so SHA256     # 若命中 Vorbis 修复范�
 #### 6. 长期架构演进与 Hook 技术退场策略
 
 1. **闭源技术债务现状**：官方 Artemis 闭源内核（当前保留 V1 / V2 / V6）存在 `CStage` 内存偏移反编译硬编码、版本白名单多处同步及 Vorbis 解码内存修补等固有包袱，维护成本随版本裂变而升高。
-2. **Clean 内核替代路线**：项目主导开发的自研开源内核 `libartemis-clean.so` 走独立 `ArtemisActivityClean` 路径，避免了对 `CStage` 偏移、PLT hook 与 Vorbis SHA 派生表的依赖；其共用画质滤镜接入待 [artemis-compat PR #11](https://github.com/Weiss-UltimateSavior/artemis-compat/pull/11) 合并后落地（与 `docs/graphics-filters.md` 一致）。
-3. **退场与交接机制**：待 `artemis-compat` 上游分支合并且 Clean 内核通过实机游戏全量验证后，Clean 内核将作为官方推荐默认引擎。官方闭源内核 Hook 降级为旧作品兼容兜底，不再登记新衍生官方内核，实现从二进制 Hook 方案向无侵入标准路线的安全退场。
+2. **Clean 内核替代路线**：项目主导开发的自研开源内核 `libartemis-clean.so` 经独立的 `ArtemisActivityClean` 启动。自研内核直接呈现 GLES 舞台，尚未提供供宿主执行共用滤镜链的阶段帧 ABI。现有接入范围见[共用画质滤镜链](graphics-filters.md)。
+3. **退场与交接机制**：计划在阶段帧 ABI 接入且自研内核完成实机兼容性验证后评估默认引擎切换。官方闭源内核 Hook 用于兼容旧作品。
 
 
 ---

@@ -45,7 +45,7 @@ fun String.asBuildConfigString(): String =
  * 应用版本名：发版唯一需要手改的版本字段（issue #79）。
  * versionCode 由它推导，杜绝“只改 versionName、忘记递增 versionCode”。
  */
-val appVersionName = "1.76"
+val appVersionName = "1.80"
 
 /**
  * versionName -> versionCode 映射：major*1_000_000 + minor*1_000 + patch。
@@ -97,6 +97,10 @@ val bundledNativePluginAssetsDir = layout.buildDirectory.dir("generated/assets/n
 val bundledAssetTemporaryDir = layout.buildDirectory.dir("tmp/xz")
 val bundledNativePluginEngineIds = listOf("kirikiroid2", "ons", "artemis")
 val engineRuntimeLibraryDir = rootProject.layout.projectDirectory.dir("engine/src/main/jniLibs/arm64-v8a")
+val repositoryDirectory = rootProject.layout.projectDirectory
+val siglusRuntimeDirectory = providers.environmentVariable("SIGLUS_RUNTIME_DIR")
+    .map(repositoryDirectory::dir)
+    .orElse(repositoryDirectory.dir("build/siglus-runtime"))
 val bundledEngineRuntimeContainerDir = layout.buildDirectory.dir("generated/engine-runtime-containers")
 val bundledEngineRuntimeAssetsDir = layout.buildDirectory.dir("generated/assets/engine-runtime")
 // 随包但首启才解压的大体积运行库：(packId, 库文件名) 与 NativeRuntimePack 的分片常量一一对应。
@@ -209,15 +213,19 @@ val packageBundledNativePlugins by tasks.registering {
     dependsOn(bundledNativePluginAssetTasks)
 }
 
-// 分片清单是唯一事实源：先校验列出的 .so 确实存在于 jniLibs，再让暂存任务打包。
+val engineRuntimePackDirectories = bundledEngineRuntimePacks.keys.associateWith { packId ->
+    if (packId == "siglus") siglusRuntimeDirectory else providers.provider { engineRuntimeLibraryDir }
+}
+
+// 先校验列出的 .so 确实存在于对应的输入目录，再让暂存任务打包。
 // 这样直接调用 package<Pack>RuntimePack 也会在缺库时以清晰消息失败，而不是静默产出缺库 zip。
 val bundledEngineRuntimeSourceVerificationTasks = bundledEngineRuntimePacks.mapValues { (packId, libraries) ->
     tasks.register<VerifyEngineRuntimePack>("verify${packId.replaceFirstChar { it.uppercase() }}RuntimePackSources") {
         group = "native plugins"
-        description = "Verifies the $packId engine runtime pack lists existing jniLibs sources."
+        description = "Verifies the $packId engine runtime pack lists existing library sources."
         this.packId.set(packId)
         libraryNames.set(libraries)
-        libraryDirectory.set(engineRuntimeLibraryDir)
+        libraryDirectory.set(engineRuntimePackDirectories.getValue(packId))
     }
 }
 
@@ -226,7 +234,7 @@ val bundledEngineRuntimeContainerTasks = bundledEngineRuntimePacks.mapValues { (
         group = "native plugins"
         description = "Stages the $packId engine runtime libraries as an uncompressed zip container."
         dependsOn(bundledEngineRuntimeSourceVerificationTasks.getValue(packId))
-        from(engineRuntimeLibraryDir) { include(libraries) }
+        from(engineRuntimePackDirectories.getValue(packId)) { include(libraries) }
         destinationDirectory.set(bundledEngineRuntimeContainerDir)
         archiveFileName.set("$packId.zip")
         entryCompression = ZipEntryCompression.STORED
@@ -243,9 +251,9 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
         dependsOn(bundledEngineRuntimeContainerTasks.getValue(packId))
         this.packId.set(packId)
         libraryNames.set(libraries)
-        libraryDirectory.set(engineRuntimeLibraryDir)
+        libraryDirectory.set(engineRuntimePackDirectories.getValue(packId))
         containerFile.set(bundledEngineRuntimeContainerDir.map { it.file("$packId.zip") })
-        if (packId == "siglus" || packId == "sena") {
+        if (packId in setOf("siglus", "sena", "cmvs")) {
             dynamicSymbolTool.set(androidComponents.sdkComponents.ndkDirectory.map { ndk ->
                 val prebuilt = ndk.dir("toolchains/llvm/prebuilt")
                 val tools = prebuilt.asFile.listFiles().orEmpty().flatMap { host ->
@@ -257,6 +265,7 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
             })
         }
         if (packId == "siglus") {
+            provenanceFile.set(siglusRuntimeDirectory.map { it.file("siglus-provenance.json") })
             // All symbols resolved by siglus_bridge.cpp and games_bridge.cpp.
             requiredDynamicSymbols.set(listOf(
                 "siglus_android_init_context",
@@ -291,6 +300,10 @@ val bundledEngineRuntimeContainerVerificationTasks = bundledEngineRuntimePacks.m
                 "game_fb_title",
                 "game_fb_close",
             ))
+        } else if (packId == "cmvs") {
+            provenanceFile.set(engineRuntimeLibraryDir.file("libcmvs_android.provenance.json"))
+            // The loader resolves onCreate. android-activity calls the Rust entry point.
+            requiredDynamicSymbols.set(listOf("ANativeActivity_onCreate", "android_main"))
         } else if (packId == "sena") {
             // Required symbols used by sena_bridge.cpp. Provenance checks the upstream ABI and artifacts.
             requiredDynamicSymbols.set(listOf(
@@ -387,11 +400,11 @@ val checkHardcodedUiStrings by tasks.registering(Exec::class) {
 android {
     namespace = "com.tyranor.next"
     testBuildType = ethornellTestBuildType
-    ndkVersion = "28.0.13004108"
-    // miuix 0.9.2 传递依赖要求 compileSdk 37（本地平台为 android-37.0）
+    ndkVersion = libs.versions.androidNdk.get()
+    buildToolsVersion = libs.versions.androidBuildTools.get()
     compileSdk {
-        version = release(37) {
-            minorApiLevel = 0
+        version = release(libs.versions.androidCompileSdk.get().toInt()) {
+            minorApiLevel = libs.versions.androidCompileSdkMinor.get().toInt()
         }
     }
     defaultConfig {

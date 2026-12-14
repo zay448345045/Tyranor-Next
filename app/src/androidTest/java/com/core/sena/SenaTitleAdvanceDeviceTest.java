@@ -66,6 +66,7 @@ public final class SenaTitleAdvanceDeviceTest {
             assertEquals(sample.getPath(), EngineSessionRegistry.currentGame(app, HOST));
             hostPid = hostPid(app);
             assertTrue(hostPid > 0 && hostPid != Process.myPid());
+            SenaDeviceAcceptance.awaitStartupReveal(automation, hostPid);
             waitVisible(automation, app, hostPid);
 
             DisplayMetrics metrics = app.getResources().getDisplayMetrics();

@@ -18,6 +18,7 @@ public final class EngineSurfaceStartupController implements SurfaceHolder.Callb
         void attachToWindow();
         void reveal();
         void fail(CharSequence message);
+        default void fail(CharSequence message, EngineHostDiagnostic diagnostic) { fail(message); }
         void dispose();
         boolean isLoading();
     }
@@ -132,7 +133,8 @@ public final class EngineSurfaceStartupController implements SurfaceHolder.Callb
                 @Override public void onFailure(EngineSurfaceReadyProbe.Failure failure) {
                     Log.w("EngineStartup", "surface startup failed host="
                             + activity.getClass().getSimpleName() + " reason=" + failure);
-                    if (overlay != null && overlay.isLoading()) overlay.fail("");
+                    if (overlay == null || !overlay.isLoading()) return;
+                    overlay.fail("", EngineHostDiagnostic.surfaceFailure(failure));
                 }
             });
         }

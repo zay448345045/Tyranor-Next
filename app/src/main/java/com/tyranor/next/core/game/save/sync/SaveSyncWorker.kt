@@ -1,5 +1,7 @@
 package com.tyranor.next.core.game.save.sync
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -41,6 +43,7 @@ class SaveSyncWorker(context: Context, parameters: WorkerParameters) : Coroutine
                 return Result.success()
             }
             if (SaveSyncWorkPolicy.fallbackAttemptsExhausted(fallback, runAttemptCount)) {
+                AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "FALLBACK", "RETRIES_EXHAUSTED", count = runAttemptCount)
                 // Persisted sessions remain available to the next foreground or manual schedule.
                 removeFallbackState(stateStore, fallbackStateKey, id.toString())
                 // A terminal failed predecessor would also fail an already queued successor.
@@ -112,6 +115,7 @@ class SaveSyncWorker(context: Context, parameters: WorkerParameters) : Coroutine
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "WRITE_OUTCOME", error = failure)
                 Log.w(TAG, "Fallback outcome persistence failed", failure)
                 return failForFallbackState(report, stateStore, workerId)
             }
@@ -127,6 +131,7 @@ class SaveSyncWorker(context: Context, parameters: WorkerParameters) : Coroutine
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
+                    AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "SCHEDULE", error = failure)
                     Log.w(TAG, "Fallback work scheduling failed", failure)
                     return failForFallbackState(report, stateStore, workerId)
                 }
@@ -241,6 +246,7 @@ class SaveSyncWorker(context: Context, parameters: WorkerParameters) : Coroutine
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "LOAD_STATE", error = failure)
             Log.w(TAG, "Fallback state could not be loaded", failure)
             null
         }
@@ -256,6 +262,7 @@ class SaveSyncWorker(context: Context, parameters: WorkerParameters) : Coroutine
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "WRITE_STATE", error = failure)
             Log.w(TAG, "Fallback state could not be saved", failure)
             false
         }
@@ -268,6 +275,7 @@ class SaveSyncWorker(context: Context, parameters: WorkerParameters) : Coroutine
             try {
                 stateStore.remove(workerId, owner)
             } catch (failure: Exception) {
+                AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "REMOVE_STATE", error = failure)
                 Log.w(TAG, "Fallback state could not be removed", failure)
             }
         }

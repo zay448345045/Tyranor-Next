@@ -3,10 +3,15 @@ package com.tyranor.next.core.settings
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.DataInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 
 /** Bounded, write-once font import shared by private and external font stores. */
 internal object ImmutableFontImport {
+    enum class Format { OUTLINE, FNL }
+
     const val MAX_BYTES = 64L * 1024 * 1024
     private val EXTENSIONS = setOf("ttf", "ttc", "otf", "otc")
 
@@ -17,10 +22,12 @@ internal object ImmutableFontImport {
         checkCancelled: () -> Unit = {
             if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
         },
+        format: Format = Format.OUTLINE,
         validate: (File) -> Boolean = { true },
     ): String? {
         val extension = displayName.substringAfterLast('.').lowercase(Locale.ROOT)
-        if (extension !in EXTENSIONS) return null
+        val allowed = if (format == Format.FNL) extension == "fnl" else extension in EXTENSIONS
+        if (!allowed) return null
         checkCancelled()
         if (!directory.isDirectory && !directory.mkdirs()) return null
         // Never open a provider-controlled name: each unreferenced staging file is exclusively ours.
@@ -51,13 +58,7 @@ internal object ImmutableFontImport {
                 }
             } ?: return null
             checkCancelled()
-            val signature = target.inputStream().use { source ->
-                val bytes = ByteArray(4)
-                if (source.read(bytes) != bytes.size) return null
-                bytes
-            }
-            if (!signature.contentEquals(byteArrayOf(0, 1, 0, 0)) &&
-                String(signature, Charsets.US_ASCII) !in setOf("OTTO", "ttcf", "true", "typ1")) return null
+            if (!hasSignature(target, format)) return null
             if (!validate(target)) return null
             checkCancelled()
             complete = true
@@ -66,4 +67,21 @@ internal object ImmutableFontImport {
             if (!complete) target.delete()
         }
     }
+
+    private fun hasSignature(target: File, format: Format): Boolean = DataInputStream(target.inputStream()).use { source ->
+        val headerLength = if (format == Format.FNL) 20 else 4
+        if (target.length() < headerLength) return@use false
+        val header = ByteArray(headerLength)
+        source.readFully(header)
+        if (format == Format.FNL) {
+            val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val indexSize = buffer.getInt(12)
+            val fontCount = buffer.getInt(16)
+            return@use buffer.getInt(0) == 0x00414e46 && indexSize in 4..(target.length() - 16).toInt() &&
+                fontCount in 1..(indexSize - 4) / 4
+        }
+        header.contentEquals(byteArrayOf(0, 1, 0, 0)) ||
+            String(header, Charsets.US_ASCII) in setOf("OTTO", "ttcf", "true", "typ1")
+    }
+
 }

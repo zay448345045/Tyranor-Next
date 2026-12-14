@@ -1,5 +1,7 @@
 package com.core.siglus;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -131,6 +133,7 @@ public final class SiglusActivity extends AppCompatActivity implements
     private int stageSizeRequest;
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, savedInstanceState);
         super.onCreate(savedInstanceState);
 
@@ -152,7 +155,7 @@ public final class SiglusActivity extends AppCompatActivity implements
             }
             @Override public void onFailure(EngineSurfaceReadyProbe.Failure failure) {
                 if (!destroying && !filterMode && loadingOverlay != null)
-                    loadingOverlay.fail(null);
+                    loadingOverlay.fail(null, EngineHostDiagnostic.surfaceFailure(failure));
             }
         });
 
@@ -162,6 +165,7 @@ public final class SiglusActivity extends AppCompatActivity implements
                 getIntent().getStringExtra(LaunchContract.PROJECT_ROOT),
                 getIntent().getStringExtra(LaunchContract.GAME_DIR));
         if (gameRoot == null || gameRoot.trim().isEmpty()) {
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
             Toast.makeText(this, uiString(R.string.engine_siglus_missing_game_dir),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -172,6 +176,7 @@ public final class SiglusActivity extends AppCompatActivity implements
 
         // 运行库已由启动编排解压到应用私有目录；缺失说明安装包不完整或解压失败。
         if (!NativeSiglus.prepareEngineLibrary(this)) {
+            EngineHostDiagnostic.ENGINE_LIBRARY_UNAVAILABLE.record(this);
             Toast.makeText(this, uiString(R.string.engine_siglus_init_failed),
                     Toast.LENGTH_LONG).show();
             finish();
@@ -185,6 +190,7 @@ public final class SiglusActivity extends AppCompatActivity implements
                     engineCreating = false;
                     if (!success) {
                         Log.e(TAG, "Engine creation failed");
+                        if (!cancelled) EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED.record(SiglusActivity.this);
                         failInitialization();
                         return;
                     }
@@ -215,7 +221,12 @@ public final class SiglusActivity extends AppCompatActivity implements
                 }
                 @Override public void onStepped(int status, boolean imeNeeded, int[] area) {
                     if (status > 0) { stopFrameLoop(); finish(); return; }
-                    if (status < 0) { faulted = true; stopFrameLoop(); return; }
+                    if (status < 0) {
+                        EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED.record(SiglusActivity.this, new DiagnosticDetails(status));
+                        faulted = true;
+                        stopFrameLoop();
+                        return;
+                    }
                     if (resumed) updateImeState(imeNeeded, area);
                 }
                 @Override public void onBlocked() {
@@ -227,6 +238,7 @@ public final class SiglusActivity extends AppCompatActivity implements
                     // and normal completion resumes without a lifecycle callback.
                 }
                 @Override public void onFailure(RuntimeException failure) {
+                    EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED.record(SiglusActivity.this, DiagnosticDetails.fromException(failure));
                     Log.e(TAG, "Engine owner operation failed", failure);
                     faulted = true;
                     stopFrameLoop();
@@ -240,6 +252,7 @@ public final class SiglusActivity extends AppCompatActivity implements
                 engine = directEngine;
             }
         } catch (RuntimeException failure) {
+            EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED.record(this, DiagnosticDetails.fromException(failure));
             Log.e(TAG, "Engine owner unavailable", failure);
             finish();
             return;
@@ -292,6 +305,7 @@ public final class SiglusActivity extends AppCompatActivity implements
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        EngineHostDiagnostic.recordAdmission(intent, true);
         // singleInstance：游戏运行中再次收到启动请求时不叠加新引擎实例。
         Toast.makeText(this, uiString(R.string.engine_another_game_running),
                 Toast.LENGTH_SHORT).show();
@@ -622,6 +636,7 @@ public final class SiglusActivity extends AppCompatActivity implements
     }
 
     private void pausePresentation(SiglusGraphicsProxy failed) {
+        EngineHostDiagnostic.ENGINE_GRAPHICS_PRESENTATION_FALLBACK.record(this);
         Log.e(TAG, "Graphics owner unavailable; keeping the VM and private producer owned");
         proxyFailed = true;
         surfaceReady = false;

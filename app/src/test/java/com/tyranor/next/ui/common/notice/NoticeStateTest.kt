@@ -271,6 +271,53 @@ class NoticeStateTest {
         assertNull(clock.at)
     }
 
+    @Test fun sameWindowPageSwitchKeepsTheSlotForNewNotices() {
+        val a = show("A")
+        clock.advance(350)
+        // 进入「关于」：已显示满 350ms 的提示由同一个槽位收尾
+        state.onSameWindowPageChanged()
+        assertTrue(state.exiting)
+        assertSame(root, state.drawing)
+        state.finishExit(draw)
+        assertNull(state.displayed)
+        // 换页后仍有可绘制槽位：新提示不再退回系统 Toast
+        assertTrue(state.canPresent)
+        val b = show("B")
+        assertTrue(owns(root, b.id, false))
+        clock.advance(2000)
+        assertTrue(state.exiting)
+        assertTrue(fallbacks.isEmpty())
+    }
+
+    @Test fun shortNoticeCarriesIntoThePushedPageOnTheSameSlot() {
+        val a = show("A")
+        clock.advance(349)
+        state.onSameWindowPageChanged()
+        // 不足 350ms：不淡出，留在原槽位跟到新页面继续显示（总时长不变）
+        assertFalse(state.exiting)
+        assertTrue(owns(root, a.id, false))
+        assertTrue(state.canPresent)
+        val b = show("B")
+        assertTrue(owns(root, b.id, false))
+        state.onSameWindowPageChanged()
+        assertTrue(owns(root, b.id, false))
+        assertTrue(fallbacks.isEmpty())
+    }
+
+    @Test fun returningFromAboutDismissesAnAgedNotice() {
+        val a = show("A")
+        state.onSameWindowPageChanged()
+        // 刚发出就换页：不淡出，跟到新页面
+        assertFalse(state.exiting)
+        assertTrue(owns(root, a.id, false))
+        clock.advance(350)
+        state.onSameWindowPageChanged()
+        // 关于页显示满 350ms 的提示在返回时收尾，槽位继续由当前窗口提供。
+        assertTrue(state.exiting)
+        assertSame(root, state.drawing)
+        assertTrue(fallbacks.isEmpty())
+    }
+
     private class FakeClock : NoticeClock {
         private var time = 0L
         var wakes = 0

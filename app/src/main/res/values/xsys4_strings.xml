@@ -1,0 +1,23 @@
+<resources>
+    <string name="engine_settings_xsys4_game_config">跟随游戏配置</string>
+    <string name="engine_settings_xsys4_advanced">System4 高级设置</string>
+    <string name="engine_settings_xsys4_gothic_index">黑体字面索引</string>
+    <string name="engine_settings_xsys4_mincho_index">明朝体字面索引</string>
+    <string name="engine_settings_xsys4_face_hint">适用于所选 TTC 或 OTC 字体。首个字面的索引为 0。</string>
+    <string name="engine_settings_xsys4_fnl">FNL 字库</string>
+    <string name="engine_settings_xsys4_fnl_error">无法导入此 FNL 字库</string>
+    <string name="engine_settings_xsys4_font_scale">字宽缩放</string>
+    <string name="engine_settings_xsys4_font_scale_hint">输入缩放倍数。1.0 为原始宽度，绝对值至少为 0.01。</string>
+    <string name="engine_settings_xsys4_proportional">比例字宽</string>
+    <string name="engine_settings_xsys4_save_format">续玩存档格式</string>
+    <string name="engine_settings_xsys4_custom_delay">自定义跳字延迟</string>
+    <string name="engine_settings_xsys4_custom_delay_hint">输入毫秒数。0 表示不延迟。</string>
+    <string name="engine_settings_xsys4_use_skip_preset">使用跳字预设</string>
+    <string name="engine_settings_xsys4_echo">将游戏文本输出到调试日志</string>
+    <string name="engine_settings_xsys4_audit">检查 AIN 兼容性</string>
+    <string name="engine_settings_xsys4_audit_description">通过当前启动文件检查指令和脚本调用。</string>
+    <string name="save_xsys4_legacy_title">导入旧版 System4 存档</string>
+    <string name="save_xsys4_legacy_summary">选择旧版存档文件夹或包含它的游戏目录。复制到共享存储时保留存档文件夹名，同名文件会保留。</string>
+    <string name="save_xsys4_legacy_result">已导入 %1$d 个存档，保留 %2$d 个同名文件</string>
+    <string name="save_xsys4_legacy_empty">未找到可导入的 System4 存档</string>
+</resources>

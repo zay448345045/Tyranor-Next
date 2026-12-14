@@ -1,5 +1,9 @@
 package com.tyranor.runtime.systemnnn;
 
+import com.core.engine.EngineHostDiagnostic;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.diagnostics.DiagnosticContext;
+import com.core.diagnostics.Diagnostics;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.SurfaceTexture;
@@ -120,6 +124,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     };
 
     @Override public void onCreate(Bundle saved) {
+        // Concurrent player tasks share this process; a process crash has no single launch owner.
+        Diagnostics.bindHost(new DiagnosticContext("SYSTEMNNN"));
         EnginePlayerOrientation.lockOnCreate(this, saved);
         super.onCreate(saved);
         uiContext=EngineUiText.localizedContext(this);
@@ -171,26 +177,31 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         String sourceUri=i.getStringExtra(LaunchContract.ROOT_URI);
         if(!LaunchContract.RUNTIME_MODULE_ACTION.equals(i.getAction())||
             path==null||path.trim().isEmpty()){
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
             returnToLibrary(R.string.engine_systemnnn_host_open_failed,R.string.engine_systemnnn_host_launch_path_missing);
             return;
         }
         if(i.getIntExtra(LaunchContract.RUNTIME_MODULE_PROTOCOL_VERSION,LaunchContract.RUNTIME_MODULE_VERSION)!=LaunchContract.RUNTIME_MODULE_VERSION){
+            EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED.record(this);
             returnToLibrary(R.string.engine_systemnnn_host_protocol_unsupported,R.string.engine_systemnnn_host_check_versions);
             return;
         }
         try{
             File input=new File(path);
             if(!input.isAbsolute()){
+                EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
                 returnToLibrary(R.string.engine_systemnnn_host_open_failed,R.string.engine_systemnnn_host_path_not_absolute);
                 return;
             }
             game=input.getCanonicalFile();
         }catch(IOException|SecurityException e){
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this,DiagnosticDetails.fromException(e));
             Log.w("SystemNNN","Unable to resolve the game path",e);
             returnToLibrary(R.string.engine_systemnnn_host_open_failed,R.string.engine_systemnnn_host_unreadable_directory);
             return;
         }
         if(!SystemNnnHost.canOpen(game)){
+            EngineHostDiagnostic.ENGINE_ENTRY_MISSING.record(this);
             returnToLibrary(R.string.engine_systemnnn_host_open_failed,R.string.engine_systemnnn_host_marker_missing);
             return;
         }
@@ -218,12 +229,14 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
             }
             legacySource=legacyIdentity();
         }catch(IOException|SecurityException e){
+            EngineHostDiagnostic.ENGINE_SAVE_DIRECTORY_UNAVAILABLE.record(this,DiagnosticDetails.fromException(e));
             Log.w("SystemNNN","Unable to open the save directory",e);
             returnToLibrary(R.string.engine_systemnnn_host_save_directory_failed,R.string.engine_systemnnn_host_check_save_access);
             return;
         }
         try{NativeGame.load(this);}
         catch(IOException|LinkageError e){
+            EngineHostDiagnostic.ENGINE_LIBRARY_UNAVAILABLE.record(this,DiagnosticDetails.fromException(e));
             Log.w("SystemNNN","Unable to load the runtime pack",e);
             returnToLibrary(R.string.engine_systemnnn_host_game_interrupted,R.string.engine_systemnnn_host_check_versions);
             return;
@@ -268,7 +281,7 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
         try{playerTask=SystemNnnHost.registerPlayerTask(this,game,sourceUri);}
         catch(IOException|RuntimeException e){android.util.Log.w("SystemNNN","Unable to register player task",e);}
         try{runner=new GameRunner(uiContext,game,legacySource,saves,getFilesDir(),preferences,userPreferences,settings,
-            fullscreen,analyzeExecutable,debugMode,this);}
+            fullscreen,analyzeExecutable,debugMode,DiagnosticContext.fromIntent(getIntent()),this);}
         catch(RuntimeException|Error e){closePlayerTask();throw e;}
         GameRunner surfaceOwner=runner;
         screen.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
@@ -1938,7 +1951,8 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     @Override public void progressCorrupt(long generation){runOnUiThread(()->{
         GameRunner owner=runner;
         if(isDestroyed()||isFinishing()||owner==null||!startupGeneration.fail(generation))return;
-        if(startupOverlay!=null&&startupOverlay.isLoading())startupOverlay.fail(null);
+        EngineHostDiagnostic.ENGINE_SAVE_RECOVERY_REQUIRED.record(this);
+        if(startupOverlay!=null&&startupOverlay.isLoading())startupOverlay.fail(null,null);
         Dialog dialog=KrDialogStyle.createDialog(this,text(R.string.engine_systemnnn_host_progress_corrupt),
             text(R.string.engine_systemnnn_host_progress_recovery_hint),null,
             new String[]{text(R.string.engine_systemnnn_host_progress_recover),text(R.string.engine_systemnnn_host_back)},
@@ -1951,8 +1965,13 @@ public final class PlayerActivity extends Activity implements GameRunner.Listene
     @Override public void error(Throwable reason,long generation) { runOnUiThread(() -> {
         if (!startupGeneration.fail(generation)) return;
         if (isDestroyed() || isFinishing()) return;
+        if(!(reason instanceof SystemNnnHost.SaveBusyException)){
+            EngineHostDiagnostic diagnostic=runner!=null&&runner.initialized()
+                ?EngineHostDiagnostic.ENGINE_NATIVE_RUNTIME_FAILED:EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED;
+            diagnostic.record(this,DiagnosticDetails.fromException(reason));
+        }
         if(startupOverlay!=null&&startupOverlay.isLoading())
-            startupOverlay.fail(null);
+            startupOverlay.fail(null,null);
         if(returningToTitle){returningToTitle=false;titlePrevious=null;closeOriginalPanel(false);}
         String detail=reason.getMessage();
         if(detail!=null&&detail.contains("EXT_START_UNRESOLVED")){

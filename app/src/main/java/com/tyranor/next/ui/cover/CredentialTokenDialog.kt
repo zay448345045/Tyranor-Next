@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.cover
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.LocalIndication
@@ -43,8 +45,6 @@ import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.theme.SecondaryTextColor
 import com.tyranor.next.ui.common.AppAlertDialog
 import com.tyranor.next.ui.common.AppSearchField
-import com.tyranor.next.ui.common.DialogTextButton
-import com.tyranor.next.ui.common.LocalDialogExit
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.ExpandVisibility
@@ -164,9 +164,10 @@ internal fun CredentialTokenDialog(
 
     AppAlertDialog(
         // 验证/清空期间（busy）遮罩点击/返回键与取消钮一致禁用（门禁四面之一，等待语义见
-        // dismissButton 段注释，BK-56）
+        // BK-56）
         onDismissRequest = { if (!busy) onDismiss() },
         dismissEnabled = !busy,
+        textScrollEnabled = true,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -254,50 +255,25 @@ internal fun CredentialTokenDialog(
                 }
             }
         },
-        confirmButton = {
-            DialogTextButton(
-                text = stringResource(R.string.common_confirm),
-                enabled = !busy,
-                onClick = { confirm() },
-            )
-        },
-        dismissButton = {
-            // 等待语义（BK-56 注释固化）：验证/清空期间（busy）取消钮与遮罩/返回一致禁用
-            // （confirmButton 同禁）——底层校验为阻塞 IO、单请求最坏 ~35s（connect 15s +
-            // read 20s，HttpJson 超时），无中途取消途径；保持与状态写入弹窗（PlayStatusDialog
-            // 写入期同口径）一致，防半保存状态。非忙碌期间纯取消恒可用；已存凭据时并列
-            // 提供「清空」。仅以已存凭据判定：未保存的输入不再把「取消」漂移成「清空」、
-            // 也不会误清已存凭据。
-            DialogTextButton(
-                text = stringResource(R.string.common_cancel),
-                enabled = !busy,
-                onClick = onDismiss,
-            )
+        actions = buildList {
+            // 验证和清空期间，按钮与遮罩/返回键一起禁用。
+            add(DialogActionButton(stringResource(R.string.common_confirm), DialogActionRole.Primary, enabled = !busy) { confirm() })
             if (hasStored) {
-                // 清空为异步 IO 操作：剥离 LocalDialogExit，避免提前播放退场后在 80ms 恢复可见闪回
-                CompositionLocalProvider(LocalDialogExit provides null) {
-                    DialogTextButton(
-                        text = stringResource(R.string.auth_token_clear),
-                        enabled = !busy,
-                        // 破坏性动作用 error 色（DialogTextButton 约定；改动即对齐）
-                        contentColor = MaterialTheme.colorScheme.error,
-                        onClick = {
-                            if (busy) return@DialogTextButton
-                            clearing = true
-                            // clear 内部持有 storeLock 并写 prefs：下沉 IO，避免与在途 Keystore
-                            // 解密/加密操作争持锁时阻塞主线程
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) { clearCredential(context) }
-                                    onDismiss()
-                                } finally {
-                                    clearing = false
-                                }
-                            }
-                        },
-                    )
-                }
+                // 清空在 IO 完成后才关闭弹窗。
+                add(DialogActionButton(stringResource(R.string.auth_token_clear), DialogActionRole.Danger, enabled = !busy) {
+                    if (busy) return@DialogActionButton
+                    clearing = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { clearCredential(context) }
+                            onDismiss()
+                        } finally {
+                            clearing = false
+                        }
+                    }
+                })
             }
+            add(DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel, enabled = !busy, onClick = onDismiss))
         },
     )
 }

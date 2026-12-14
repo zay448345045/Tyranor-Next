@@ -1,5 +1,7 @@
 package com.tyranor.next.core.game.save.sync
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import com.tyranor.next.core.engine.EngineType
 import com.tyranor.next.core.game.model.ScanGame
@@ -25,6 +27,10 @@ import java.util.concurrent.ConcurrentHashMap
 class SaveSyncService internal constructor(
     private val root: File,
     private val environment: SaveSyncEnvironment,
+    private val recordSyncFailure: (stage: String, code: SaveSyncError, status: Int?, count: Int?) -> Unit =
+        { stage, code, status, count ->
+            AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, stage, code.name, status = status, count = count)
+        },
 ) {
     constructor(context: Context) : this(File(context.applicationContext.noBackupFilesDir, "save_sync"),
         AndroidSaveSyncEnvironment(context.applicationContext))
@@ -270,7 +276,22 @@ class SaveSyncService internal constructor(
         }
     }
 
-    suspend fun activateVersion(game: ScanGame, id: String, discardPrevious: Boolean = false): SaveActivationResult = withContext(Dispatchers.IO) {
+    suspend fun activateVersion(game: ScanGame, id: String, discardPrevious: Boolean = false): SaveActivationResult =
+        AppDiagnostics.observeFailure(AppDiagnosticOperation.WEB_DAV, "ACTIVATE_VERSION", reason = { failure ->
+            errorCode(failure).takeUnless { it in EXPECTED_SYNC_STOPS }?.name
+        }) {
+            activateVersionChecked(game, id, discardPrevious).also { result ->
+                if (result == SaveActivationResult.METADATA_PENDING) {
+                    AppDiagnostics.record(AppDiagnosticOperation.WEB_DAV, "ACTIVATE_VERSION", result.name, warning = true)
+                }
+            }
+        }
+
+    private suspend fun activateVersionChecked(
+        game: ScanGame,
+        id: String,
+        discardPrevious: Boolean,
+    ): SaveActivationResult = withContext(Dispatchers.IO) {
         SaveSyncLocks.versions(game.uri) {
             val directoryKey = environment.activeKey(game)
             SaveSyncLocks.active(directoryKey) {
@@ -647,44 +668,46 @@ class SaveSyncService internal constructor(
     }
 
     suspend fun syncAll(direction: SaveSyncDirection, excludedUris: Set<String> = emptySet()): SaveSyncReport = withContext(Dispatchers.IO) {
-        requireEnabled()
-        // Validate once before walking the library. No archive transfer is needed for unchanged games.
-        val config = environment.config()
-        val generation = environment.generation()
-        if (!config.configured) throw SaveSyncException(SaveSyncError.NOT_CONFIGURED)
         var report = SaveSyncReport()
-        val keys = LinkedHashMap<String, MutableList<ScanGame>>()
-        for (game in environment.games()) {
-            currentCoroutineContext().ensureActive()
+        reportSyncOutcome("SYNC_ALL", partialReport = { report }) {
             requireEnabled()
-            // Engines without a usable file-save interface have no cloud identity to reserve.
-            // Supported games with temporarily unavailable storage must still participate.
-            if (!supportsSyncIdentity(game)) continue
-            try {
-                val remoteKey = remoteKeyForConflict(game)
-                if (remoteKey != null) keys.getOrPut(remoteKey) { ArrayList() }.add(game)
-                else if (environment.available(game)) throw SaveSyncException(SaveSyncError.SAVE_UNAVAILABLE)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (game.uri !in excludedUris) {
-                    report += SaveSyncReport(failures = listOf(SaveSyncFailure(game.title, errorCode(failure), game.uri)))
-                }
-            }
-        }
-        environment.openClient(config).use { client ->
-            for ((_, games) in keys) for (game in games) {
+            // Validate once before walking the library. No archive transfer is needed for unchanged games.
+            val config = environment.config()
+            val generation = environment.generation()
+            if (!config.configured) throw SaveSyncException(SaveSyncError.NOT_CONFIGURED)
+            val keys = LinkedHashMap<String, MutableList<ScanGame>>()
+            for (game in environment.games()) {
                 currentCoroutineContext().ensureActive()
                 requireEnabled()
-                if (game.uri in excludedUris) continue
-                report += if (games.size > 1) {
-                    SaveSyncReport(failures = listOf(SaveSyncFailure(game.title, SaveSyncError.IDENTITY_CONFLICT, game.uri)))
-                } else if (canTransferRuntimeSave(game)) {
-                    syncOne(game, direction, config, client, expectedGeneration = generation)
-                } else SaveSyncReport()
+                // Engines without a usable file-save interface have no cloud identity to reserve.
+                // Supported games with temporarily unavailable storage must still participate.
+                if (!supportsSyncIdentity(game)) continue
+                try {
+                    val remoteKey = remoteKeyForConflict(game)
+                    if (remoteKey != null) keys.getOrPut(remoteKey) { ArrayList() }.add(game)
+                    else if (environment.available(game)) throw SaveSyncException(SaveSyncError.SAVE_UNAVAILABLE)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (game.uri !in excludedUris) {
+                        report += SaveSyncReport(failures = listOf(SaveSyncFailure(game.title, errorCode(failure), game.uri)))
+                    }
+                }
             }
+            environment.openClient(config).use { client ->
+                for ((_, games) in keys) for (game in games) {
+                    currentCoroutineContext().ensureActive()
+                    requireEnabled()
+                    if (game.uri in excludedUris) continue
+                    report += if (games.size > 1) {
+                        SaveSyncReport(failures = listOf(SaveSyncFailure(game.title, SaveSyncError.IDENTITY_CONFLICT, game.uri)))
+                    } else if (canTransferRuntimeSave(game)) {
+                        syncOne(game, direction, config, client, expectedGeneration = generation)
+                    } else SaveSyncReport()
+                }
+            }
+            report
         }
-        report
     }
 
     suspend fun syncGame(game: ScanGame, direction: SaveSyncDirection): SaveSyncReport =
@@ -698,12 +721,40 @@ class SaveSyncService internal constructor(
         expectedContentHash: String? = null,
         isCurrent: () -> Boolean,
     ): SaveSyncReport = withContext(Dispatchers.IO) {
-        requireEnabled()
-        val config = environment.config()
-        val generation = environment.generation()
-        if (!config.configured) throw SaveSyncException(SaveSyncError.NOT_CONFIGURED)
-        environment.openClient(config)
-            .use { syncOne(game, direction, config, it, isCurrent, expectedActiveKey, expectedContentHash, generation) }
+        reportSyncOutcome("SYNC_GAME") {
+            requireEnabled()
+            val config = environment.config()
+            val generation = environment.generation()
+            if (!config.configured) throw SaveSyncException(SaveSyncError.NOT_CONFIGURED)
+            environment.openClient(config)
+                .use { syncOne(game, direction, config, it, isCurrent, expectedActiveKey, expectedContentHash, generation) }
+        }
+    }
+
+    private inline fun reportSyncOutcome(
+        stage: String,
+        partialReport: () -> SaveSyncReport? = { null },
+        action: () -> SaveSyncReport,
+    ): SaveSyncReport {
+        var completedReport: SaveSyncReport? = null
+        try {
+            return action().also { completedReport = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val code = errorCode(failure)
+            if (code !in EXPECTED_SYNC_STOPS) {
+                runCatching { recordSyncFailure(stage, code, (failure as? SaveSyncException)?.status, null) }
+            }
+            throw failure
+        } finally {
+            // 只选一个汇总：正常返回用完整结果，中断则保留已完成子项的真实失败。
+            (completedReport ?: partialReport())?.failures?.groupingBy { it.error }?.eachCount()?.forEach { (code, count) ->
+                if (code !in EXPECTED_SYNC_STOPS) {
+                    runCatching { recordSyncFailure(stage, code, null, count) }
+                }
+            }
+        }
     }
 
     private suspend fun syncOne(
@@ -1490,6 +1541,7 @@ class SaveSyncService internal constructor(
     private fun temporaryZip(): File = SaveSyncTemporaryFiles.create("save_sync_", ".zip", environment.cacheDirectory)
 
     companion object {
+        private val EXPECTED_SYNC_STOPS = setOf(SaveSyncError.DISABLED, SaveSyncError.NOT_CONFIGURED, SaveSyncError.GAME_RUNNING)
         private const val RUNTIME_IDENTITY_KEY = "runtimeSaveIdentity"
         private const val RUNTIME_CONFIRMATION_TTL_NANOS = 10L * 60L * 1_000_000_000L
         private const val CLEANUP_LOCK_WAIT_MS = 5_000L

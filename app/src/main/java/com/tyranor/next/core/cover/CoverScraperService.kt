@@ -1,5 +1,7 @@
 package com.tyranor.next.core.cover
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -60,6 +62,15 @@ object CoverScraperService {
         context: Context,
         games: List<ScanGame>,
         onCoverUpdated: suspend (original: ScanGame, updated: ScanGame) -> Unit = { _, _ -> },
+    ): CoverScrapeResult = scrapeGames(context, games, onCoverUpdated) { code, count ->
+        AppDiagnostics.record(AppDiagnosticOperation.COVER, "BATCH_SOURCE", code.name, count = count)
+    }
+
+    internal suspend fun scrapeGames(
+        context: Context,
+        games: List<ScanGame>,
+        onCoverUpdated: suspend (original: ScanGame, updated: ScanGame) -> Unit,
+        recordSourceError: (CoverErrorCode, Int) -> Unit,
     ): CoverScrapeResult {
         val onlyMissing = AppSettingsStore.isCoverScraperOnlyMissing(context)
         val sources = AppSettingsStore.getCoverScraperSourceOrder(context)
@@ -68,48 +79,60 @@ object CoverScraperService {
         var updatedCount = 0
         var skippedCount = 0
         var failedCount = 0
+        val sourceErrors = mutableMapOf<CoverErrorCode, Int>()
 
-        val updatedGames = games.map { game ->
-            coroutineContext.ensureActive()
-            // 图标兜底的产物不算「已有封面」：先剥离再探测本地封面，之后在线来源仍可替换它
-            val base = if (Xs4IconCover.isIconCoverUri(game.coverUri)) game.copy(coverUri = null) else game
-            val local = runCatchingCancellable { EngineScanner.applyLocalCover(context, base) }.getOrDefault(base)
-            val updated = if (keepsLocalCover(onlyMissing, local.coverUri)) {
-                if (local.coverUri != game.coverUri) updatedCount++ else skippedCount++
-                local
-            } else {
-                val scraped = sources.firstNotNullOfOrNull { source ->
-                    coroutineContext.ensureActive()
-                    runCatchingCancellable { scrapeWithSource(context, local.copy(coverUri = null), source) }.getOrNull()
-                        ?.asCoverOnlyUpdateFrom(local)
-                }
-                if (scraped != null && !scraped.coverUri.isNullOrBlank()) {
-                    updatedCount++
-                    scraped
+        try {
+            val updatedGames = games.map { game ->
+                coroutineContext.ensureActive()
+                // 图标兜底的产物不算「已有封面」：先剥离再探测本地封面，之后在线来源仍可替换它
+                val base = if (Xs4IconCover.isIconCoverUri(game.coverUri)) game.copy(coverUri = null) else game
+                val local = runCatchingCancellable { EngineScanner.applyLocalCover(context, base) }.getOrDefault(base)
+                val updated = if (keepsLocalCover(onlyMissing, local.coverUri)) {
+                    if (local.coverUri != game.coverUri) updatedCount++ else skippedCount++
+                    local
                 } else {
-                    // 本地与在线来源都没有封面，才由 XSYS4 图标兜底；仍无封面时保留原游戏（含原图标）
-                    val resolved = applyXs4IconCover(context, local).takeIf { !it.coverUri.isNullOrBlank() } ?: game
-                    if (resolved.coverUri != game.coverUri) {
-                        updatedCount++
-                    } else if (sources.isEmpty()) {
-                        skippedCount++
-                    } else {
-                        failedCount++
+                    val scraped = sources.firstNotNullOfOrNull { source ->
+                        coroutineContext.ensureActive()
+                        runCatchingCancellable { scrapeWithSource(context, local.copy(coverUri = null), source) }
+                            .onFailure { failure ->
+                                val code = failure.toCoverErrorCode()
+                                sourceErrors[code] = (sourceErrors[code] ?: 0) + 1
+                            }
+                            .getOrNull()?.asCoverOnlyUpdateFrom(local)
                     }
-                    resolved
+                    if (scraped != null && !scraped.coverUri.isNullOrBlank()) {
+                        updatedCount++
+                        scraped
+                    } else {
+                        // 本地与在线来源都没有封面，才由 XSYS4 图标兜底；仍无封面时保留原游戏（含原图标）
+                        val resolved = applyXs4IconCover(context, local).takeIf { !it.coverUri.isNullOrBlank() } ?: game
+                        if (resolved.coverUri != game.coverUri) {
+                            updatedCount++
+                        } else if (sources.isEmpty()) {
+                            skippedCount++
+                        } else {
+                            failedCount++
+                        }
+                        resolved
+                    }
                 }
+                // 封面或 VNDB/Bangumi/Hikarinagi/NextMoe 元数据任一变化都要回调持久化（仅元数据变化时封面 URI 可能不变）
+                if (updated.coverUri != game.coverUri || updated.coverSource != game.coverSource ||
+                    updated.vndbId != game.vndbId || updated.bangumiId != game.bangumiId ||
+                    updated.hikarinagiId != game.hikarinagiId || updated.nextmoeId != game.nextmoeId ||
+                    updated.metadataTitle != game.metadataTitle
+                ) {
+                    onCoverUpdated(game, updated)
+                }
+                updated
             }
-            // 封面或 VNDB/Bangumi/Hikarinagi/NextMoe 元数据任一变化都要回调持久化（仅元数据变化时封面 URI 可能不变）
-            if (updated.coverUri != game.coverUri || updated.coverSource != game.coverSource ||
-                updated.vndbId != game.vndbId || updated.bangumiId != game.bangumiId ||
-                updated.hikarinagiId != game.hikarinagiId || updated.nextmoeId != game.nextmoeId ||
-                updated.metadataTitle != game.metadataTitle
-            ) {
-                onCoverUpdated(game, updated)
+            return CoverScrapeResult(updatedGames, updatedCount, skippedCount, failedCount)
+        } finally {
+            // 取消或持久化回调中断时，仍汇总此前已捕获的来源故障；不把中断自身算作来源失败。
+            sourceErrors.forEach { (code, count) ->
+                runCatching { recordSourceError(code, count) }
             }
-            updated
         }
-        return CoverScrapeResult(updatedGames, updatedCount, skippedCount, failedCount)
     }
 
     /** XSYS4 图标兜底（调用方须已确认本地与在线来源都无封面）；用户已有封面不覆盖，不写游戏目录。 */
@@ -144,7 +167,7 @@ object CoverScraperService {
         }
             .fold(
                 onSuccess = { CoverSearchResult.Success(it) },
-                onFailure = { failure -> CoverSearchResult.Failure(failure.toCoverErrorCode()) },
+                onFailure = { failure -> coverFailure("SEARCH", failure) },
             )
     }
 
@@ -168,8 +191,15 @@ object CoverScraperService {
         return runCatchingCancellable { searchWorkCoversWithSource(context, source, work, limit) }
             .fold(
                 onSuccess = { CoverSearchResult.Success(it) },
-                onFailure = { failure -> CoverSearchResult.Failure(failure.toCoverErrorCode()) },
+                onFailure = { failure -> coverFailure("DETAIL", failure) },
             )
+    }
+
+    private fun coverFailure(stage: String, failure: Throwable): CoverSearchResult.Failure {
+        val code = failure.toCoverErrorCode()
+        if (failure !is CoverSearchException) Log.w(TAG, "cover source request failed", failure)
+        AppDiagnostics.record(AppDiagnosticOperation.COVER, stage, code.name)
+        return CoverSearchResult.Failure(code)
     }
 
     private fun searchWorkCoversWithSource(
@@ -295,7 +325,7 @@ object CoverScraperService {
             AppSettingsStore.COVER_SOURCE_HIKARINAGI -> HikarinagiCoverSource.searchCandidates(context, keyword, limit, requireCover)
             // 条目绑定搜索（requireCover=false）下 Bangumi 不丢弃无封面条目：绑定只消费
             // 条目 id 与标题（与 Hikarinagi 分支的 requireCover 透传一致）
-            AppSettingsStore.COVER_SOURCE_BANGUMI -> BangumiCoverService.searchCandidates(keyword, limit, requireCover)
+            AppSettingsStore.COVER_SOURCE_BANGUMI -> BangumiCoverService.searchCandidates(keyword, limit, requireCover, context)
             AppSettingsStore.COVER_SOURCE_STEAM -> SteamCoverSource.searchCandidates(keyword, limit)
             AppSettingsStore.COVER_SOURCE_VNDB -> VndbCoverService.searchCandidates(context, keyword, limit).map {
                 CoverSearchCandidate(
@@ -522,16 +552,8 @@ private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
 
 private const val TAG = "CoverScraper"
 
-/**
- * 来源异常 → 错误码：已类型化的失败直接用其错误码，未预期的异常收敛为
- * [CoverErrorCode.UNKNOWN] 并把原始异常打进日志（core 不外泄技术细节给 UI）。
- */
-private fun Throwable.toCoverErrorCode(): CoverErrorCode {
-    val known = this as? CoverSearchException
-    if (known != null) return known.error
-    Log.w(TAG, "cover source request failed", this)
-    return CoverErrorCode.UNKNOWN
-}
+private fun Throwable.toCoverErrorCode(): CoverErrorCode =
+    (this as? CoverSearchException)?.error ?: CoverErrorCode.UNKNOWN
 
 /**
  * 批量刮削对单个游戏的分支判定（纯函数，JVM 可测）：仅「只补缺失」且本地已有封面时保留本地封面，

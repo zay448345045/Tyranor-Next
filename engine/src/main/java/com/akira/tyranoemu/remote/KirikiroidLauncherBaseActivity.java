@@ -1,5 +1,6 @@
 package com.akira.tyranoemu.remote;
 
+import com.core.engine.EngineHostDiagnostic;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
@@ -92,6 +93,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
 
     @Override
     public void onCreate(Bundle bundle) {
+        EngineHostDiagnostic.bind(this);
         EnginePlayerOrientation.lockOnCreate(this, bundle);
         doSetSystemUiVisibility();
         NativeBridge.configureSafMirror(
@@ -116,6 +118,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         if (path != null && path.length() != 0) {
             requestGameLaunch(path, false);
         } else {
+            EngineHostDiagnostic.ENGINE_GAME_DIRECTORY_INVALID.record(this);
             finish();
         }
     }
@@ -663,6 +666,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         recordBridgeDiagnostic("initialize=" + initialized + " library=" + gameLibrary);
         Log.i(TAG, "native initialize result=" + initialized + " so=" + gameLibrary);
         if (!initialized) {
+            EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED.record(this);
             Log.e(TAG, "native bridge initialization failed; skip KRKR hook setup");
             return;
         }
@@ -840,7 +844,7 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
     private void showLaunchFailure(String message) {
         runOnUiThread(() -> {
             if (destroyed || isFinishing() || mask == null) return;
-            if (mask != null) mask.fail(message);
+            mask.fail(message, !nativeBridgeInitialized ? null : EngineHostDiagnostic.ENGINE_NATIVE_INITIALIZATION_FAILED);
         });
     }
 
@@ -917,7 +921,9 @@ public abstract class KirikiroidLauncherBaseActivity extends KR2Activity {
         if (oldIntent == null || intent == null) return;
         String oldPath = oldIntent.getStringExtra(LaunchContract.PATH);
         String newPath = intent.getStringExtra(LaunchContract.PATH);
-        if (newPath != null && !newPath.equals(oldPath)) {
+        boolean rejected = newPath != null && !newPath.equals(oldPath);
+        EngineHostDiagnostic.recordAdmission(intent, rejected);
+        if (rejected) {
             Toast.makeText(this, uiString(R.string.engine_another_game_running), Toast.LENGTH_SHORT).show();
         }
     }

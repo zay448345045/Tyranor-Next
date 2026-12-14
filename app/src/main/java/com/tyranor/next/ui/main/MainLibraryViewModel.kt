@@ -20,6 +20,8 @@ import com.tyranor.next.core.game.save.sync.SaveSyncError
 import com.tyranor.next.core.game.save.sync.SaveSyncException
 import com.tyranor.next.core.settings.AppSettingsStore
 import com.tyranor.next.ui.cover.coverErrorMessage
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -73,15 +75,39 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
     @Volatile
     private var activeSearchRequest: SearchRequest? = null
 
+    /**
+     * 被忙碌（扫描/刮削）拒绝的补扫请求，或扫描命令失败后的重试标记。由 VM 在扫描命令完成
+     * 或刮削结束时重试，不依赖 UI 组合层轮询；ViewModel 被清理（进程结束或主界面退出）时
+     * 最多丢失这一次补扫。
+     */
+    private val pendingRescan = AtomicBoolean(false)
+    private val pendingRescanFailures = AtomicInteger(0)
+
+    /** 串行化扫描受理与补扫领取：UI（Main）与命令完成/刮削结束（IO）都可能进入。 */
+    private val scanGate = Any()
+
+    /**
+     * 最近一次受理扫描的 revision（初值 NO_ACTIVE_SCAN）。扫描完成后保留，用于迟到发布/
+     * 异常的归属判断；revision 单调递增，陈旧值不会误匹配。
+     */
+    private val activeScanRevision = AtomicLong(NO_ACTIVE_SCAN)
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             for (command in commands) {
                 try {
                     command.action()
+                    // 扫描命令成功完成才清零失败计数，连续失败才能累积到上限。
+                    if (command.resetsScanFailures) pendingRescanFailures.set(0)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (throwable: Throwable) {
                     Log.e(TAG, "Library persistence command failed", throwable)
+                    // 扫描命令失败：恢复待补扫并有限重试，避免发布失败后补扫静默丢失。
+                    if (command.finishesScan) {
+                        pendingRescanFailures.incrementAndGet()
+                        pendingRescan.set(true)
+                    }
                 } finally {
                     // 发布失败也不能杀死 FIFO 队列协程，否则后续所有命令（扫描/删除/搜索）全部停摆。
                     try {
@@ -90,7 +116,17 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
                         throw cancelled
                     } catch (throwable: Throwable) {
                         Log.e(TAG, "Publish storage snapshot failed", throwable)
+                        // 归属检查与清理放在同一临界区：避免两步之间受理新扫描后被误清。
+                        if (command.finishesScan) {
+                            synchronized(scanGate) {
+                                if (activeScanRevision.get() == command.revision) {
+                                    _uiState.update { it.copy(scanning = false) }
+                                }
+                            }
+                        }
                     }
+                    // 扫描命令完成（成功或失败）后，若期间有被拒的补扫请求且当前空闲，补发一次。
+                    if (command.finishesScan) retryPendingRescan()
                 }
             }
         }
@@ -133,6 +169,8 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             var handledEventId = 0L
             CoverScrapeTaskManager.state.collect { task ->
+                // 刮削结束：若期间有被拒的补扫请求，按实时状态补发一次。
+                if (!task.running) retryPendingRescan()
                 if (task.running || task.eventId == 0L || task.eventId == handledEventId) return@collect
                 handledEventId = task.eventId
                 // 结果已被其它界面（封面刮削设置页）确认消费时仍须同步最新库快照，仅压制重复弹窗提示
@@ -362,15 +400,53 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
         return true
     }
 
-    /** 扫描放在 viewModelScope/FIFO 队列中，离开游戏页或 Activity 重建时不会由页面 Scope 取消。 */
+    /**
+     * 扫描放在 viewModelScope/FIFO 队列中，离开游戏页或 Activity 重建时不会由页面 Scope 取消。
+     * 扫描或封面刮削进行中时拒绝请求并登记待补扫，由 VM 在当前任务结束后自动补发；
+     * 页面只发一次请求，无需轮询或处理返回值。
+     */
     fun scanLibrary() {
-        if (_uiState.value.scanning || CoverScrapeTaskManager.state.value.running) return
-        val revision = stateRevision.incrementAndGet()
-        _uiState.update { it.copy(scanning = true) }
-        enqueuePersistence(revision = revision, finishesScan = true) {
-            if (GameLibraryFacade.loadRoots(appContext).isNotEmpty()) {
-                EngineScanner.rescanLibrary(appContext)
+        synchronized(scanGate) {
+            if (!MainLibraryStateReducer.acceptsScanRequest(_uiState.value, CoverScrapeTaskManager.state.value.running)) {
+                // 忙碌被拒：登记待补扫，由扫描命令完成或刮削结束事件重试（不依赖 UI 组合层轮询）。
+                pendingRescan.set(true)
+                return
             }
+            pendingRescan.set(false)
+            val revision = stateRevision.incrementAndGet()
+            activeScanRevision.set(revision)
+            _uiState.update { it.copy(scanning = true) }
+            enqueuePersistence(revision = revision, finishesScan = true) {
+                if (GameLibraryFacade.loadRoots(appContext).isNotEmpty()) {
+                    EngineScanner.rescanLibrary(appContext)
+                }
+            }
+        }
+    }
+
+    /** 扫描命令完成或刮削结束后尝试补发被拒的补扫；仍忙碌时保持登记。 */
+    private fun retryPendingRescan() {
+        synchronized(scanGate) {
+            // 命令循环（IO）与刮削结束事件（Main）可能并发触发：先原子领取，避免重复补发。
+            if (!pendingRescan.compareAndSet(true, false)) return
+            if (pendingRescanFailures.get() > MAX_PENDING_RESCAN_RETRIES) {
+                pendingRescanFailures.set(0)
+                Log.w(TAG, "Pending rescan dropped after repeated failures")
+                return
+            }
+            if (!MainLibraryStateReducer.shouldRetryPendingRescan(
+                    // CAS 已领取：此处 pending 恒真，用显式 true 表达「本次已持有请求」。
+                    pending = true,
+                    scanning = _uiState.value.scanning,
+                    scrapeRunning = CoverScrapeTaskManager.state.value.running,
+                )
+            ) {
+                // 仍忙碌：恢复登记，等当前任务结束事件再试。
+                pendingRescan.set(true)
+                return
+            }
+            // 被拒时 scanLibrary 会重新登记，等待下个任务结束事件。
+            scanLibrary()
         }
     }
 
@@ -402,9 +478,10 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private fun enqueuePersistence(
         revision: Long,
         finishesScan: Boolean = false,
+        resetsScanFailures: Boolean = finishesScan,
         action: suspend () -> Unit,
     ) {
-        check(commands.trySend(PersistenceCommand(revision, finishesScan, action)).isSuccess)
+        check(commands.trySend(PersistenceCommand(revision, finishesScan, resetsScanFailures, action)).isSuccess)
     }
 
     private suspend fun publishStorageSnapshot(commandRevision: Long, finishesScan: Boolean) {
@@ -425,7 +502,7 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
         // 引擎确认可能等待并发写完成，期间门面缓存可能更新或因写失败而回源。
         if (commandRevision == stateRevision.get() && GameLibraryFacade.loadGames(appContext) !== games) {
-            enqueuePersistence(commandRevision, finishesScan) { }
+            enqueuePersistence(commandRevision, finishesScan, resetsScanFailures = false) { }
             return
         }
         _uiState.update { current ->
@@ -433,7 +510,7 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
                 MainLibraryStateReducer.acceptStorageSnapshot(
                     current, games, normalizedRecent, quick, finishesScan, confirmedEngines,
                 )
-            } else if (finishesScan) {
+            } else if (finishesScan && activeScanRevision.get() == commandRevision) {
                 current.copy(scanning = false)
             } else {
                 current
@@ -481,11 +558,17 @@ class MainLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private data class PersistenceCommand(
         val revision: Long,
         val finishesScan: Boolean,
+        /** 是否代表一次真正执行过的扫描（补发布用的空命令不算），用于失败计数清零。 */
+        val resetsScanFailures: Boolean = finishesScan,
         val action: suspend () -> Unit,
     )
 
     companion object {
         private const val TAG = "MainLibraryVM"
+        /** 扫描命令持续失败时，待补扫最多自动重试的次数（避免无限循环）。 */
+        private const val MAX_PENDING_RESCAN_RETRIES = 3
+        /** 没有扫描持有 scanning 状态。 */
+        private const val NO_ACTIVE_SCAN = -1L
         private const val SEARCH_DEBOUNCE_MS = 150L
     }
 }
@@ -572,6 +655,14 @@ internal object MainLibraryStateReducer {
         searchHitUris = state.searchHitUris?.takeIf { sameSearchTitles(state.games, games) },
         confirmedEngineTypes = confirmedEngineTypes,
     )
+
+    /** 全量扫描与封面刮削互斥：任一进行中都不受理新的扫描请求。 */
+    fun acceptsScanRequest(state: MainLibraryUiState, scrapeRunning: Boolean): Boolean =
+        !state.scanning && !scrapeRunning
+
+    /** 被拒的补扫是否应在当前状态下重试（扫描与刮削都空闲才补发）。 */
+    fun shouldRetryPendingRescan(pending: Boolean, scanning: Boolean, scrapeRunning: Boolean): Boolean =
+        pending && !scanning && !scrapeRunning
 
     fun acceptGames(state: MainLibraryUiState, games: List<ScanGame>): MainLibraryUiState {
         // 刮削结果可能在清除记录落库之前拍下快照；游玩时间由后续库快照校准。

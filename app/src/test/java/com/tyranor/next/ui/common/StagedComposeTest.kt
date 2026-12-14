@@ -107,4 +107,124 @@ class StagedComposeTest {
         val staged = StagedCompose.forPage(3, enter = null, foregroundThrough = 2)
         for (group in 0..3) assertTrue(staged.isVisible(group))
     }
+
+    /**
+     * 应用设置的实际取值（`foregroundThrough = 5`、`deferredForeground = 2`）：交接窗口里首屏末尾两组
+     * 在首帧之后同一帧组合，屏外组仍从原第 1 帧起一帧一组。
+     */
+    @Test fun thePushHandoffBatchesTheDeferredFirstScreenGroupsOnTheNextFrame() = runTest {
+        val staged = StagedCompose.forPage(
+            last = 9,
+            enter = PageEnter(initial = 0f),
+            foregroundThrough = 5,
+            deferredForeground = 2,
+            handoffOpen = { true },
+        )
+        val clock = BroadcastFrameClock()
+        val reveal = launch(clock) { staged.revealGroups() }
+        runCurrent()
+        // 首帧：只有首屏前 3 组；首屏末尾两组与屏外组都没来
+        for (order in 1..3) assertTrue("order=$order is on the first frame", staged.isVisible(order))
+        for (order in 4..9) assertFalse("order=$order must wait", staged.isVisible(order))
+        // 交接窗口第 1 帧：首屏第 4、5 组与屏外第 6 组
+        clock.sendFrame(16_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(4))
+        assertTrue(staged.isVisible(5))
+        assertTrue(staged.isVisible(6))
+        assertFalse(staged.isVisible(7))
+        // 之后仍逐帧补屏外组
+        clock.sendFrame(32_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(5))
+        assertTrue(staged.isVisible(7))
+        assertFalse(staged.isVisible(8))
+        // 首屏已齐：屏外组回到原来的一帧一组
+        clock.sendFrame(48_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(8))
+        assertFalse(staged.isVisible(9))
+        clock.sendFrame(64_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(9))
+        reveal.join()
+    }
+
+    /** 交接窗口在首帧之后、交接待补组还没排到之前就关了：仍缺的首屏组当帧一次放行，不留半截首屏。 */
+    @Test fun closingTheHandoffEarlyReleasesTheMissingFirstScreenGroupsAtOnce() = runTest {
+        var open = true
+        val staged = StagedCompose.forPage(
+            last = 9,
+            enter = PageEnter(initial = 0f),
+            foregroundThrough = 5,
+            deferredForeground = 2,
+            handoffOpen = { open },
+        )
+        val clock = BroadcastFrameClock()
+        val reveal = launch(clock) { staged.revealGroups() }
+        runCurrent()
+        assertFalse(staged.isVisible(4))
+        assertFalse(staged.isVisible(5))
+        // 返回 / 首次布局超时 / 取消：窗口在帧回调之外关闭
+        open = false
+        assertTrue("the first screen must be ready before the frame callback", staged.isVisible(4))
+        assertTrue(staged.isVisible(5))
+        assertFalse(staged.isVisible(6))
+        clock.sendFrame(16_000_000L)
+        runCurrent()
+        assertTrue("the whole first screen must land in this frame", staged.isVisible(4))
+        assertTrue(staged.isVisible(5))
+        // 屏外组不受影响，照旧从第 1 帧起一帧一组
+        assertTrue(staged.isVisible(6))
+        assertFalse(staged.isVisible(7))
+        clock.sendFrame(32_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(7))
+        assertFalse(staged.isVisible(8))
+        clock.sendFrame(48_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(8))
+        clock.sendFrame(64_000_000L)
+        runCurrent()
+        assertTrue(staged.isVisible(9))
+        reveal.join()
+    }
+
+    /** 判据在创建时已经关（返回 / 首次布局超时 / 无动画 / 取消）：首屏照旧一次组合完，与不传完全一样。 */
+    @Test fun aHandoffWindowClosedAtCreationKeepsTheFirstFrameWhole() {
+        val staged = StagedCompose.forPage(
+            last = 9,
+            enter = PageEnter(initial = 0f),
+            foregroundThrough = 5,
+            deferredForeground = 2,
+            handoffOpen = { false },
+        )
+        for (order in 1..5) assertTrue("order=$order is on the first screen", staged.isVisible(order))
+        for (order in 6..9) assertFalse("order=$order is below the fold", staged.isVisible(order))
+    }
+
+    /** 没有交接窗口（独立 Activity 的窗口入场 / 应用内其它页面）：推迟参数不起作用。 */
+    @Test fun withoutAHandoffWindowTheFirstScreenIsComposedInOneGo() {
+        val staged = StagedCompose.forPage(
+            last = 9,
+            enter = PageEnter(initial = 0f),
+            foregroundThrough = 5,
+            deferredForeground = 2,
+            handoffOpen = null,
+        )
+        for (order in 1..5) assertTrue("order=$order is on the first screen", staged.isVisible(order))
+        for (order in 6..9) assertFalse("order=$order is below the fold", staged.isVisible(order))
+    }
+
+    /** 恢复 / 重建的页面没有侧推进场，即使宿主的交接判据还开着也一次组合完。 */
+    @Test fun aRestoredPageIgnoresTheHandoffWindow() {
+        val staged = StagedCompose.forPage(
+            last = 9,
+            enter = PageEnter(initial = 1f),
+            foregroundThrough = 5,
+            deferredForeground = 2,
+            handoffOpen = { true },
+        )
+        for (group in 0..9) assertTrue("group=$group", staged.isVisible(group))
+    }
 }

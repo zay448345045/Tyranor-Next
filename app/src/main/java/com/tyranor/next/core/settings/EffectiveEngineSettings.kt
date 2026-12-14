@@ -292,14 +292,13 @@ object EffectiveEngineSettings {
     /**
      * YU-RIS 外置宿主全局设置 + 单游戏覆盖合并：布尔 / 枚举字段 null 跟随全局；
      * 字符串枚举经白名单校验、数值字段经闭区间校验，非法覆盖回退全局。
-     * 例外是翻译：全局配置节没有翻译项，结果只取单游戏覆盖，无覆盖时显式清零。
-     * 字体文件同理只在全局设置，不参与合并。
+     * 字体文件走三态覆盖（null=跟随全局、空串=未选择字体、路径=单游戏字体）。
      */
     fun mergeYuris(
         global: EngineSettingsStore.Yuris,
         override: YurisOverride?,
     ): EngineSettingsStore.Yuris {
-        if (override == null) return global.copy(translate = false, translateFile = "")
+        if (override == null) return global.copy()
         fun normalized(value: String?): String? = value?.trim()?.lowercase(java.util.Locale.ROOT)
         return global.copy(
             fps = override.fps?.trim()?.toIntOrNull()
@@ -315,8 +314,11 @@ object EffectiveEngineSettings {
                 ?: EngineSettingsStore.normalizeYurisSaveCodec(global.saveCodec),
             patch = normalized(override.patch)?.takeIf { it in EngineSettingsStore.YURIS_PATCHES }
                 ?: EngineSettingsStore.normalizeYurisPatch(global.patch),
-            translate = override.translate == true,
-            translateFile = override.translateFile?.trim()?.takeIf { it.isNotEmpty() } ?: "",
+            fontFile = override.fontFile?.let { EngineSettingsStore.normalizeYurisPath(it) }
+                ?: global.fontFile,
+            compatMode = normalized(override.compatMode)?.takeIf { it in EngineSettingsStore.YURIS_COMPAT_MODES }
+                ?: EngineSettingsStore.normalizeYurisCompatMode(global.compatMode),
+            fontLock = resolveBool(override.fontLock, global.fontLock),
             showFps = resolveBool(override.showFps, global.showFps),
             showVersion = resolveBool(override.showVersion, global.showVersion),
             bilinearScale = resolveBool(override.bilinearScale, global.bilinearScale),
@@ -485,7 +487,7 @@ data class EasyRpgOverride(
 
 /**
  * YU-RIS 外置宿主单游戏覆盖字段（null = 跟随全局；fps 按字符串存储）。
- * 翻译两项没有全局对应值，只由覆盖决定；字体文件不在覆盖范围内。
+ * 字体文件为三态（null=跟随全局、空串=未选择字体、路径=单游戏字体）。
  */
 data class YurisOverride(
     val fps: String? = null,
@@ -494,8 +496,9 @@ data class YurisOverride(
     val movieBackend: String? = null,
     val saveCodec: String? = null,
     val patch: String? = null,
-    val translate: Boolean? = null,
-    val translateFile: String? = null,
+    val fontFile: String? = null,
+    val compatMode: String? = null,
+    val fontLock: Boolean? = null,
     val showFps: Boolean? = null,
     val showVersion: Boolean? = null,
     val bilinearScale: Boolean? = null,

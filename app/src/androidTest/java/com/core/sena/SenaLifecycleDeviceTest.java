@@ -70,6 +70,7 @@ public final class SenaLifecycleDeviceTest {
             hostPid = hostPid(app);
             assertTrue("Host process must be a separate :sena process",
                     hostPid > 0 && hostPid != Process.myPid());
+            SenaDeviceAcceptance.awaitStartupReveal(automation, hostPid);
             waitForNonBlackFrame(automation, app, hostPid);
 
             // Read only this host's logs after backgrounding it, preserving the device log buffer.

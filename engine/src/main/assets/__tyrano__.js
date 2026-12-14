@@ -39,18 +39,19 @@ var _tyrano_player = new TyranoPlayer("");
 // 大片黑边。这里在引擎初始化前包裹实际布局函数，把开关收敛为 true，复用引擎自带的
 // 居中、resize/orientation 处理与 base_scale/screen_info 记录；不再自行重算几何
 //（旧覆写已由 27078f67 移除，曾因自行定位导致偏移）。
-// vchat 与 useCamera 是引擎显式关闭居中的两种布局模式（v5 vchat 依赖未居中的 base
-// 计算聊天区高度），保持引擎决定，不强制。
+// vchat 与 useCamera 通常保留引擎的布局决定（v5 vchat 依赖未居中的 base 计算聊天区高度）。
 (function () {
     if (typeof tyrano === 'undefined' || !tyrano.base) return;
     var base = tyrano.base;
     var forcedCenter = false;
 
-    function shouldCenter(config) {
-        if (!config) return false;
-        // 只有 fix 比例会走引擎的居中分支；fit/default 不写偏移，保持原样。
-        if (String(config.ScreenRatio) !== 'fix') return false;
-        return String(config.vchat) !== 'true' && String(config.useCamera) !== 'true';
+    function shouldCenter(kag, playerBase) {
+        var config = kag.config;
+        if (String(config.ScreenRatio) !== 'fix' || String(config.vchat) === 'true') return false;
+        if (String(config.useCamera) !== 'true') return true;
+        // 《消失的世界与月与少女》的 v4.50 在子图层运行相机，画布的居中仍由原版 fitBaseSize 处理。
+        return config.projectID === 'kietasekai_mw' && String(kag.version) === '450' &&
+            typeof playerBase._fitBaseSize !== 'function';
     }
 
     // v5 在 index.html 的 [tyrano='config'] 里启用 vchat 时，首帧 fit 可能已经居中；
@@ -74,7 +75,8 @@ var _tyrano_player = new TyranoPlayer("");
             try {
                 var kag = this.tyrano && this.tyrano.kag;
                 var config = kag && kag.config;
-                if (config && shouldCenter(config)) {
+                if (config && shouldCenter(kag, this)) {
+                    // 旧版 fitBaseSize 可能在延时回调中读取该值。
                     config.ScreenCentering = 'true';
                     forcedCenter = true;
                 } else if (config && forcedCenter) {

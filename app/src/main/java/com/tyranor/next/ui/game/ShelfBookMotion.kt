@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
@@ -32,6 +33,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,6 +110,7 @@ import com.tyranor.next.ui.common.motion.dialogScrimAlpha
 import com.tyranor.next.ui.common.motion.passThroughTouches
 import com.tyranor.next.ui.common.motion.passTouchesThrough
 import com.tyranor.next.ui.common.motion.restoreTouches
+import com.tyranor.next.ui.common.motion.ProvideSceneVisibility
 import com.tyranor.next.ui.common.motion.releaseDialogDim
 import com.tyranor.next.ui.common.motion.skipDrawWhenHidden
 import com.tyranor.next.ui.common.motion.syncDialogWindow
@@ -207,9 +210,12 @@ internal class ShelfHandoffMoves {
  * 翻开的书据此从那一盒的位置起飞。书在外面期间书架把那一盒藏起来（[lentUri]），书合上、落回原位时再通过 [lentAlpha] 平滑放出来。
  */
 @Stable
-internal class ShelfBookStage {
+internal class ShelfBookStage(private val sequence: MutableIntState = mutableIntStateOf(0)) {
     private val fronts = HashMap<String, LayoutCoordinates>()
     private val spines = HashMap<String, LayoutCoordinates>()
+    // 落回后的淡出期间再次点开同一本，URI 不变，但必须创建新的窗口和动画。
+    val openSequence: Int get() = sequence.intValue
+
     private var pendingUri: String? = null
 
     /** 被抽出去的那一本：书架上把它藏起来（只在图层里读）。 */
@@ -275,6 +281,7 @@ internal class ShelfBookStage {
 
     /** 轻点正中那一盒：记下这一本，接下来打开的书从它的位置起飞。 */
     fun capture(uri: String, index: Int, count: Int, tint: Color, faceShade: Float, spineShade: Float) {
+        sequence.intValue++
         pendingUri = uri
         this.index = index
         this.count = count
@@ -2402,9 +2409,12 @@ internal fun ShelfBookTabSwitchStack(
         motion.layers.forEach { layer ->
             key(layer.tab) {
                 // 新页透明时也提前画好；已完全淡出的旧页让出显示列表。
-                val visible by remember(layer, motion) {
+                val visible = remember(layer, motion) {
                     derivedStateOf { layer.opacity > 0f || layer.tab == motion.selected }
                 }
+                // 「这一栏真的画在屏幕上」的唯一判据：skipDrawWhenHidden 与栏内无限动效（breathing / shimmerSweep）的挂起
+                // 共用同一个实例（并与外层页面的可见性相乘），两者不会漂移；隐藏时整栏本来就不出像素，动效挂起零视觉差异。
+                val sceneVisible = remember(visible) { { visible.value } }
                 val interaction = if (layer.tab == motion.selected) {
                     Modifier
                 } else {
@@ -2415,11 +2425,11 @@ internal fun ShelfBookTabSwitchStack(
                         alpha = layer.opacity
                         translationX = layer.offset.toPx()
                     }
-                        .skipDrawWhenHidden { visible }
+                        .skipDrawWhenHidden(sceneVisible)
                         .onPlaced { if (!layer.laidOut.isCompleted) layer.laidOut.complete(Unit) }
                         .then(interaction),
                 ) {
-                    content(layer)
+                    ProvideSceneVisibility(sceneVisible) { content(layer) }
                 }
             }
         }

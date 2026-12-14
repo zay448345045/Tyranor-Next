@@ -11,6 +11,7 @@ import com.tyranor.next.ui.common.motion.MotionMode
 import com.tyranor.next.ui.common.motion.MotionSheetController
 import com.tyranor.next.ui.common.motion.staggeredEntrance
 import com.tyranor.next.ui.common.motion.startActivityWithPageTransition
+import com.tyranor.next.ui.patch.GamePatchActivity
 import com.tyranor.next.ui.patch.KrkrOnlinePatchActivity
 import com.tyranor.next.ui.save.SaveManagementActivity
 import com.tyranor.next.ui.settings.PerGameSettingsActivity
@@ -22,6 +23,7 @@ import com.tyranor.next.ui.settings.PerGameSettingsActivity
 internal enum class GameDetailDestination {
     SaveManagement,
     OnlinePatch,
+    GamePatch,
     EngineSettings,
 }
 
@@ -57,6 +59,10 @@ internal class GameSheetNavigation(
             }
             GameDetailDestination.OnlinePatch -> {
                 startActivityWithPageTransition(context, KrkrOnlinePatchActivity.createIntent(context, game))
+                false
+            }
+            GameDetailDestination.GamePatch -> {
+                startActivityWithPageTransition(context, GamePatchActivity.createIntent(context, game))
                 false
             }
             GameDetailDestination.EngineSettings -> {

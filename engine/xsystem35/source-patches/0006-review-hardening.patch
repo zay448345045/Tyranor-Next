@@ -1,0 +1,1020 @@
+From c40dec0f926c2f36dcb80b9bc36e5cc0e4fc642c Mon Sep 17 00:00:00 2001
+From: kk208p <kk208p@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:50:24 +0800
+Subject: [PATCH] Harden the bounds and GBK patches against the review findings
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Dangling pointers
+- cmdu.c, cmd2F.c, cmdl.c: two consecutive sl_getString calls share one
+  growing buffer, so a realloc in the second call invalidates the first
+  pointer that TRACE_UNIMPLEMENTED still passes to sys_message. Copy the
+  first string, check strdup for NULL, free after use. Covers UP3/UP,
+  sysAddWebMenu, LXG and LXF.
+- s39ain.c: publish the VARI name table only after every table parsed.
+  ain_discard frees the buffer the names live in, so publishing early
+  left dangling name pointers on the failure path. Publish it
+  unconditionally (varnum == 0 clears the table) and let v_name tolerate
+  a null table so no stale names survive a reload.
+
+Encoding decisions
+- Do not spend the one-shot probe on text that carries no evidence. The
+  H command prints full-width digits through sys_addMsg; those bytes are
+  non-ASCII, so a game without an MSGI table that printed a number first
+  burned its only detection chance on "１２３". New cjk_has_text_evidence
+  counts only CJK ideographs (GBK lead 0xB0-0xF7 with trail 0xA1-0xFE,
+  Shift_JIS lead 0x88-0x9F/0xE0-0xEA) and half-width kana; full-width
+  alphanumerics do not qualify. The message, title and pre-read probes
+  all use it, and all check the current encoding before claiming.
+- s39ain.c: count UTF-8 evidence in characters, not messages. The helper
+  used to report a boolean, so "non_ascii >= 4" really meant "four
+  messages carrying any non-ASCII byte" and a table of one or two UTF-8
+  messages could never qualify. Keep tolerating a few non-UTF-8 records
+  when deciding the table is UTF-8, otherwise one stray record dropped
+  the whole table into the GBK branch.
+- utfsjis.c: recognise GBK-only characters such as 龘龜 (FD 93 FD 94).
+  They decode cleanly as GBK and s2u reports Shift_JIS errors, but carry
+  no GB2312 evidence. Also stop counting Shift_JIS gaiji leads 0xEB-0xFC
+  as errors — s2u uses 0x30FB as its undefined sentinel, so valid
+  "kanji + user-defined char" text looked like an error and could be taken
+  for GBK. The whole lead range is exempt; the separate 0xF0-0xF9 clause
+  was redundant because that range is already inside 0xEB-0xFC.
+- utfsjis.c: encode U+20AC as the single byte 0x80 in GBK. The decoder
+  already maps 0x80 to it, but the reverse table only holds two-byte
+  pairs, so typed euro signs turned into '?'.
+- font.c: keep a font configured through .xsys35rc when it already covers
+  Simplified Chinese; only fall back to a system face when it does not.
+  Stop caching the first openable face when no face carries the probe
+  glyph, so a later candidate can still win.
+- cmdz.c: bound ZU from below as well — a negative value would index
+  tables by nact->encoding. ZU now locks the declared encoding through
+  sys_setDeclaredCharacterEncoding, which leaves default_encoding alone:
+  with sys_setDefaultCharacterEncoding(sw, true) a script running ZU 0
+  after the MSGI probe had decided GBK flipped the session back to
+  Shift_JIS permanently, locked out detection and made even an in-game
+  restart useless.
+- nact.c: probe once per probe point per session, reset encoding_locked
+  together with the probe flags on in-game restart, and restore
+  default_encoding (not a hard-coded SHIFT_JIS) so the font selection
+  follows.
+
+Text evidence gate
+- cjk_has_text_evidence decides two-byte pairs first: GBK hanzi
+  (lead 0xB0-0xF7 with trail 0xA1-0xFE), GBK extension area
+  (lead 0xF8-0xFE, e.g. 龘龜 = FD 93 FD 94) and Shift_JIS kanji
+  (lead 0x88-0x9F/0xE0-0xEA). Everything else that pairs is symbols or
+  full-width alphanumerics and carries no evidence; a byte counts as
+  half-width kana only when it cannot pair at all. Both cases matter:
+  the first keeps the gate from rejecting the GBK extension text this
+  patch set added support for, the second stops GBK full-width digits
+  (A3 B1 for １) from passing as half-width kana and burning the probe.
+
+Probe timing
+- The one-shot probe was claimed before cjk_looks_like_gbk ran, so a
+  message the detector could not decide on still used up the session's
+  only chance. cjk_looks_like_gbk returns false both for "this is not
+  GBK" and for "not enough material": two or three hanzi with no GB2312
+  punctuation and no Shift_JIS parse errors land in the second case.
+  Before this patch the detector ran on every message and converged on a
+  later one; claiming first made the first short line final. Measured on
+  17 real GBK lines: 11 burned the chance, including a 7-hanzi sentence.
+  All three sites (sys_addMsg, commandMT, probe_message_encoding) now
+  judge first and claim only when the encoding really changes.
+- cjk_has_text_evidence now also counts Shift_JIS hiragana/katakana
+  (lead 0x82 trail 0x9F-0xF1, lead 0x83 trail 0x40-0x96). The comment
+  claimed kana counted, but only kanji ranges were matched, so kana-only
+  messages never produced evidence. Full-width alphanumerics
+  (0x824F-0x8258, 0x8260-0x8279, 0x8281-0x829A) stay outside.
+
+Locked-session short circuit
+- sys_addMsg and commandMT checked the encoding but not the lock, so a
+  session where the game declared its encoding (ZU) still ran the text
+  gate and the GBK detector on every message. Restore the early exit;
+  probe_message_encoding already had it.
+- cmd_check.c: the comment claimed a message is never judged twice. The
+  shared flag only prevents a double claim; when the pre-read declines,
+  sys_addMsg judges the same message again. Measured cost about 130 ns
+  per call, so the note now states the real invariant.
+
+Cleanup and contract fixes
+- ain_discard freed only the image buffer, so the dozen failure paths
+  that run after the tables exist leaked them. Free the tables (and each
+  element's argv) in reverse order, image buffer last because the names
+  point into it. The per-DLL function array is calloc'd now: with malloc
+  a half-built entry held an uninitialised argv that cleanup would free.
+- gbk2utf / utf2gbk now check for NULL input and a failed allocation;
+  they are new API surface added by 0004, so state the contract.
+- commands2F60 rejected out-of-range type/fnum and then printed the names
+  through those same indices - an out-of-range read, and a NULL
+  dereference when function_num is 0. Pre-existing and the same input
+  class as 0001/0003: print names only when the index is in range.
+
+Three-state verdict
+- Moving the claim after the verdict fixed "a short line burns the only
+  chance" but removed the bound that a session flips at most once.
+  Half-width kana parses as GBK hanzi and trips the tie branch about
+  0.4-0.9% per line, so per-line retries reach a coin flip in 100 lines.
+- cjk_gbk_verdict returns YES / NO / INCONCLUSIVE: YES claims and
+  switches, NO claims without switching (GBK fails while Shift_JIS
+  parses cleanly), INCONCLUSIVE does not claim so a later line can
+  decide. A short GBK line with no punctuation ("好的") is INCONCLUSIVE,
+  which is what keeps the retry that resolves the 11-of-17 case;
+  Japanese text is also INCONCLUSIVE - one detector pass per message,
+  about 130 ns - and the chance stays open.
+- cjk_looks_like_gbk remains as a YES-only wrapper for existing callers.
+
+String-variable boundaries
+- svar_getCharType used CHECKSJIS1BYTE, which only knows Shift_JIS
+  leads, so under GBK or UTF-8 it reported the wrong character width and
+  cmdf/cmd2F sliced a string mid-sequence at a script-provided position.
+  Follow advance_char(), which already handles all three encodings.
+
+Valid UTF-8 is not evidence against GBK
+- 谢谢 in GBK is D0 BB D0 BB, which is also well-formed UTF-8 (лл).
+  The verdict short-circuited on valid UTF-8 and returned NO, so a GBK
+  game starting with such a word consumed the probe as "definitely not
+  GBK" and could never be detected. That case is INCONCLUSIVE now; the
+  .ain message table is what selects UTF-8.
+
+Low trail is not evidence against GBK
+- GBK text can contain pairs whose second byte is 0x40-0x7E: the
+  extension area FD 93 FD 94 followed by B0 41 gives gbk_low_trail=1
+  with gb2312_valid=0. The old rule returned a definite NO, so such a
+  title consumed the probe and a cleaner later title was never tried.
+  INCONCLUSIVE now; low trail only means "not plain GB2312".
+---
+ src/cmd2F.c     |   7 ++-
+ src/cmd2F60.c   |  12 +++-
+ src/cmd_check.c |  22 ++++++-
+ src/cmdl.c      |  14 ++++-
+ src/cmdm.c      |  12 +++-
+ src/cmdu.c      |  18 +++++-
+ src/cmdz.c      |  14 ++++-
+ src/font.c      |  37 +++++++++---
+ src/nact.c      |  78 ++++++++++++++++++++++--
+ src/nact.h      |   2 +
+ src/s39ain.c    |  80 +++++++++++++++++++++----
+ src/utfsjis.c   | 154 ++++++++++++++++++++++++++++++++++++++++++++----
+ src/utfsjis.h   |  12 ++++
+ src/variable.c  |  17 +++++-
+ 14 files changed, 429 insertions(+), 50 deletions(-)
+
+diff --git a/src/cmd2F.c b/src/cmd2F.c
+index 5c7534e..5278710 100644
+--- a/src/cmd2F.c
++++ b/src/cmd2F.c
+@@ -513,10 +513,15 @@ void commands2F48() {
+ }
+ 
+ void commands2F49() {
+-	const char *sTitle = sl_getString(0);
++	/* 二つ目の sl_getString がバッファを拡張すると一つ目が無効になるため先に複製する */
++	char *sTitle = strdup(sl_getString(0));
++	if (sTitle == NULL)
++		NOMEMERR();
+ 	const char *sUrl = sl_getString(0);
+ 	
+ 	TRACE_UNIMPLEMENTED("sysAddWebMenu %s, %s:", sTitle, sUrl);
++
++	free(sTitle);
+ }
+ 
+ void commands2F4A() {
+diff --git a/src/cmd2F60.c b/src/cmd2F60.c
+index a493678..c31e8ea 100644
+--- a/src/cmd2F60.c
++++ b/src/cmd2F60.c
+@@ -56,5 +56,15 @@ void commands2F60() {
+ 	return;
+ 	
+  eexit:
+-	SYSERROR("Can't continue further scenario.(%d,%d)(%s,%s)", type, fnum, dll[type].name, dll[type].function[fnum].name);
++	/*
++	 * ここへ来る理由の半分は「type / fnum が範囲外」なので、その値をそのまま
++	 * 添字にすると、拒否したはずの不正値で越読み（function_num == 0 なら NULL
++	 * 参照）になる。範囲内のときだけ名前を出し、外れているときは数値だけ出す。
++	 */
++	if (dll != NULL && type >= 0 && type < nact->ain.dllnum &&
++			fnum >= 0 && fnum < dll[type].function_num) {
++		SYSERROR("Can't continue further scenario.(%d,%d)(%s,%s)",
++				 type, fnum, dll[type].name, dll[type].function[fnum].name);
++	}
++	SYSERROR("Can't continue further scenario.(%d,%d)", type, fnum);
+ }
+diff --git a/src/cmd_check.c b/src/cmd_check.c
+index 9b5c2a9..dbc396e 100644
+--- a/src/cmd_check.c
++++ b/src/cmd_check.c
+@@ -166,7 +166,9 @@ static void undeferr() {
+  * left alone, and so is a run we have already decoded under UTF-8.
+  */
+ static void probe_message_encoding(int c0) {
+-	if (sys_isCharacterEncodingLocked() || nact->encoding != SHIFT_JIS)
++	if (nact->encoding != SHIFT_JIS)
++		return;
++	if (sys_isCharacterEncodingLocked())
+ 		return;
+ 	int page_size = sl_sco_size;
+ 	int pos = sl_getIndex();
+@@ -185,9 +187,23 @@ static void probe_message_encoding(int c0) {
+ 		b = sl_getcAt(pos++);
+ 	}
+ 	probe[n] = '\0';
+-	if (cjk_looks_like_gbk(probe)) {
++	/*
++	 * 这一段没有文字证据时不能消耗探测机会：纯 ASCII 的消息既不能证明是 GBK，
++	 * 也不能证明不是，后面的消息仍需要机会。
++	 *
++	 * 与消息分发（sys_addMsg）共享同一个探测标志。注意这个标志保证的是**不会被认领两次**，
++	 * 不是「不会被判定两次」：这里没认领时，同一条消息随后进 sys_addMsg 还会再过一遍门与判定。
++	 * 代价是每条消息最多两次判定（实测 ~130 ns/次，整张表毫秒级），换的是「判不清可以重试」。
++	 */
++	/* 只有全角数字（引擎自己输出的「１２３」）不算证据，见 cjk_has_text_evidence */
++	if (!cjk_has_text_evidence(probe))
++		return;
++	/* 未決なら機会を残す。YES / NO は結論が出ているので一度だけ消費して打ち切る。 */
++	CjkVerdict v = cjk_gbk_verdict(probe);
++	if (v == CJK_VERDICT_INCONCLUSIVE || !sys_claimEncodingProbe(false))
++		return;
++	if (v == CJK_VERDICT_YES)
+ 		sys_setDefaultCharacterEncoding(GBK, false);
+-	}
+ }
+ 
+ static void message(int c0) {
+diff --git a/src/cmdl.c b/src/cmdl.c
+index 18a2ea7..b0cbcfb 100644
+--- a/src/cmdl.c
++++ b/src/cmdl.c
+@@ -25,6 +25,7 @@
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <time.h>
+@@ -287,10 +288,15 @@ void commandLC(char terminator) {
+ void commandLXG(char terminator) {
+ 	/* ファイルを選択する */
+ 	int file_name = getCaliValue();
+-	const char *title = sl_getString(terminator);
++	/* 二つ目の sl_getString がバッファを拡張すると一つ目が無効になるため先に複製する */
++	char *title = strdup(sl_getString(terminator));
++	if (title == NULL)
++		NOMEMERR();
+ 	const char *filter = sl_getString(terminator);
+ 
+ 	TRACE_UNIMPLEMENTED("LXG %d,%s,%s:", file_name, title, filter);
++
++	free(title);
+ }
+ 
+ void commandLXO() {
+@@ -434,8 +440,12 @@ void commandLXWHH() {
+ 
+ void commandLXF() {
+ 	int file_name = getCaliValue();
+-	const char *title = sl_getString(0);
++	char *title = strdup(sl_getString(0));
++	if (title == NULL)
++		NOMEMERR();
+ 	const char *folder = sl_getString(0);
+ 
+ 	TRACE_UNIMPLEMENTED("LXF %d, %s, %s:", file_name, title, folder);
++
++	free(title);
+ }
+diff --git a/src/cmdm.c b/src/cmdm.c
+index a73b660..5ad8907 100644
+--- a/src/cmdm.c
++++ b/src/cmdm.c
+@@ -153,8 +153,16 @@ void commandMT(char terminator) {
+ 	/* ウインドウのタイトル文字列を設定する */
+ 	const char *str = sl_getString(terminator);
+ 	
+-	if (!sys_isCharacterEncodingLocked() && nact->encoding == SHIFT_JIS && cjk_looks_like_gbk((const uint8_t *)str)) {
+-		sys_setDefaultCharacterEncoding(GBK, false);
++	/*
++	 * 与消息探测一致：编码已定、或标题里没有真正文字（纯 ASCII、只有全角数字）时不消耗这次机会；
++	 * 认领同样放在判定之后，判不清就不算用掉机会。
++	 */
++	if (nact->encoding == SHIFT_JIS && !sys_isCharacterEncodingLocked() &&
++			cjk_has_text_evidence((const uint8_t *)str)) {
++		CjkVerdict v = cjk_gbk_verdict((const uint8_t *)str);
++		if (v != CJK_VERDICT_INCONCLUSIVE && sys_claimEncodingProbe(true) &&
++				v == CJK_VERDICT_YES)
++			sys_setDefaultCharacterEncoding(GBK, false);
+ 	}
+ 	if (nact->game_title_utf8)
+ 		free(nact->game_title_utf8);
+diff --git a/src/cmdu.c b/src/cmdu.c
+index 8ab624c..05e2073 100644
+--- a/src/cmdu.c
++++ b/src/cmdu.c
+@@ -22,6 +22,8 @@
+ /* $Id: cmdu.c,v 1.7 2000/09/10 10:39:49 chikama Exp $ */
+ 
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include "portab.h"
+ #include "xsystem35.h"
+ #include "scenario.h"
+@@ -117,16 +119,28 @@ void commandUP1() {
+ 
+ void commandUP3() {
+ 	/* 外部プログラム起動後SYSTEM3.6終了*/
+-	const char *str1 = sl_getString(':');
++	/* 2つ目の sl_getString がバッファを拡張すると、1つ目のポインタは realloc で
++	   無効になる。TRACE_UNIMPLEMENTED は詳細度しきい値の判定後にも %s を読むため、
++	   先に複製してから次を読む。 */
++	char *str1 = strdup(sl_getString(':'));
++	if (str1 == NULL)
++		NOMEMERR();
+ 	const char *str2 = sl_getString(':');
+ 	
+ 	TRACE_UNIMPLEMENTED("UP3 %s,%s:",str1,str2);
++
++	free(str1);
+ }
+ 
+ void commandUP() {
+ 	int type = sl_getc();
+-	const char *work_dir = sl_getString(0);
++	/* commandUP3 と同じ理由で、2つ目を読む前に複製する */
++	char *work_dir = strdup(sl_getString(0));
++	if (work_dir == NULL)
++		NOMEMERR();
+ 	const char *file_name = sl_getString(0);
+ 
+ 	TRACE_UNIMPLEMENTED("UP(new) %d, %s, %s:", type, work_dir, file_name);
++
++	free(work_dir);
+ }
+diff --git a/src/cmdz.c b/src/cmdz.c
+index 8ea55bb..e683595 100644
+--- a/src/cmdz.c
++++ b/src/cmdz.c
+@@ -533,8 +533,18 @@ void commandZU() {
+ 	/* xsystem35 extension: sets unicode mode */
+ 	int sw = getCaliValue();
+ 
+-	if (sw <= CHARACTER_ENCODING_MAX)
+-		sys_setCharacterEncoding(sw);
++	/*
++	 * 游戏自己声明了编码就锁定它：自动探测必须让位，否则一条合法 Shift_JIS 的标题
++	 * （例如「ﾊﾛﾊﾛﾊﾛ｡｣」）会被判成 GBK 显示成乱码。
++	 *
++	 * 用 sys_setDeclaredCharacterEncoding 而不是 sys_setDefaultCharacterEncoding(sw, true)：
++	 * 后者会连 default_encoding 一起改，于是「.ain 探测出 GBK 后剧本里一条 ZU 0」把整局
++	 * 永久翻回 SJIS，连游戏内重启都回不去。
++	 *
++	 * 下界也要卡：sw 来自表达式求值，可能为负；nact->encoding 之后会被当数组下标用。
++	 */
++	if (sw >= SHIFT_JIS && sw <= CHARACTER_ENCODING_MAX)
++		sys_setDeclaredCharacterEncoding(sw);
+ 
+ 	TRACE("ZU %d:",sw);
+ }
+diff --git a/src/font.c b/src/font.c
+index d5291e0..adffd55 100644
+--- a/src/font.c
++++ b/src/font.c
+@@ -157,13 +157,21 @@ static FT_Face open_face(const char *name, int index) {
+ 
+ static FT_Face cjk_fallback;
+ static bool cjk_fallback_probed;
++/* 没有候选带探测字形时的兜底：优先用它，总比完全没有字体好。 */
++static FT_Face cjk_last_resort;
+ 
+ static bool face_has_cjk(FT_Face face) {
+ 	return face && FT_Get_Char_Index(face, CJK_PROBE_CHAR) != 0;
+ }
+ 
+-/* Opens `path`, picking the face inside a collection that carries CJK glyphs. */
+-static FT_Face open_cjk_face(const char *path) {
++/*
++ * Opens `path`, picking the face inside a collection that carries CJK glyphs.
++ * When no face carries the probe glyph, stores the first openable face in
++ * [*last_resort] (only if that slot is empty) and returns NULL so the caller
++ * keeps trying the remaining candidates — returning the first face here would
++ * permanently hide a later font that does have the glyph.
++ */
++static FT_Face open_cjk_face(const char *path, FT_Face *last_resort) {
+ 	FT_Face base = NULL;
+ 	if (FT_New_Face(ft_library, path, 0, &base) || !base)
+ 		return NULL;
+@@ -181,8 +189,11 @@ static FT_Face open_cjk_face(const char *path) {
+ 		FT_Done_Face(base);
+ 		return cand;
+ 	}
+-	// Nothing ideal; the first face still beats having no face at all.
+-	return base;
++	if (last_resort && !*last_resort)
++		*last_resort = base;
++	else
++		FT_Done_Face(base);
++	return NULL;
+ }
+ 
+ static FT_Face cjk_fallback_face(void) {
+@@ -200,13 +211,19 @@ static FT_Face cjk_fallback_face(void) {
+ 		NULL
+ 	};
+ 	for (int i = 0; candidates[i]; i++) {
+-		FT_Face face = open_cjk_face(candidates[i]);
++		FT_Face face = open_cjk_face(candidates[i], &cjk_last_resort);
+ 		if (face) {
+ 			FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+ 			cjk_fallback = face;
+ 			break;
+ 		}
+ 	}
++	if (!cjk_fallback && cjk_last_resort) {
++		// 没有任何候选带探测字形：退而用第一个能打开的 face
++		FT_Select_Charmap(cjk_last_resort, FT_ENCODING_UNICODE);
++		cjk_fallback = cjk_last_resort;
++		cjk_last_resort = NULL;
++	}
+ 	return cjk_fallback;
+ }
+ 
+@@ -223,9 +240,13 @@ static bool font_select(FontSpec spec, Font *font) {
+ 			SYSERROR("Cannot open font %s", this.name[spec.type]);
+ 	}
+ 	FT_Face face = this.face[spec.type];
+-	// The bundled fonts only carry Japanese glyphs. Scenario text decoded as GBK
+-	// or UTF-8 needs Simplified Chinese coverage, which the system fonts provide.
+-	if (this.encoding == GBK || this.encoding == UTF8) {
++	/*
++	 * 内置字体只有日文字形，GBK / UTF-8 的文本需要简体覆盖。但游戏可以通过
++	 * .xsys35rc 的 ttfont_gothic / ttfont_mincho 自带中文字体（汉化包常这么做），
++	 * 那种情况下必须沿用它——否则作者选的字体、字宽都不再生效，明体和黑体还会
++	 * 落到同一个系统 face 上。只有配置的字体确实缺简体字形时才用系统字体兜底。
++	 */
++	if ((this.encoding == GBK || this.encoding == UTF8) && !face_has_cjk(face)) {
+ 		FT_Face cjk = cjk_fallback_face();
+ 		if (cjk)
+ 			face = cjk;
+diff --git a/src/nact.c b/src/nact.c
+index 0c3380e..4295316 100644
+--- a/src/nact.c
++++ b/src/nact.c
+@@ -60,6 +60,15 @@ MG コマンド: 表示時の ZH に依存
+ static int msg_msgHankakuMode = 0; /* 0:全角 1:半角, 2: 無変換 */
+ static CharacterEncoding default_encoding = SHIFT_JIS;
+ static bool encoding_locked = false;
++/*
++ * 自动探测按「探测点」各做一次，而不是每条消息都做：
++ * - msg_probe_done 由消息路径共享——预读探测（cmd_check 的 probe_message_encoding）
++ *   与消息分发（sys_addMsg）针对同一条消息，不能各探一次；
++ * - title_probe_done 单独记录，标题未命中也算试过，不再随每次 MT 重来。
++ * 否则运行中某条歧义消息会把整局文本的解码方式改掉。
++ */
++static bool msg_probe_done = false;
++static bool title_probe_done = false;
+ 
+ /* ゲームシステム情報 */
+ static NACTINFO nactprv;
+@@ -83,21 +92,72 @@ void sys_setDefaultCharacterEncoding(CharacterEncoding encoding, bool locked) {
+ 	sys_setCharacterEncoding(encoding);
+ }
+ 
++/*
++ * 游戏自己声明的编码（ZU）：只切换本次会话并加锁，**不动 default_encoding**。
++ * 若连默认值一起改，「.ain 阶段探测出 GBK 后剧本里一条 ZU 0」会把整局永久翻回 SJIS——
++ * 自动探测已被锁挡住，default_encoding 也被改成 SJIS，游戏内重启都回不去。
++ */
++void sys_setDeclaredCharacterEncoding(CharacterEncoding encoding) {
++	encoding_locked = true;
++	sys_setCharacterEncoding(encoding);
++}
++
+ bool sys_isCharacterEncodingLocked(void) {
+ 	return encoding_locked;
+ }
+ 
+ void sys_resetCharacterEncoding(void) {
+ 	encoding_locked = false;
+-	sys_setDefaultCharacterEncoding(SHIFT_JIS, false);
++	msg_probe_done = false;
++	title_probe_done = false;
++	/*
++	 * 回到本次会话的默认编码，而不是硬编码 SHIFT_JIS：.ain 阶段探测出的 UTF-8 只有
++	 * MSGI 一处能选中，退回 SHIFT_JIS 会让整局再也判不回 UTF-8（.ain 不会重载）。
++	 * 只允许在会话开始前调用。
++	 */
++	sys_setDefaultCharacterEncoding(default_encoding, false);
++}
++
++/*
++ * 探测点先来认领这一次机会：该探测点已经试过、或者游戏自己声明过编码，就都不再探测。
++ * [title] 区分窗口标题探测与消息探测。返回 true 表示调用方可以执行探测。
++ */
++bool sys_claimEncodingProbe(bool title) {
++	if (encoding_locked)
++		return false;
++	bool *done = title ? &title_probe_done : &msg_probe_done;
++	if (*done)
++		return false;
++	*done = true;
++	return true;
+ }
+ 
+ /* 選択肢・通常メッセージ振り分け */
+ void sys_addMsg(const char *str) {
+ 	const char *msg = NULL;
+ 
+-	if (!encoding_locked && nact->encoding == SHIFT_JIS && cjk_looks_like_gbk((const uint8_t *)str)) {
+-		sys_setDefaultCharacterEncoding(GBK, false);
++	/*
++	 * 纯 ASCII 的串（状态栏数字、空白填充、变量名等）既不能证明是 GBK 也不能证明不是，
++	 * 不能在它上面消耗探测机会——否则一局里最先打印的 "100" 就永久关掉消息探测，
++	 * 而 MSGI 为空的汉化作品只能靠这条路径识别。
++	 *
++	 * 认领放在**判定之后**：cjk_looks_like_gbk 返回 false 时多半只是「材料不够」
++	 * （两三个汉字的短句没有 GB2312 标点、也不产生 Shift_JIS 解析错误），不是「已证否」。
++	 * 先认领再判定的话，这种句子会把整局唯一一次机会用掉，后面再出现可判定的长句也
++	 * 没机会了——0006 之前每条消息都会重试，正是靠这个才纠得回来。
++	 */
++	if (nact->encoding == SHIFT_JIS && !sys_isCharacterEncodingLocked() &&
++			cjk_has_text_evidence((const uint8_t *)str)) {
++		CjkVerdict v = cjk_gbk_verdict((const uint8_t *)str);
++		/*
++		 * 未決なら機会を残す（短い文しか出さない作品は後続の長い文で判定できる）。
++		 * YES / NO は結論が出ているので、そこで一度だけ消費して打ち切る——
++		 * 毎行引き直せるままにすると、半角仮名のように1行あたり僅かな確率で
++		 * 誤判定する入力で、行数だけ試行回数が増えてしまう。
++		 */
++		if (v != CJK_VERDICT_INCONCLUSIVE && sys_claimEncodingProbe(false) &&
++				v == CJK_VERDICT_YES)
++			sys_setDefaultCharacterEncoding(GBK, false);
+ 	}
+ 
+ 	switch(msg_msgHankakuMode) {
+@@ -170,8 +230,16 @@ void nact_init() {
+ 	nact->callback = nact_callback;
+ 	nact->is_va_animation = false;
+ 	nact->is_cursor_animation = false;
+-	nact->encoding = default_encoding;
+-	v_set_encoding(default_encoding);
++	/*
++	 * 游戏内重启：恢复成会话开始时的编码。走 sys_setCharacterEncoding 而不是只写
++	 * nact->encoding / v_set_encoding——字体选择和字形缓存也在那里同步，否则游戏
++	 * 执行过 ZU 1（UTF-8）后重启，再次绘制日文时字体会仍按 UTF-8 模式挑。
++	 */
++	sys_setCharacterEncoding(default_encoding);
++	/* 游戏内重启是一次新的运行：游戏声明过的锁要一起放掉，否则重启后再发 ZU 也改不动 */
++	encoding_locked = false;
++	msg_probe_done = false;
++	title_probe_done = false;
+ 
+ 	free(nact->game_title_utf8);
+ 	nact->game_title_utf8 = NULL;
+diff --git a/src/nact.h b/src/nact.h
+index 20d9f75..8812eaf 100644
+--- a/src/nact.h
++++ b/src/nact.h
+@@ -43,8 +43,10 @@ extern void sys_addMsg(const char *str);
+ extern void sys_setHankakuMode(int mode);
+ extern void sys_setCharacterEncoding(CharacterEncoding encoding);
+ extern void sys_setDefaultCharacterEncoding(CharacterEncoding encoding, bool locked);
++extern void sys_setDeclaredCharacterEncoding(CharacterEncoding encoding);
+ extern void sys_resetCharacterEncoding(void);
+ extern bool sys_isCharacterEncodingLocked(void);
++extern bool sys_claimEncodingProbe(bool title);
+ 
+ extern void nact_main();
+ extern void nact_init();
+diff --git a/src/s39ain.c b/src/s39ain.c
+index c99be6d..831ca01 100644
+--- a/src/s39ain.c
++++ b/src/s39ain.c
+@@ -93,29 +93,52 @@ static bool ain_word(struct ain_reader *r, int *out, const char *path, const cha
+ }
+ 
+ /* Releases the image and leaves the structure in a state s39ain_reset() accepts. */
++/*
++ * 解析失敗を畳む。buf だけでなく、その途中まで埋まった表も解放する——
++ * 20 か所の失敗経路のうち十数か所は表の確保より後ろで起きるので、buf だけ
++ * 解放すると表とその要素（argv、名前）が丸ごと残る。名前は buf 内を指すので
++ * buf を先に解放してから表を捨てる（順序を逆にすると二重解放になる）。
++ */
+ static bool ain_discard(char *buf, S39AIN *ain) {
++	if (ain->dll != NULL) {
++		for (int i = 0; i < ain->dllnum; i++) {
++			if (ain->dll[i].function != NULL) {
++				for (int j = 0; j < ain->dll[i].function_num; j++)
++					free(ain->dll[i].function[j].argv);
++				free(ain->dll[i].function);
++			}
++		}
++		free(ain->dll);
++	}
++	free(ain->fnc);
++	free(ain->var);
++	free(ain->msg);
+ 	free(buf);
+ 	memset(ain, 0, sizeof *ain);
+ 	return false;
+ }
+ 
+-/* Is `s` well-formed UTF-8? Reports whether it carries any non-ASCII byte. */
+-static bool s39ain_msg_is_valid_utf8(const uint8_t *s, bool *has_non_ascii) {
++/*
++ * Is `s` well-formed UTF-8?  `non_ascii` counts non-ASCII code points (not bytes),
++ * so the caller can weigh evidence by how much text it actually saw: one message
++ * carrying a single ambiguous two-byte sequence must not look like a whole table.
++ */
++static bool s39ain_msg_is_valid_utf8(const uint8_t *s, int *non_ascii) {
+ 	while (*s) {
+ 		if (*s < 0x80) {
+ 			s++;
+ 		} else if ((s[0] & 0xe0) == 0xc0 && s[0] >= 0xc2 && (s[1] & 0xc0) == 0x80) {
+-			*has_non_ascii = true;
++			(*non_ascii)++;
+ 			s += 2;
+ 		} else if ((s[0] & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
+ 			if ((s[0] == 0xe0 && s[1] < 0xa0) || (s[0] == 0xed && s[1] >= 0xa0))
+ 				return false;
+-			*has_non_ascii = true;
++			(*non_ascii)++;
+ 			s += 3;
+ 		} else if ((s[0] & 0xf8) == 0xf0 && s[0] <= 0xf4 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
+ 			if ((s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] >= 0x90))
+ 				return false;
+-			*has_non_ascii = true;
++			(*non_ascii)++;
+ 			s += 4;
+ 		} else {
+ 			return false;
+@@ -208,7 +231,8 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 			return ain_discard(buf, ain);
+ 		
+ 		ain->dll[i].function_num = fn;
+-		ain->dll[i].function = malloc(sizeof(S39AIN_DLLFN) * fn);
++		/* calloc：途中で失敗したとき argv が未初期化ゴミだと ain_discard の free が落ちる */
++		ain->dll[i].function = calloc(fn, sizeof(S39AIN_DLLFN));
+ 		if (ain->dll[i].function == NULL && fn > 0)
+ 			NOMEMERR();
+ 		for (j = 0; j < fn; j++) {
+@@ -277,7 +301,6 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 			if (ain->var[i] == NULL)
+ 				return ain_discard(buf, ain);
+ 		}
+-		v_set_names(ain->varnum, ain->var);
+ 	}
+ 	
+ 	/* check MSGI */
+@@ -311,9 +334,13 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 		int step = ain->msgnum > 2000 ? ain->msgnum / 2000 : 1;
+ 		for (int m = 0; m < ain->msgnum; m += step) {
+ 			const uint8_t *msg = (const uint8_t *)ain->msg[m];
+-			bool has_non_ascii = false;
+-			if (s39ain_msg_is_valid_utf8(msg, &has_non_ascii)) {
+-				if (has_non_ascii) utf8_non_ascii++;
++			int chars = 0;
++			/*
++			 * 按**字符数**累计，不是按消息条数：短表里每条一两个汉字也应当构成证据，
++			 * 而单条包含多个歧义序列也不该被压成 1。
++			 */
++			if (s39ain_msg_is_valid_utf8(msg, &chars)) {
++				utf8_non_ascii += chars;
+ 			} else {
+ 				utf8_err++;
+ 			}
+@@ -331,12 +358,43 @@ bool s39ain_init(const char *path_to_ain, S39AIN *ain) {
+ 				}
+ 			}
+ 		}
+-		if (utf8_non_ascii > 0 && (utf8_err == 0 || (utf8_non_ascii >= 8 && utf8_non_ascii > utf8_err * 4)))
++		/*
++		 * 单个两字节序列可能同时是合法 UTF-8 与合法 Shift_JIS：例如「ﾂｰ」的
++		 * C2 B0 在 UTF-8 里是「°」。没有额外证据时不能因为这一处就改判 UTF-8，
++		 * 否则原本显示「ﾂｰ」的日文游戏会变成「°」。要求非 ASCII 字符达到一定
++		 * 数量，或同时出现 Shift_JIS 解析错误，才认为 UTF-8 有实质证据。
++		 */
++		/*
++		 * 容忍少量坏串：整表里有一条不是合法 UTF-8 的消息（残留的 SJIS 片段、坏字节）
++		 * 不足以否决「这张表是 UTF-8」，否则会落到下面的 GBK 分支按 GBK 解码。
++		 * 同时要求非 ASCII **字符**够多（至少 4 个，按字符不按消息条数）、或出现
++		 * Shift_JIS 解析错误，才认为证据充分——
++		 * 单个 `ﾂｰ`（C2 B0，`°`）这种同时合法的序列不触发改判。
++		 */
++		if (utf8_non_ascii > 0 &&
++				(utf8_err == 0 || (utf8_non_ascii >= 8 && utf8_non_ascii > utf8_err * 4)) &&
++				(sjis_err > 0 || utf8_non_ascii >= 4))
+ 			sys_setDefaultCharacterEncoding(UTF8, false);
+ 		else if (gb2312_valid >= 16 && gbk_valid > 0 && sjis_err > gbk_err)
+ 			sys_setDefaultCharacterEncoding(GBK, false);
++		/*
++		 * GBK 扩展区（非 GB2312）没有 gb2312_valid 可数，例如「龘龜」= FD 93 FD 94：
++		 * GBK 全通、Shift_JIS 明确出错。整张表都重复这类字符时也要能切换。
++		 */
++		else if (gb2312_valid == 0 && gbk_err == 0 && gbk_valid >= 8 &&
++				sjis_err >= gbk_valid / 4)
++			sys_setDefaultCharacterEncoding(GBK, false);
+ 	}
+ 
++	/*
++	 * 变量名表指向 buf 里的字符串，而 ain_discard() 会连 buf 一起释放。上面任何一处
++	 * 解析失败都会走 discard 返回，所以名称表必须等全部表都解析成功之后才发布，
++	 * 否则失败路径上会留下指向已释放内存的名称指针（脚本随后访问 VARn[...] 时，
++	 * 日志格式化会读到它）。
++	 */
++	/* 无条件发布（含 varnum == 0）：否则会留着上一局名称表的指针 */
++	v_set_names(ain->varnum, ain->varnum > 0 ? ain->var : NULL);
++
+ 	for (i = 0; i < ain->dllnum; i++)
+ 		resolve_module(&ain->dll[i]);
+ 
+diff --git a/src/utfsjis.c b/src/utfsjis.c
+index 46d9b34..6e930d4 100644
+--- a/src/utfsjis.c
++++ b/src/utfsjis.c
+@@ -222,7 +222,12 @@ uint8_t *sjis2utf(const uint8_t *src) {
+ }
+ 
+ uint8_t *gbk2utf(const uint8_t *src) {
++	/* callconv は NULL を渡しうる（契約として明示しておく） */
++	if (src == NULL)
++		return NULL;
+ 	uint8_t *dst = malloc(strlen((const char *)src) * 3 + 1);
++	if (dst == NULL)
++		return NULL;
+ 	uint8_t *dstp = dst;
+ 
+ 	while (*src) {
+@@ -317,8 +322,12 @@ uint8_t *utf2sjis(const uint8_t *src) {
+ }
+ 
+ uint8_t *utf2gbk(const uint8_t *src) {
++	if (src == NULL)
++		return NULL;
+ 	ensure_unicode_to_gbk();
+ 	uint8_t *dst = malloc(strlen((const char *)src) + 1);
++	if (dst == NULL)
++		return NULL;
+ 	uint8_t *dstp = dst;
+ 
+ 	while (*src) {
+@@ -327,6 +336,15 @@ uint8_t *utf2gbk(const uint8_t *src) {
+ 			continue;
+ 		}
+ 		int u = utf8_next_codepoint((const char **)&src);
++		/*
++		 * GBK 把 0x80 用作单字节的欧元符号，但它不在双字节码表里，
++		 * 反向表查不到。不特殊处理的话，用户在输入框里确认「€」会被换成 '?'
++		 * （脚本变量也存成 '?'）。
++		 */
++		if (u == 0x20ac) {
++			*dstp++ = 0x80;
++			continue;
++		}
+ 		uint16_t gbk = (u > 0 && u < 65536) ? unicode_to_gbk_tbl[u] : 0;
+ 		if (gbk) {
+ 			*dstp++ = (uint8_t)(gbk >> 8);
+@@ -339,6 +357,73 @@ uint8_t *utf2gbk(const uint8_t *src) {
+ 	return dst;
+ }
+ 
++/* 文字列に非 ASCII バイトが含まれるか。含まない標本はどちらの符号化でも成立するので、
++   自動判定の「証拠」にはならない（偵測チャンスを消費させないためのゲート）。 */
++bool cjk_has_non_ascii(const uint8_t *src) {
++	if (!src)
++		return false;
++	for (const uint8_t *p = src; *p; p++) {
++		if (*p >= 0x80)
++			return true;
++	}
++	return false;
++}
++
++/*
++ * 「文字らしい」バイトが含まれるか。cjk_has_non_ascii だと全角数字だけで真になる——
++ * エンジン自身が H 命令で出力する全角数字（１２３）は非 ASCII だが、どちらの符号化でも
++ * 成立するので判定の証拠にならず、それで偵測チャンスを消費すると MSGI が空の作品が
++ * 判定できなくなる。
++ *
++ * ここでは漢字・かな・半角カナだけを証拠として数える：
++ *   - GBK の漢字領域（lead 0xB0–0xF7 / trail 0xA1–0xFE）
++ *   - Shift_JIS の漢字領域（lead 0x88–0x9F, 0xE0–0xEA / trail 0x40–0xFC, 0x7F 除く）
++ *   - 半角カナ（0xA1–0xDF）
++ * 全角英数字（GBK は 0xA3 台、Shift_JIS は 0x82/0x83 の 0x4F–0x7A）は除外される。
++ */
++bool cjk_has_text_evidence(const uint8_t *src) {
++	if (!src)
++		return false;
++	for (const uint8_t *p = src; *p;) {
++		uint8_t b = *p;
++		if (b < 0x80) {
++			p++;
++			continue;
++		}
++		uint8_t b2 = p[1];
++		/* 二バイト対になるか（GBK と Shift_JIS の trail 範囲の共通部分） */
++		bool pair = b >= 0x81 && b <= 0xfe && b2 >= 0x40 && b2 <= 0xfe && b2 != 0x7f;
++		if (pair) {
++			if (b >= 0xb0 && b <= 0xf7 && b2 >= 0xa1 && b2 <= 0xfe)
++				return true;                   /* GBK 漢字（GB2312 漢字区） */
++			if (b >= 0xf8 && b <= 0xfe)
++				return true;                   /* GBK 拡張区（龘龜 = FD 93 FD 94） */
++			if (((b >= 0x88 && b <= 0x9f) || (b >= 0xe0 && b <= 0xea)) &&
++					b2 >= 0x40 && b2 <= 0xfc)
++				return true;                   /* Shift_JIS 漢字 */
++			/*
++			 * Shift_JIS の平仮名・片仮名。全角英数（0x824F–0x8258 数字、
++			 * 0x8260–0x8279 / 0x8281–0x829A 英字）はこの範囲の外なので拾わない。
++			 */
++			if ((b == 0x82 && b2 >= 0x9f && b2 <= 0xf1) ||
++					(b == 0x83 && b2 >= 0x40 && b2 <= 0x96))
++				return true;                   /* Shift_JIS 平仮名・片仮名 */
++			/*
++			 * 残りは記号・全角英数（GBK の 0xA1–0xA3 台、Shift_JIS の 0x82/0x83 の
++			 * 0x4F–0x7A）なので証拠にしない。ここで対として読み飛ばすのが要点で、
++			 * さもないと GBK の全角数字 A3 B1 の 0xA3 が半角カナ扱いになってしまう。
++			 */
++			p += 2;
++			continue;
++		}
++		/* 二バイト対にならない孤立バイト：半角カナだけが証拠 */
++		if (b >= 0xa1 && b <= 0xdf)
++			return true;
++		p++;
++	}
++	return false;
++}
++
+ void cjk_score_sample(const uint8_t *src, int *sjis_err, int *gbk_err, int *gbk_valid) {
+ 	if (!src)
+ 		return;
+@@ -352,7 +437,12 @@ void cjk_score_sample(const uint8_t *src, int *sjis_err, int *gbk_err, int *gbk_
+ 				(*sjis_err)++;
+ 			} else {
+ 				uint16_t u = s2u[*p - 0x80][b2 - 0x40];
+-				bool is_sjis_gaiji = (*p >= 0xeb && *p <= 0xfc) && (b2 <= 0xa0);
++				/*
++				 * s2u 用 0x30FB 当「未定义」哨兵，而 Shift_JIS 的外字区（0xEB–0xFC 的
++				 * 低位，以及 IBM 扩展 0xF0–0xF9）本来就查不到 Unicode，属于合法日文用法。
++				 * 把它们算成解析错误，会让「漢字 + 外字」的纯日文文本被后面的 GBK 判据吃掉。
++				 */
++				bool is_sjis_gaiji = (*p >= 0xeb && *p <= 0xfc);
+ 				if (u == 0x30fb && !(*p == 0x81 && b2 == 0x45) && !is_sjis_gaiji)
+ 					(*sjis_err)++;
+ 			}
+@@ -424,13 +514,28 @@ static bool cjk_is_valid_utf8_multibyte(const uint8_t *src) {
+ 	return has_3plus || two_byte_non_gb2312 > 0 || two_byte_cyrillic_greek >= 2;
+ }
+ 
+-bool cjk_looks_like_gbk(const uint8_t *src) {
+-	if (!src || cjk_is_valid_utf8_multibyte(src))
+-		return false;
++/*
++ * 三態判定。bool では「GBK だと確信した」と「材料が足りない」を区別できず、
++ * 呼び出し側がどちらでも同じ扱いをしてしまう——材料不足で機会を消費すると
++ * 短い文しか出さない作品が永久に判定できず、逆に「確信」と同じ扱いにすると
++ * 半角仮名のように毎行わずかな確率で誤判定する入力で何度でも引き直せてしまう。
++ */
++CjkVerdict cjk_gbk_verdict(const uint8_t *src) {
++	if (!src)
++		return CJK_VERDICT_NO;
++	if (cjk_is_valid_utf8_multibyte(src)) {
++		/*
++		 * 合法 UTF-8 不等于「不是 GBK」：GBK 的「谢谢」（D0 BB D0 BB）本身就是合法
++		 * UTF-8（解出「лл」）。判成确定的 NO 会让这条消息永久关掉探测机会，而它
++		 * 恰好是 GBK 作品的第一句时整局都判不出来。回「未决」，让后续消息继续试；
++		 * 真正的 UTF-8 作品由 .ain 消息表那条路选中。
++		 */
++		return CJK_VERDICT_INCONCLUSIVE;
++	}
+ 	int sjis_err = 0, gbk_err = 0, gbk_valid = 0;
+ 	cjk_score_sample(src, &sjis_err, &gbk_err, &gbk_valid);
+ 	if (gbk_valid <= 0)
+-		return false;
++		return CJK_VERDICT_NO;
+ 
+ 	int sjis_kana = 0, gb2312_valid = 0, gbk_low_trail = 0;
+ 	int hankaku_voiced = 0, hankaku_kata_marks = 0, gb2312_punct = 0;
+@@ -488,18 +593,47 @@ bool cjk_looks_like_gbk(const uint8_t *src) {
+ 			p++;
+ 		}
+ 	}
++	/*
++	 * 低 trail（0x40-0x7E）が多いのは「典型的な GB2312 テキストらしくない」というだけで、
++	 * GBK ではない証拠にはならない。FD 93 FD 94 B0 41 のような拡張区の語は
++	 * gb2312_valid が 0 のまま低 trail だけ立つので、ここで確定 NO にすると
++	 * 後続のもっと判りやすい題名を試す機会を失う。未決にして残す。
++	 */
+ 	if (gbk_low_trail > gb2312_valid)
+-		return false;
++		return CJK_VERDICT_INCONCLUSIVE;
+ 	if (sjis_err <= gbk_err) {
+ 		// Pure GB2312 sentences whose bytes fall in 0xA1..0xDF parse as 1-byte halfwidth katakana in SJIS
+ 		// with sjis_err == 0; accept on a tie when GB2312 punctuation is present, no voiced halfwidth
+ 		// katakana (ﾞ/ﾟ) appear, and isolated apparent marks (e.g. '冒' = C3 B0) stay rare.
+-		return gbk_err == 0 && sjis_kana == 0 && gb2312_valid >= 4 &&
+-			gb2312_punct > 0 && hankaku_voiced == 0 && hankaku_kata_marks < gb2312_valid / 2;
++		if (gbk_err == 0 && sjis_kana == 0 && gb2312_valid >= 4 &&
++				gb2312_punct > 0 && hankaku_voiced == 0 && hankaku_kata_marks < gb2312_valid / 2)
++			return CJK_VERDICT_YES;
++		/*
++		 * 平局分支没通过：既没有足够证据说是 GBK，也没有 Shift_JIS 的错误证据说不是。
++		 * 这时回「未决」而不是「否」，让调用方保留这次探测机会给后面的消息。
++		 */
++		return CJK_VERDICT_INCONCLUSIVE;
+ 	}
+ 	if (gbk_err > 0 && (gb2312_valid < 4 || sjis_err <= gbk_err * 2))
+-		return false;
+-	return gb2312_valid >= 2 && gb2312_valid > sjis_kana;
++		return CJK_VERDICT_INCONCLUSIVE;
++	if (gb2312_valid >= 2 && gb2312_valid > sjis_kana)
++		return CJK_VERDICT_YES;
++	/*
++	 * GBK 扩展区（非 GB2312）的字符也要能识别：「龘龜」的字节是 FD 93 FD 94，
++	 * GBK 解出两个合法汉字、零个错误，而这两个字节在 Shift_JIS 里都是显式错误；
++	 * 但 gb2312_valid 为 0，上面的规则会拒绝。这里用「GBK 全通 + Shift_JIS 明确
++	 * 出错」作为证据，并要求没有全角假名——0x82/0x83 区的假名是日文文本的强特征
++	 * （sjis_kana 统计的是全角假名；半角假名由 sjis_err 与 gb2312 判据另行区分）。
++	 */
++	if (gbk_err == 0 && sjis_err >= 2 && gbk_valid >= 2 && sjis_kana == 0)
++		return CJK_VERDICT_YES;
++	/* GBK 解析出错、或 Shift_JIS 也没有明确错误：材料不足以下结论 */
++	return (sjis_err == 0 && gbk_err > 0) ? CJK_VERDICT_NO : CJK_VERDICT_INCONCLUSIVE;
++}
++
++/* 既存の呼び出し元向けの薄いラッパ（「確信を持って GBK」だけを真とする） */
++bool cjk_looks_like_gbk(const uint8_t *src) {
++	return cjk_gbk_verdict(src) == CJK_VERDICT_YES;
+ }
+ 
+ /* src 内に半角カナもしくはASCII文字があるかどうか */
+diff --git a/src/utfsjis.h b/src/utfsjis.h
+index 84b510e..900543f 100644
+--- a/src/utfsjis.h
++++ b/src/utfsjis.h
+@@ -55,7 +55,17 @@ extern bool chs_tbl_load(const char *path);
+ extern bool chs_tbl_load_from_dir(const char *dir_path);
+ extern void chs_tbl_reset(void);
+ extern bool chs_tbl_is_loaded(void);
++extern bool cjk_has_non_ascii(const uint8_t *src);
++extern bool cjk_has_text_evidence(const uint8_t *src);
+ extern void cjk_score_sample(const uint8_t *src, int *sjis_err, int *gbk_err, int *gbk_valid);
++/* GBK 判定の三態。YES/NO は確信あり、INCONCLUSIVE は材料不足。 */
++typedef enum {
++	CJK_VERDICT_NO = 0,
++	CJK_VERDICT_YES = 1,
++	CJK_VERDICT_INCONCLUSIVE = 2
++} CjkVerdict;
++
++extern CjkVerdict cjk_gbk_verdict(const uint8_t *src);
+ extern bool cjk_looks_like_gbk(const uint8_t *src);
+ extern bool sjis_has_hankaku(const uint8_t *src);
+ extern bool sjis_has_zenkaku(const uint8_t *src);
+@@ -67,3 +77,5 @@ extern int     utf8_next_codepoint(const char **msg);
+ extern char *advance_char(const char *s, CharacterEncoding e);
+ 
+ #endif /* __UTFSJIS__ */
++
++
+diff --git a/src/variable.c b/src/variable.c
+index 15b6adf..b679cd7 100644
+--- a/src/variable.c
++++ b/src/variable.c
+@@ -70,7 +70,7 @@ void v_set_names(int count, char **names) {
+ }
+ 
+ const char *v_name(int var) {
+-	if (var < varname_cnt)
++	if (varnames != NULL && var >= 0 && var < varname_cnt)
+ 		return varnames[var];
+ 	static char buf[10];
+ 	sprintf(buf, "VAR%d", var);
+@@ -364,13 +364,24 @@ int svar_toVars(int no, vmvar_t *vars) {
+ 	return count;
+ }
+ 
++/*
++ * Text boundary. CHECKSJIS1BYTE only knows Shift_JIS leads (0x81-0x9F / 0xE0-0xFC), so with
++ * GBK or UTF-8 content it stops in the middle of a character: svar_getCharType would report
++ * the wrong width and cmdf/cmd2F slice the string mid-sequence. Follow the active encoding.
++ */
++static int svar_char_len(const char *p) {
++	/* advance_char が現在の符号化に合わせて 1 文字ぶん進めてくれる */
++	const char *next = advance_char(p, encoding);
++	return next > p ? (int)(next - p) : 1;
++}
++
+ int svar_getCharType(int no, int pos) {
+ 	const char *p = svar_get(no);
+ 	for (; *p && pos > 0; pos--)
+-		p += CHECKSJIS1BYTE(*p) ? 2 : 1;
++		p += svar_char_len(p);
+ 	if (!*p)
+ 		return 0;
+-	return CHECKSJIS1BYTE(*p) ? 2 : 1;
++	return svar_char_len(p);
+ }
+ 
+ void svar_replaceAll(int no, int pattern, int replacement) {

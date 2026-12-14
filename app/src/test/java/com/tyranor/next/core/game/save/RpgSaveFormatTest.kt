@@ -47,11 +47,103 @@ class RpgSaveFormatTest {
         listOf(
             "RPG Global.bin", "RPG File1.bin", "global.bin",
             "file.rpgsave", "fileX.rpgsave", "global.rpgsave.tmp",
+            // 副本序号从 1 开始、只允许一层：`_0`、前导零与叠加后缀都不是本应用产出的副本名
+            "file1_0.rpgsave", "file1_01.rpgsave", "file1_1_1.rpgsave",
         ).forEach { name ->
             assertFalse(name, RpgSaveFormat.isStandardName(name, EngineType.RPG_MV))
         }
         // 哈希名不是标准名
         assertFalse(RpgSaveFormat.isStandardName("key_" + "a".repeat(64) + ".bin", EngineType.RPG_MV))
+    }
+
+    @Test
+    fun recognizesCopySuffixedStandardNames() {
+        // 转化/同步留底产生的 `_N` 副本与规范名是同一存档位，必须参与检测与转化
+        listOf(
+            "file1_1.rpgsave", "file12_3.rpgsave", "global_2.rpgsave", "config_1.rpgsave",
+            "file3_2.rpgsave.bak", "global_1.rpgsave.bak",
+        ).forEach { name ->
+            assertTrue(name, RpgSaveFormat.isStandardName(name, EngineType.RPG_MV))
+        }
+        listOf("file1_1.rmmzsave", "global_2.rmmzsave", "config_1.rmmzsave").forEach { name ->
+            assertTrue(name, RpgSaveFormat.isStandardName(name, EngineType.RPG_MZ))
+        }
+        // MZ 核心无备份：副本名带 `.bak` 依然不是标准名
+        assertFalse(RpgSaveFormat.isStandardName("file1_1.rmmzsave.bak", EngineType.RPG_MZ))
+    }
+
+    @Test
+    fun copySuffixedNamesShareTheBaseSlotAndTarget() {
+        assertEquals("file1", RpgSaveFormat.standardSlot("file1_1.rpgsave", EngineType.RPG_MV))
+        assertEquals("global", RpgSaveFormat.standardSlot("global_2.rpgsave", EngineType.RPG_MV))
+        assertEquals("file3.bak", RpgSaveFormat.standardSlot("file3_2.rpgsave.bak", EngineType.RPG_MV))
+        assertEquals("RPG File1.bin", RpgSaveFormat.standardToTyranor("file1_1.rpgsave", EngineType.RPG_MV))
+        assertEquals("file1.bin", RpgSaveFormat.standardToTyranor("file1_2.rmmzsave", EngineType.RPG_MZ))
+        assertEquals("file1.rpgsave", RpgSaveFormat.canonicalStandardName("file1_2.rpgsave", EngineType.RPG_MV))
+        assertEquals(
+            "file1_3.rpgsave.bak",
+            RpgSaveFormat.standardNameWithCopyIndex("file1.rpgsave.bak", 3, EngineType.RPG_MV),
+        )
+    }
+
+    @Test
+    fun copySuffixDoesNotSwallowSlotDigits() {
+        // `file12` 是槽位 12，不是 file1 的第 2 份副本
+        assertEquals("file12", RpgSaveFormat.standardSlot("file12.rpgsave", EngineType.RPG_MV))
+        assertEquals(0, RpgSaveFormat.standardCopyIndex("file12.rpgsave", EngineType.RPG_MV))
+        assertEquals("file1", RpgSaveFormat.standardSlot("file1_12.rpgsave", EngineType.RPG_MV))
+        assertEquals(12, RpgSaveFormat.standardCopyIndex("file1_12.rpgsave", EngineType.RPG_MV))
+        assertEquals("RPG File1.bin", RpgSaveFormat.standardToTyranor("file1_12.rpgsave", EngineType.RPG_MV))
+    }
+
+    @Test
+    fun overlongCopyNumberIsRejectedWithoutThrowing() {
+        // 用户自制时间戳备份名（`file1_20240101120000`）不是本应用的副本号；
+        // 名字解析必须是全函数，不能从检测/同步/导出路径抛 NumberFormatException
+        listOf("file1_20240101120000.rpgsave", "file1_99999999999999999999.rpgsave").forEach { name ->
+            assertFalse(name, RpgSaveFormat.isStandardName(name, EngineType.RPG_MV))
+            assertNull(name, RpgSaveFormat.standardSlot(name, EngineType.RPG_MV))
+        }
+    }
+
+    @Test
+    fun detectionCountsSlotsButReturnsEveryCopy() {
+        val gameRoot = mvGameRoot()
+        val savedata = gameRoot.resolve("savedata").apply { mkdirs() }
+        savedata.resolve("global.rpgsave").writeText("a")
+        savedata.resolve("global_1.rpgsave").writeText("a")
+        savedata.resolve("global_2.rpgsave").writeText("a")
+        savedata.resolve("file1_1.rpgsave").writeText("b")
+
+        val detection = RpgSaveFormat.detect(gameRoot, EngineType.RPG_MV)
+
+        // 弹窗按槽位数展示（2），文件列表保留全部副本供转化逐一归置（4）
+        assertEquals(2, detection.convertibleCount)
+        assertEquals(4, detection.standardFiles.size)
+    }
+
+    @Test
+    fun candidateOrderPrefersCanonicalThenNewestCopy() {
+        val dir = temporaryFolder.newFolder("candidates")
+        val canonical = dir.resolve("file1.rpgsave").apply {
+            writeText("CANONICAL")
+            setLastModified(1_000)
+        }
+        val newerCopy = dir.resolve("file1_1.rpgsave").apply {
+            writeText("NEWER-COPY")
+            setLastModified(9_000)
+        }
+        val olderCopy = dir.resolve("file1_2.rpgsave").apply {
+            writeText("OLDER-COPY")
+            setLastModified(5_000)
+        }
+
+        val ordered = listOf(olderCopy, newerCopy, canonical)
+            .sortedWith(RpgSaveFormat.standardCandidateComparator(EngineType.RPG_MV))
+            .map { it.name }
+
+        // 规范名恒优先；副本之间按 mtime 降序
+        assertEquals(listOf("file1.rpgsave", "file1_1.rpgsave", "file1_2.rpgsave"), ordered)
     }
 
     @Test
@@ -141,11 +233,24 @@ class RpgSaveFormatTest {
         assertFalse(RpgSaveFormat.isRpgWebEngine(EngineType.TYRANO))
     }
 
+    @Test
+    fun invalidSlotKeysAreRejectedSymmetrically() {
+        // 槽位号必须是十进制数字：standardNameForSlot 与 tyranorNameForSlot 口径一致
+        assertNull(RpgSaveFormat.tyranorNameForSlot("filex", EngineType.RPG_MV))
+        assertNull(RpgSaveFormat.tyranorNameForSlot("file", EngineType.RPG_MZ))
+        assertNull(RpgSaveFormat.standardNameForSlot("filex", EngineType.RPG_MV))
+        assertEquals(
+            "file3 的落盘名与标准名映射一致",
+            RpgSaveFormat.tyranorFileNameForStandard("file3.rpgsave", EngineType.RPG_MV),
+            RpgSaveFormat.tyranorNameForSlot("file3", EngineType.RPG_MV),
+        )
+    }
+
     // ===== 哈希名反解（导出标准模式） =====
 
     @Test
     fun reversesHashedSaveNamesBackToStandard() {
-        // 实测：Txranor 内创建第 3 存档位生成 key_938e37….bin，其原始键为 "RPG File3"
+        // 实测：Tyranor 内创建第 3 存档位生成 key_938e37….bin，其原始键为 "RPG File3"
         val slot3 = "key_938e37cbcee031a9bc044e6e784523ae2ee39d0cc30a060d16aedd0da815c8e5.bin"
         assertEquals("file3.rpgsave", RpgSaveFormat.hashedToStandardName(slot3, EngineType.RPG_MV))
         assertEquals("file1.rpgsave", RpgSaveFormat.hashedToStandardName("key_a7fccfa2378924192142c2ab1c361c0a2c005a332478e0668c371f6107eb18d2.bin", EngineType.RPG_MV))

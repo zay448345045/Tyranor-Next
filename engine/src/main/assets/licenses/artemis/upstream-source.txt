@@ -1,0 +1,16 @@
+Artemis self-developed runtime (libartemis-clean.so)
+
+Upstream: https://github.com/SIRENA-Core/artemis-compat
+Source: https://github.com/SIRENA-Core/artemis-compat/tree/f5b0c73ab23d8403294e73a4a35e0d4d8e3db026
+Revision: f5b0c73ab23d8403294e73a4a35e0d4d8e3db026 (no local patches)
+License: GNU General Public License v3.0, see GPL-3.0.txt
+Third-party components: see THIRD_PARTY_NOTICES.md
+
+Toolchain: macOS, Android NDK 28.0.13004108, CMake 3.22.1, Ninja
+Target: Android arm64-v8a, API 21, 16 KiB ELF load alignment, static libc++
+Build type: Release, GLES 2, OpenSL ES, FFmpeg disabled
+Upstream output and ELF SONAME: libartemis.so
+Packaged artifact: libartemis-clean.so
+Size: 2993960 bytes
+SHA-256: 04bbd9bafa1380c322fecdb0610f5a2f6bd2801d406784a2efeb6b73943c8657
+GNU Build ID: 0624bba9cbfab1612b69e0a8abceb347f67a092b

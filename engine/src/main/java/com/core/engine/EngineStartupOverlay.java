@@ -24,6 +24,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
+import com.core.diagnostics.DiagnosticContext;
+import com.core.diagnostics.DiagnosticDetails;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -43,6 +45,7 @@ public final class EngineStartupOverlay extends FrameLayout
     private static final PathInterpolator PAGE_TURN_EASING = new PathInterpolator(0.4f, 0f, 0.2f, 1f);
     private static final ExecutorService COVER_LOADER = Executors.newSingleThreadExecutor();
     private final Activity activity;
+    private final DiagnosticContext diagnosticContext;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final FrameLayout page;
     private final View loadingPanel;
@@ -80,6 +83,7 @@ public final class EngineStartupOverlay extends FrameLayout
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         Intent intent = activity.getIntent();
+        diagnosticContext = DiagnosticContext.fromIntent(intent);
         EngineThemeColors.Palette palette = EngineThemeColors.fromIntent(intent);
         animateSpectrum = ValueAnimator.areAnimatorsEnabled();
         spectrum = new StartupSpectrumView(activity, palette.getPrimary(), animateSpectrum, this::scheduleReveal);
@@ -325,6 +329,7 @@ public final class EngineStartupOverlay extends FrameLayout
     private void revealNow() {
         if (state != State.READY) return;
         state = State.REVEALING;
+        EngineHostDiagnostic.ENGINE_STARTUP_OVERLAY_RELEASED.record(diagnosticContext);
         spectrum.stop();
         cancelCoverRequest();
         Log.i(TAG, "reveal host=" + hostName());
@@ -345,6 +350,7 @@ public final class EngineStartupOverlay extends FrameLayout
         setVisibility(View.GONE);
         resetPageTransform();
         releaseCover();
+        Log.i(TAG, "revealed host=" + hostName());
     }
 
     private void resetPageTransform() {
@@ -354,9 +360,19 @@ public final class EngineStartupOverlay extends FrameLayout
 
     /** Shows a failure message; also supports a renderer failure after an earlier reveal. */
     public void fail(CharSequence message) {
-        if (!onMain(() -> fail(message))) return;
+        fail(message, EngineHostDiagnostic.ENGINE_STARTUP_FAILED);
+    }
+
+    /** The presenter owns this event unless the caller already recorded the failure. */
+    public void fail(CharSequence message, EngineHostDiagnostic diagnostic) {
+        fail(message, diagnostic, new DiagnosticDetails());
+    }
+
+    void fail(CharSequence message, EngineHostDiagnostic diagnostic, DiagnosticDetails details) {
+        if (!onMain(() -> fail(message, diagnostic, details))) return;
         if (state == State.FAILED || state == State.DISPOSED) return;
         state = State.FAILED;
+        if (diagnostic != null) diagnostic.record(diagnosticContext, details);
         spectrum.stop();
         page.animate().cancel();
         resetPageTransform();

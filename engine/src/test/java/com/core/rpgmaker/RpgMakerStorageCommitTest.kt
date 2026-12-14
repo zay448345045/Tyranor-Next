@@ -218,7 +218,7 @@ class RpgMakerStorageCommitTest {
 
         val firstThread = Thread {
             try {
-                RpgMakerStorageWriteLedger.withStorageLock(store.path) {
+                RpgMakerStorageWriteLedger.withStorageLock(store.canonicalPath) {
                     entered.countDown()
                     assertTrue(release.await(5, TimeUnit.SECONDS))
                     first.replayPendingStorage()

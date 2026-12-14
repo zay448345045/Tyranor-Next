@@ -38,6 +38,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -248,6 +249,7 @@ class MotionTabletPagesDeviceTest {
                     ready(preview)
                     val bounds = node(preview).fetchSemanticsNode().boundsInRoot
                     val root = node(isDialog()).fetchSemanticsNode().boundsInRoot
+                    assertTrue("Crop preview must remain draggable", bounds.height > 0f)
                     assertEquals("Square crop area", bounds.width, bounds.height, 1f)
                     assertEquals("Centered crop", root.center.x, bounds.center.x, 2f)
                     assertTrue("Tablet crop should not stretch from edge to edge", bounds.width < root.width * 0.8f)
@@ -269,7 +271,10 @@ class MotionTabletPagesDeviceTest {
                     assertTrue("$stage: expected right-hand blue strip at center, got $center ($bounds)",
                         center.blue > 0.9f && center.green < 0.1f && center.red < 0.1f)
                 }
-                node(label(R.string.common_cancel) and inDialog).performTouchInput { click() }
+                // 手动时钟下用真实手势滚动操作区，避免等待滚动动画时停帧。
+                node(confirm).performTouchInput { swipeUp(startY = center.y, endY = -height * 3f) }
+                compose.mainClock.advanceTimeBy(1_200)
+                node(label(R.string.common_cancel) and inDialog).assertIsDisplayed().performTouchInput { click() }
                 compose.mainClock.advanceTimeBy(1_200)
                 node(preview).assertDoesNotExist()
             }

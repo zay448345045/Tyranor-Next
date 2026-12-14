@@ -37,6 +37,122 @@ class ExternalEngineModuleRegistryTest {
     }
 
     @Test
+    fun enginePageRenpyVersionUsesInstalledRuntimeOnlyForAuto() {
+        // auto：按新代际优先取已安装的运行时（8.5.0/8.5.3 同包名，避免默认回落到 8.5.0）
+        assertEquals(
+            EngineSettingsStore.RENPY_86,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, setOf("renpy86", "renpy853"),
+            ),
+        )
+        // 原始 bug 场景：仅安装 8.5.3，auto 不再回落 8.5.0
+        assertEquals(
+            EngineSettingsStore.RENPY_853,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, setOf("renpy853"),
+            ),
+        )
+        // 下面是合成集合（同包名版本区间互斥，实际不会同时安装），仅用于固定优先级顺序
+        assertEquals(
+            EngineSettingsStore.RENPY_853,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, setOf("renpy853", "renpy85"),
+            ),
+        )
+        assertEquals(
+            EngineSettingsStore.RENPY_850,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, setOf("renpy85"),
+            ),
+        )
+        assertEquals(
+            EngineSettingsStore.RENPY_77,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, setOf("renpy77"),
+            ),
+        )
+        // 一个运行时都没装：回到 auto，由调用方按默认 8.5.0 显示未安装
+        assertEquals(
+            EngineSettingsStore.RENPY_AUTO,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, emptySet(),
+            ),
+        )
+        // 显式版本不受已安装集合影响（配置与安装不一致时仍按配置判定）
+        assertEquals(
+            EngineSettingsStore.RENPY_850,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_850, setOf("renpy853"),
+            ),
+        )
+        // 传入未归一化的 auto 大小写也按 auto 处理
+        assertEquals(
+            EngineSettingsStore.RENPY_853,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                " AUTO ", setOf("renpy853"),
+            ),
+        )
+        // 8.5.0 优先于 7.7.1（合成集合，仅固定顺序）
+        assertEquals(
+            EngineSettingsStore.RENPY_850,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_AUTO, setOf("renpy85", "renpy77"),
+            ),
+        )
+        // 显式 8.5.3 / 8.6 不受其它已安装代际影响
+        assertEquals(
+            EngineSettingsStore.RENPY_853,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_853, setOf("renpy86"),
+            ),
+        )
+        assertEquals(
+            EngineSettingsStore.RENPY_86,
+            ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                EngineSettingsStore.RENPY_86, setOf("renpy853"),
+            ),
+        )
+        // UI 实际路径：auto + 仅装 8.5.3 解析到 8.5.3 模块
+        assertSame(
+            RenPy853ExternalEngineModule,
+            ExternalEngineModuleRegistry.resolveModule(
+                EngineType.RENPY,
+                ExternalEngineModuleRegistry.enginePageRenpyVersion(
+                    EngineSettingsStore.RENPY_AUTO, setOf("renpy853"),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun renpyEnginePageStatusTracksGenerationCoverage() {
+        fun status(configured: String, vararg installed: String) =
+            ExternalEngineModuleRegistry.renpyEnginePageStatus(configured, installed.toSet())
+
+        // auto：8.5.x（二选一）+ 7.7.1 + 8.6 三格齐全才是已安装
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Installed, status(EngineSettingsStore.RENPY_AUTO, "renpy853", "renpy77", "renpy86"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Installed, status(EngineSettingsStore.RENPY_AUTO, "renpy85", "renpy77", "renpy86"))
+        // 装了但不全
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy853"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy85"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy77"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy86"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy853", "renpy86"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy853", "renpy77"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(EngineSettingsStore.RENPY_AUTO, "renpy77", "renpy86"))
+        // 一个都没装
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Uninstalled, status(EngineSettingsStore.RENPY_AUTO))
+        // 非 auto 的配置值同样按 auto 归组处理
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Partial, status(" AUTO ", "renpy853"))
+
+        // 显式版本仍按该版本严格二态，不受其它已装代际影响
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Installed, status(EngineSettingsStore.RENPY_853, "renpy853"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Uninstalled, status(EngineSettingsStore.RENPY_850, "renpy853", "renpy77", "renpy86"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Uninstalled, status(EngineSettingsStore.RENPY_86, "renpy853", "renpy77"))
+        assertEquals(ExternalEngineModuleRegistry.RenpyEnginePageStatus.Installed, status(EngineSettingsStore.RENPY_77, "renpy77"))
+    }
+
+    @Test
     fun resolveModulePicksVersionTargetForRenpy() {
         // 全局/生效版本决定 Ren'Py 目标模块（而非「任一版本已装」），与启动/下载一致
         assertSame(RenPy77ExternalEngineModule, ExternalEngineModuleRegistry.resolveModule(EngineType.RENPY, EngineSettingsStore.RENPY_77))

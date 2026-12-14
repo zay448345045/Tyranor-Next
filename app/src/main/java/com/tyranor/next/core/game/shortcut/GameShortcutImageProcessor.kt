@@ -3,7 +3,10 @@ package com.tyranor.next.core.game.shortcut
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CancellationException
@@ -69,12 +72,16 @@ internal fun writeCropBitmap(
     transform: CropTransform,
     metrics: CropImageMetrics,
     destination: CropDestination,
+    sourceUri: Uri,
 ): Uri? {
     val sourceRect = cropSourceRect(transform, metrics) ?: return null
     var outputFile: File? = null
     var committed = false
     return try {
-        val cropped = Bitmap.createBitmap(
+        val region = if (destination == CropDestination.Background) {
+            decodeBackgroundRegion(context, sourceUri, bitmap, sourceRect)
+        } else null
+        val cropped = region ?: Bitmap.createBitmap(
             bitmap,
             sourceRect.left,
             sourceRect.top,
@@ -152,6 +159,10 @@ private fun openShortcutCropInputStream(context: Context, uri: Uri): InputStream
 
 /** Applies the source photo's EXIF orientation without changing the crop math contract. */
 private fun applyShortcutCropExifOrientation(context: Context, uri: Uri, bitmap: Bitmap): Bitmap {
+    return orientCropBitmap(bitmap, cropOrientationMatrix(context, uri))
+}
+
+private fun cropOrientationMatrix(context: Context, uri: Uri): Matrix {
     val orientation = try {
         openShortcutCropInputStream(context, uri)?.use { input ->
             ExifInterface(input).getAttributeInt(
@@ -181,6 +192,10 @@ private fun applyShortcutCropExifOrientation(context: Context, uri: Uri, bitmap:
             ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
         }
     }
+    return matrix
+}
+
+private fun orientCropBitmap(bitmap: Bitmap, matrix: Matrix): Bitmap {
     if (matrix.isIdentity) return bitmap
     val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     if (transformed !== bitmap && !bitmap.isRecycled) {
@@ -196,4 +211,72 @@ private fun clearPreviousShortcutCropFiles(cacheDir: File) {
     }?.forEach { file ->
         runCatching { file.delete() }
     }
+}
+
+/** Only decode the selected pixels. Unsupported providers/formats keep the preview fallback. */
+@Suppress("DEPRECATION") // Stream overload available on API 26.
+private fun decodeBackgroundRegion(
+    context: Context,
+    uri: Uri,
+    preview: Bitmap,
+    crop: CropSourceRect,
+): Bitmap? {
+    var region: Bitmap? = null
+    try {
+        val matrix = cropOrientationMatrix(context, uri)
+        val decoder = openShortcutCropInputStream(context, uri)?.use {
+            BitmapRegionDecoder.newInstance(it, false)
+        } ?: return null
+        try {
+            // The preview is upright. Map its normalized crop back to encoded coordinates.
+            val bounds = RectF(0f, 0f, decoder.width.toFloat(), decoder.height.toFloat())
+            matrix.mapRect(bounds)
+            val x = bounds.width() / preview.width
+            val y = bounds.height() / preview.height
+            val area = RectF(
+                bounds.left + crop.left * x, bounds.top + crop.top * y,
+                bounds.left + (crop.left + crop.width) * x, bounds.top + (crop.top + crop.height) * y,
+            )
+            val inverse = Matrix()
+            if (!matrix.invert(inverse)) return null
+            inverse.mapRect(area)
+            val rect = Rect()
+            area.round(rect)
+            if (!rect.intersect(0, 0, decoder.width, decoder.height)) return null
+            val edge = context.resources.displayMetrics.run { maxOf(widthPixels, heightPixels, 1) }
+            val bytes = backgroundCropBudget() / (if (matrix.isIdentity) 1 else 2)
+            val options = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inSampleSize = backgroundRegionSample(rect.width(), rect.height(), edge, bytes / 4)
+            }
+            region = decoder.decodeRegion(rect, options) ?: return null
+            if (region.byteCount > bytes) return null
+        } finally {
+            decoder.recycle()
+        }
+        return orientCropBitmap(region, matrix).also { region = null }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return null
+    } catch (_: OutOfMemoryError) {
+        return null
+    } finally {
+        region?.recycle()
+    }
+}
+
+internal fun backgroundCropBudget(): Long =
+    (Runtime.getRuntime().maxMemory() / 8).coerceIn(16L shl 20, 64L shl 20)
+
+/** A single crop must also cover the screen after its short side becomes the wide axis. */
+internal fun backgroundRegionSample(width: Int, height: Int, screenLongEdge: Int, maxPixels: Long): Int {
+    var sample = 1
+    while (sample < (1 shl 30)) {
+        val w = (width.toLong() + sample - 1) / sample
+        val h = (height.toLong() + sample - 1) / sample
+        if (w * h <= maxPixels && minOf(width, height) / sample / 2 < screenLongEdge) break
+        sample *= 2
+    }
+    return sample
 }

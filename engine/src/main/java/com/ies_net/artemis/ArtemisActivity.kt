@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
 import com.core.engine.EnginePlayerOrientation
+import com.core.engine.EngineHostDiagnostic
 import com.core.engine.LaunchContract
 import com.core.engine.R
 
@@ -49,7 +50,10 @@ open class ArtemisActivity : NativeActivity() {
         intent?.getStringExtra(LaunchContract.ROOT_URI)?.takeIf { it.isNotBlank() }?.let {
             videoIntent.putExtra(LaunchContract.ROOT_URI, it)
         }
-        intent?.let { LaunchContract.forwardPlaytimeSession(it, videoIntent) }
+        intent?.let {
+            LaunchContract.forwardPlaytimeSession(it, videoIntent)
+            LaunchContract.forwardDiagnostics(it, videoIntent)
+        }
         startActivityForResult(videoIntent, 1)
         overridePendingTransition(0, 0)
     }
@@ -113,7 +117,9 @@ open class ArtemisActivity : NativeActivity() {
         if (old == null || intent == null) return
         val oldPath = old.getStringExtra(LaunchContract.PATH)
         val newPath = intent.getStringExtra(LaunchContract.PATH)
-        if (oldPath == null || oldPath == newPath || newPath == null) return
+        val rejected = oldPath != null && newPath != null && oldPath != newPath
+        EngineHostDiagnostic.recordAdmission(intent, rejected)
+        if (!rejected) return
         Toast.makeText(this, getString(R.string.engine_another_game_running), Toast.LENGTH_SHORT).show()
     }
 

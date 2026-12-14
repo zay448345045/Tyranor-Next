@@ -1,5 +1,7 @@
 package com.tyranor.next.core.game.model
 
+import com.core.xsys4.Xs4Entry
+
 import java.io.File
 import java.io.IOException
 
@@ -17,9 +19,6 @@ object Xs4Paths {
     /** `SaveFolder` 缺省或非法时的回落目录名（与引擎默认一致）。 */
     const val DEFAULT_SAVE_FOLDER = "SaveData"
 
-    /** 入口 ini 候选，顺序与引擎 `config_init_with_dir` 一致（先 System40.ini）。 */
-    private val INI_CANDIDATES = listOf("System40.ini", "AliceStart.ini")
-
     private val WINDOWS_DRIVE_RE = Regex("^[A-Za-z]:")
 
     /** 独立存档目录：`<scopedRoot>/save/<safeSaveName(rootPath)>`（scopedRoot 由调用方传 `getExternalFilesDir(null)`）。 */
@@ -27,8 +26,8 @@ object Xs4Paths {
         File(File(scopedRoot, "save"), GamePathUtils.safeSaveName(rootPath))
 
     /** 非独立存档目录：`<游戏根>/<SaveFolder>`；读取 ini 属于磁盘 IO，调用方须在 IO 线程执行。 */
-    fun gameDirSaveDir(root: File): File =
-        File(root, sanitizeSaveFolder(readSaveFolder(root)))
+    fun gameDirSaveDir(root: File, launchFile: String? = null): File =
+        File(root, sanitizeSaveFolder(readSaveFolder(root, launchFile)))
 
     /**
      * 校验 ini 中的 `SaveFolder`（来自不可信文件）：去首尾空白、`\` 视为 `/`；
@@ -45,17 +44,12 @@ object Xs4Paths {
         return value
     }
 
-    /** 大小写不敏感地解析游戏入口 ini（仅普通文件）；均缺失返回 null。与 `Xs4Activity.resolveIniFile` 双向互指，修改须同步。 */
-    fun resolveIniFile(root: File): File? {
-        val children = root.listFiles()?.filter { it.isFile } ?: return null
-        for (candidate in INI_CANDIDATES) {
-            children.firstOrNull { it.name.equals(candidate, ignoreCase = true) }?.let { return it }
-        }
-        return null
-    }
+    /** Standard INI used by the old Android shell and its legacy save directories. */
+    fun resolveIniFile(root: File): File? = Xs4Entry.resolveStandardIni(root)
 
-    private fun readSaveFolder(root: File): String? {
-        val ini = resolveIniFile(root) ?: return null
+    private fun readSaveFolder(root: File, launchFile: String?): String? {
+        val ini = Xs4Entry.resolve(root, launchFile)?.takeIf { it.extension.equals("ini", ignoreCase = true) }
+            ?: return null
         val head = try {
             readHead(ini)
         } catch (_: IOException) {

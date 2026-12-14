@@ -6,6 +6,7 @@ import com.tyranor.next.core.auth.BangumiAuthStore
 import com.tyranor.next.core.auth.HikarinagiAuthError
 import com.tyranor.next.core.auth.HikarinagiAuthService
 import com.tyranor.next.core.auth.HikarinagiAuthStore
+import com.tyranor.next.core.auth.NextMoeAuthService
 import com.tyranor.next.core.auth.NextMoeAuthStore
 import com.tyranor.next.core.auth.SecureAuthStore
 import com.tyranor.next.core.auth.VndbAuthError
@@ -15,10 +16,14 @@ import com.tyranor.next.core.net.testHttpRoundTrip
 import com.tyranor.next.testing.AuthAndCoverTestStubsRule
 import com.tyranor.next.testing.InMemoryPreferencesContext
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -43,6 +48,138 @@ class PlayStatusServiceHttpTest {
     @Before
     fun setUp() {
         context = InMemoryPreferencesContext()
+    }
+
+    private data class OAuthStatusCase(
+        val networkError: PlayStatusError,
+        val expiredError: PlayStatusError,
+        val read: () -> Any,
+        val write: () -> Unit,
+    )
+
+    private fun oauthStatusCases() = listOf(
+        OAuthStatusCase(
+            PlayStatusError.BANGUMI_NETWORK,
+            PlayStatusError.BANGUMI_TOKEN_EXPIRED,
+            { PlayStatusService.readBangumiStatus(context, "4154") },
+            { PlayStatusService.writeBangumiStatus(context, "4154", BangumiCollectTypes.DOING) },
+        ),
+        OAuthStatusCase(
+            PlayStatusError.HIKARINAGI_NETWORK,
+            PlayStatusError.HIKARINAGI_TOKEN_EXPIRED,
+            { PlayStatusService.readHikarinagiStatus(context, "gal-1") },
+            { PlayStatusService.writeHikarinagiStatus(context, "gal-1", HikarinagiStatuses.GOING) },
+        ),
+        OAuthStatusCase(
+            PlayStatusError.NEXTMOE_NETWORK,
+            PlayStatusError.NEXTMOE_TOKEN_EXPIRED,
+            { PlayStatusService.readNextMoeStatus(context, "207379") },
+            { PlayStatusService.writeNextMoeStatus(context, "207379", NextMoeWorkStates.DOING) },
+        ),
+    )
+
+    private fun saveOAuthTokens(expiresAt: Long) {
+        assertTrue(BangumiAuthStore.saveTokens(context, "bgm_access", "bgm_refresh", expiresAt))
+        BangumiAuthStore.saveUserIdentity(context, 42L, "tester")
+        assertTrue(HikarinagiAuthStore.saveTokens(context, "hkn_access", "hkn_refresh", expiresAt))
+        assertTrue(NextMoeAuthStore.saveTokens(context, "nm_access", "nm_refresh", expiresAt))
+    }
+
+    private fun stubOAuthRefresh(refresh: (String, String) -> Pair<Int, String>) {
+        BangumiAuthService.testClientCredentials = "test-client" to "test-secret"
+        HikarinagiAuthService.testClientId = "test-client"
+        NextMoeAuthService.testClientId = "test-client"
+        BangumiAuthService.testRefreshHttpRoundTrip = refresh
+        HikarinagiAuthService.testRefreshHttpRoundTrip = refresh
+        NextMoeAuthService.testRefreshHttpRoundTrip = refresh
+    }
+
+    @Test
+    fun oauthRefreshTranslationAndNeedsReauthShortCircuitLeaveDiagnosticsToAuth() {
+        testHttpRoundTrip = { _, _, _, _ -> error("collection request must not run after refresh failure") }
+        for (site in oauthStatusCases()) {
+            for (request in listOf(site.read, site.write)) {
+                for (rejected in listOf(false, true)) {
+                    saveOAuthTokens(expiresAt = 1_000L)
+                    var refreshCalls = 0
+                    stubOAuthRefresh { _, _ ->
+                        refreshCalls++
+                        if (rejected) 400 to """{"error":"invalid_grant"}""" else 503 to ""
+                    }
+                    val failure = assertThrows(PlayStatusException::class.java) { request() }
+                    assertEquals(if (rejected) site.expiredError else site.networkError, failure.error)
+                    assertTrue(failure.diagnosticOwnedByAuth)
+                    assertNull(PlayStatusService.diagnosticFailureCode(failure))
+                    assertEquals(1, refreshCalls)
+
+                    if (rejected) {
+                        // 已需重授权：没有新的刷新请求，也不应新增游玩状态故障。
+                        val shortCircuit = assertThrows(PlayStatusException::class.java) { request() }
+                        assertEquals(site.expiredError, shortCircuit.error)
+                        assertTrue(shortCircuit.diagnosticOwnedByAuth)
+                        assertNull(PlayStatusService.diagnosticFailureCode(shortCircuit))
+                        assertEquals(1, refreshCalls)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun oauthConfigMissingKeepsExistingDiagnosticAndErrorMapping() {
+        saveOAuthTokens(expiresAt = 1_000L)
+        stubOAuthRefresh { _, _ -> error("unconfigured refresh must not run") }
+        BangumiAuthService.testClientCredentials = "" to ""
+        HikarinagiAuthService.testClientId = ""
+        NextMoeAuthService.testClientId = ""
+        testHttpRoundTrip = { _, _, _, _ -> error("collection request must not run without config") }
+        for (site in oauthStatusCases()) {
+            for (request in listOf(site.read, site.write)) {
+                val failure = assertThrows(PlayStatusException::class.java) { request() }
+                assertEquals(site.expiredError, failure.error)
+                assertFalse(failure.diagnosticOwnedByAuth)
+                assertEquals(site.expiredError.name, PlayStatusService.diagnosticFailureCode(failure))
+            }
+        }
+    }
+
+    @Test
+    fun collectionTransportHttpAndParsingFailuresRemainOwnedByPlayStatus() {
+        saveOAuthTokens(expiresAt = System.currentTimeMillis() + 3_600_000L)
+        for (site in oauthStatusCases()) {
+            for (request in listOf(site.read, site.write)) {
+                for (status in listOf(0, 503)) {
+                    testHttpRoundTrip = { _, _, _, _ -> HttpJsonResult(status, null) }
+                    val failure = assertThrows(PlayStatusException::class.java) { request() }
+                    assertEquals(site.networkError, failure.error)
+                    assertFalse(failure.diagnosticOwnedByAuth)
+                    assertEquals(site.networkError.name, PlayStatusService.diagnosticFailureCode(failure))
+                }
+            }
+            // GET 2xx 非 JSON 不得静默成功；写路径允许 204 空体，保持各自语义。
+            testHttpRoundTrip = { _, _, _, _ -> HttpJsonResult(200, null) }
+            val parseFailure = assertThrows(PlayStatusException::class.java) { site.read() }
+            assertEquals(site.networkError, parseFailure.error)
+            assertFalse(parseFailure.diagnosticOwnedByAuth)
+            assertEquals(site.networkError.name, PlayStatusService.diagnosticFailureCode(parseFailure))
+        }
+    }
+
+    @Test
+    fun cancellationDuringOAuthRefreshOrCollectionRequestPropagatesWithoutDiagnostic() {
+        val cancelled = CancellationException("cancelled")
+        stubOAuthRefresh { _, _ -> throw cancelled }
+        testHttpRoundTrip = { _, _, _, _ -> throw cancelled }
+        for (expiresAt in listOf(1_000L, System.currentTimeMillis() + 3_600_000L)) {
+            saveOAuthTokens(expiresAt)
+            for (site in oauthStatusCases()) {
+                for (request in listOf(site.read, site.write)) {
+                    val failure = assertThrows(CancellationException::class.java) { request() }
+                    assertSame(cancelled, failure)
+                    assertNull(PlayStatusService.diagnosticFailureCode(failure))
+                }
+            }
+        }
     }
 
     @Test
@@ -447,6 +584,27 @@ class PlayStatusServiceHttpTest {
             fail("expected HIKARINAGI_AUTH_MISSING on concurrent logout during read refresh")
         } catch (e: PlayStatusException) {
             assertEquals(PlayStatusError.HIKARINAGI_AUTH_MISSING, e.error)
+            assertFalse(e.diagnosticOwnedByAuth)
+            assertNull(PlayStatusService.diagnosticFailureCode(e))
         }
+    }
+
+    @Test
+    fun writeSessionChangeDuringRefreshIsNotReportedAsFailure() {
+        saveOAuthTokens(expiresAt = 1_000L)
+        val session = HikarinagiAuthStore.sessionEpoch.value
+        stubOAuthRefresh { _, _ ->
+            HikarinagiAuthStore.clear(context)
+            400 to """{"error":"invalid_grant"}"""
+        }
+        testHttpRoundTrip = { _, _, _, _ -> error("stale session must not send collection request") }
+        val failure = assertThrows(PlayStatusException::class.java) {
+            PlayStatusService.writeHikarinagiStatus(
+                context, "gal-1", HikarinagiStatuses.GOING, expectedSessionEpoch = session,
+            )
+        }
+        assertEquals(PlayStatusError.AUTH_SESSION_CHANGED, failure.error)
+        assertFalse(failure.diagnosticOwnedByAuth)
+        assertNull(PlayStatusService.diagnosticFailureCode(failure))
     }
 }

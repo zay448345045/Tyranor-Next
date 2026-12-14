@@ -1,0 +1,23 @@
+<resources>
+    <string name="engine_settings_xsys4_game_config">Use game configuration</string>
+    <string name="engine_settings_xsys4_advanced">System4 advanced settings</string>
+    <string name="engine_settings_xsys4_gothic_index">Gothic font face index</string>
+    <string name="engine_settings_xsys4_mincho_index">Mincho font face index</string>
+    <string name="engine_settings_xsys4_face_hint">For the selected TTC or OTC font. The first face is index 0.</string>
+    <string name="engine_settings_xsys4_fnl">FNL font library</string>
+    <string name="engine_settings_xsys4_fnl_error">Could not import this FNL font library</string>
+    <string name="engine_settings_xsys4_font_scale">Horizontal text scale</string>
+    <string name="engine_settings_xsys4_font_scale_hint">Enter a scale factor. 1.0 is the original width. The absolute value must be at least 0.01.</string>
+    <string name="engine_settings_xsys4_proportional">Proportional font widths</string>
+    <string name="engine_settings_xsys4_save_format">Resume save format</string>
+    <string name="engine_settings_xsys4_custom_delay">Custom skip delay</string>
+    <string name="engine_settings_xsys4_custom_delay_hint">Enter milliseconds. 0 disables the delay.</string>
+    <string name="engine_settings_xsys4_use_skip_preset">Use skip-delay preset</string>
+    <string name="engine_settings_xsys4_echo">Log in-game text to Logcat</string>
+    <string name="engine_settings_xsys4_audit">Check AIN compatibility</string>
+    <string name="engine_settings_xsys4_audit_description">Check instructions and script calls in the current launch file.</string>
+    <string name="save_xsys4_legacy_title">Import legacy System4 saves</string>
+    <string name="save_xsys4_legacy_summary">Select the old save folder or the game folder containing it. Keep the save folder name when copying it to shared storage. Existing files are kept.</string>
+    <string name="save_xsys4_legacy_result">Imported %1$d saves and kept %2$d existing files</string>
+    <string name="save_xsys4_legacy_empty">No importable System4 saves were found</string>
+</resources>

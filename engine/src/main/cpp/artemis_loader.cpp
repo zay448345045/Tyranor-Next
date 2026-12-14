@@ -112,7 +112,14 @@ std::string getEngineLibraryPath(JNIEnv* env, ANativeActivity* activity, const s
     return result;
 }
 
-void finishActivity(ANativeActivity* activity) {
+void finishActivity(ANativeActivity* activity, jint status) {
+    JNIEnv* env = activity->env;
+    jclass clazz = env->GetObjectClass(activity->clazz);
+    jmethodID method = clazz != nullptr
+            ? env->GetMethodID(clazz, "recordArtemisBootstrapFailure", "(I)V") : nullptr;
+    if (method != nullptr) env->CallVoidMethod(activity->clazz, method, status);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (clazz != nullptr) env->DeleteLocalRef(clazz);
     ANativeActivity_finish(activity);
 }
 
@@ -225,13 +232,13 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     const std::string engineLibName = getEngineLibName(activity->env, activity);
     if (engineLibName.empty()) {
         LOGE("Artemis plugin: engineLibName intent extra missing; aborting startup");
-        finishActivity(activity);
+        finishActivity(activity, 1);
         return;
     }
     if (!isAllowedEngineLibName(engineLibName)) {
         LOGE("Artemis plugin: invalid engineLibName '%s'; aborting startup",
              engineLibName.c_str());
-        finishActivity(activity);
+        finishActivity(activity, 2);
         return;
     }
 
@@ -240,7 +247,7 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     const std::string libPath = getEngineLibraryPath(activity->env, activity, engineLibName);
     if (libPath.empty()) {
         LOGE("Artemis plugin: cannot prepare engine library; aborting startup");
-        finishActivity(activity);
+        finishActivity(activity, 3);
         return;
     }
 
@@ -249,7 +256,7 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     void* handle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if (handle == nullptr) {
         LOGE("Artemis plugin: dlopen failed for %s: %s", libPath.c_str(), dlerror());
-        finishActivity(activity);
+        finishActivity(activity, 4);
         return;
     }
 
@@ -261,7 +268,7 @@ ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t sav
     if (onCreate == nullptr) {
         LOGE("Artemis plugin: ANativeActivity_onCreate not found in %s: %s",
              libPath.c_str(), dlerror());
-        finishActivity(activity);
+        finishActivity(activity, 5);
         return;
     }
 

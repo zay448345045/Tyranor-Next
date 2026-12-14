@@ -16,6 +16,11 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.util.Log;
 
+import com.core.diagnostics.DiagnosticContext;
+import com.core.diagnostics.DiagnosticDetails;
+import com.core.engine.EngineHostDiagnostic;
+import com.core.engine.LaunchContract;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -24,6 +29,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -60,9 +66,9 @@ public final class SystemNnnSaveValidationService extends Service {
             return true;
         }
         if (request.what != VALIDATE) return false;
+        Bundle data = request.getData();
         int result;
         try {
-            Bundle data = request.getData();
             Map<String, File> files = stagedFiles(data.getString("stage"));
             String path=data.getString("game");
             if(path==null)throw new IOException("Missing target game directory");
@@ -80,6 +86,7 @@ public final class SystemNnnSaveValidationService extends Service {
             Log.w(TAG, "Could not validate a staged SystemNNN save", failure);
             result = UNAVAILABLE;
         }
+        if (result != VALID) recordValidationFailure(data, result);
         reply(reply,result,null);
         return true;
     }
@@ -99,8 +106,15 @@ public final class SystemNnnSaveValidationService extends Service {
             reply(reply,VALID,result);
         } catch (IOException | RuntimeException | LinkageError | OutOfMemoryError failure) {
             Log.w(TAG,"Could not access the SystemNNN layout config",failure);
+            recordValidationFailure(data, UNAVAILABLE);
             reply(reply,UNAVAILABLE,null);
         }
+    }
+
+    private static void recordValidationFailure(Bundle data, int result) {
+        DiagnosticContext context = new DiagnosticContext("SYSTEMNNN", null, null,
+                data.getString(LaunchContract.DIAGNOSTIC_OPERATION_ID));
+        EngineHostDiagnostic.ENGINE_SAVE_VALIDATION_FAILED.record(context, new DiagnosticDetails(result));
     }
 
     private static void reply(Messenger target,int status,Bundle data) {
@@ -170,6 +184,7 @@ public final class SystemNnnSaveValidationService extends Service {
 
     private static Response request(Context app,int operation,Bundle args,Runnable checkCancelled) throws IOException {
         if (Looper.myLooper() == Looper.getMainLooper()) throw new IOException("SystemNNN worker request requires a background thread");
+        args.putString(LaunchContract.DIAGNOSTIC_OPERATION_ID, UUID.randomUUID().toString());
         ArrayBlockingQueue<Response> results = new ArrayBlockingQueue<>(1);
         Response unavailable=new Response(UNAVAILABLE,null);
         Messenger reply = new Messenger(new Handler(Looper.getMainLooper(), response -> {

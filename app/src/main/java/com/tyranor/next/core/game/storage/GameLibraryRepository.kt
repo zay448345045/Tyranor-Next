@@ -1,5 +1,7 @@
 package com.tyranor.next.core.game.storage
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
@@ -91,12 +93,14 @@ object GameLibraryRepository {
                 GameOverridesRepository.ensureSynced(app)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                AppDiagnostics.record(AppDiagnosticOperation.GAME_LIBRARY, "SYNC_OVERRIDES", error = t)
                 Log.e(TAG, "Game overrides sync failed", t)
             }
             try {
                 GameLibraryFacade.prewarmCaches(app)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
+                AppDiagnostics.record(AppDiagnosticOperation.GAME_LIBRARY, "PREWARM", error = t)
                 Log.e(TAG, "Game library prewarm failed", t)
             }
         }
@@ -132,6 +136,7 @@ object GameLibraryRepository {
                 throw cancelled
             } catch (t: Throwable) {
                 // 导入失败不阻断启动：DB 保持空/旧状态，下次启动重试；旧 prefs 未删，可整体回滚。
+                AppDiagnostics.record(AppDiagnosticOperation.GAME_LIBRARY, "MIGRATE", error = t)
                 Log.e(TAG, "Legacy game library import failed", t)
             }
         }
@@ -359,6 +364,7 @@ object GameLibraryRepository {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (t: Throwable) {
+                    AppDiagnostics.record(AppDiagnosticOperation.GAME_LIBRARY, "WRITE_MIRROR", error = t)
                     Log.e(TAG, "Prefs mirror write failed", t)
                 }
             }
@@ -444,6 +450,7 @@ object GameLibraryRepository {
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                AppDiagnostics.record(AppDiagnosticOperation.GAME_LIBRARY, "PERSIST", error = t)
                 Log.e(TAG, "Game library persistence failed", t)
                 // 缓存已指向未落库的新状态：丢弃之，下次读取回源 DB，避免分叉永不自愈
                 runCatching { onPersistFailure?.invoke() }

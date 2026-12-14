@@ -11,6 +11,7 @@ import bridge.PrimaryStorageRoot
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import kotlin.math.abs
+import java.util.Locale
 
 /**
  * 游戏路径工具：SAF URI → 真实文件路径映射、可移动存储判定、应用内安全文件名。
@@ -42,8 +43,8 @@ object GamePathUtils {
         }
     }
 
-    /** 含 provider 查询的路径解析。文件或目录是否可读由调用方验证。 */
-    internal fun resolveLocalPath(context: Context, uriText: String): String? {
+    /** 含 provider 查询的路径解析。写操作可关闭对其他 provider 的 `_data` 回退。 */
+    internal fun resolveLocalPath(context: Context, uriText: String, allowOtherProviders: Boolean = true): String? {
         safUriToPath(uriText)?.takeIf { it.startsWith('/') }?.let { return it }
         val uri = Uri.parse(uriText)
         if (uri.scheme != "content") return null
@@ -56,7 +57,7 @@ object GamePathUtils {
                 queryDataPath(context, ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, mediaId))
             }
         }
-        return queryDataPath(context, uri)
+        return if (allowOtherProviders) queryDataPath(context, uri) else null
     }
 
     /** 启动与存档共用实际目录判断，可移动存储上的 Kirikiri 可通过 SAF 镜像访问。 */
@@ -180,5 +181,42 @@ object GamePathUtils {
         val name = runCatching { File(rootPath).name.takeIf { it.isNotBlank() } }.getOrNull()
             ?: abs(rootPath.hashCode()).toString()
         return name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "default" }
+    }
+
+    /**
+     * 两个路径是否指向同一处，或互为祖先/后代。
+     *
+     * 先做词法归一（`\` 与平台分隔符折成 `/`、消掉 `.` 与 `..`、去掉尾部 `/`），再按路径段边界
+     * 比较，因此 `G`、`G/`、`G/../G` 与 `G` 等价，而 `G` 与 `G2` 不算重叠。
+     *
+     * 大小写按 [Locale.ROOT] 折叠：Android 共享存储大小写不敏感，补丁落点解析也按同一口径。
+     * 在大小写敏感的文件系统上这会「多报重叠」——方向是拒绝写入，属安全侧。
+     *
+     * 与 `SaveDirectoryIdentity.saveDirectoryScopesOverlap` 的区别：那个用于**存档目录**准入，
+     * 走 `Path.normalize()` 且不做大小写折叠；本函数用于**游戏资源目录**重叠判定，按补丁口径
+     * 折叠大小写。两者不可互换，改动其中一处时须同时核对另一处。
+     */
+    internal fun pathsOverlap(first: String, second: String): Boolean {
+        val a = normalizePath(first)
+        val b = normalizePath(second)
+        if (a == b) return true
+        if (a.isEmpty() || b.isEmpty()) return true // 归一后为空说明是文件系统根，根是任何路径的祖先
+        return a.startsWith("$b/") || b.startsWith("$a/")
+    }
+
+    /** 词法归一：统一分隔符、消 `.` 与 `..`、去尾斜杠、小写折叠。不访问文件系统。 */
+    private fun normalizePath(path: String): String {
+        val unified = path.replace('\\', '/').replace(File.separatorChar, '/')
+        val absolute = unified.startsWith("/")
+        val segments = ArrayList<String>()
+        for (segment in unified.split('/')) {
+            when (segment) {
+                "", "." -> continue
+                ".." -> if (segments.isNotEmpty() && segments.last() != "..") segments.removeAt(segments.size - 1)
+                else -> segments.add(segment)
+            }
+        }
+        val joined = segments.joinToString("/").lowercase(Locale.ROOT)
+        return if (absolute) "/$joined".trimEnd('/') else joined.trimEnd('/')
     }
 }

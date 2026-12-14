@@ -1,5 +1,7 @@
 package com.tyranor.next.core.auth
 
+import com.tyranor.next.core.diagnostics.AppDiagnosticOperation
+import com.tyranor.next.core.diagnostics.AppDiagnostics
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -147,6 +149,9 @@ object NextMoeAuthService {
     }
 
     private fun emitAuthEvent(success: Boolean, error: NextMoeAuthError? = null) {
+        if (error != null && error != NextMoeAuthError.CANCELLED) {
+            AppDiagnostics.record(AppDiagnosticOperation.AUTH, "NEXTMOE_CALLBACK", error.name)
+        }
         synchronized(eventLock) {
             nextEventId += 1L
             mutableAuthEvent.value = NextMoeAuthEvent(
@@ -162,8 +167,12 @@ object NextMoeAuthService {
      * 返回发起阶段的失败码（null 表示浏览器已拉起，后续结果经 [authEvent] 回传）。
      */
     suspend fun startAuthorization(activity: Activity, pageText: NextMoeLoopbackPageText): NextMoeAuthError? {
+        fun authStartFailure(error: NextMoeAuthError): NextMoeAuthError {
+            AppDiagnostics.record(AppDiagnosticOperation.AUTH, "NEXTMOE_START", error.name)
+            return error
+        }
         val clientId = clientId()
-        if (clientId.isBlank()) return NextMoeAuthError.CLIENT_ID_MISSING
+        if (clientId.isBlank()) return authStartFailure(NextMoeAuthError.CLIENT_ID_MISSING)
         val appContext = activity.applicationContext
 
         var boundSocket: ServerSocket? = null
@@ -267,11 +276,11 @@ object NextMoeAuthService {
             throw e
         } catch (_: ActivityNotFoundException) {
             cleanupOnFailure()
-            NextMoeAuthError.NO_BROWSER
+            authStartFailure(NextMoeAuthError.NO_BROWSER)
         } catch (e: Exception) {
             runCatching { Log.w("NextMoeAuth", "browser launch failed: ${e.javaClass.simpleName}") }
             cleanupOnFailure()
-            NextMoeAuthError.LAUNCH_FAILED
+            authStartFailure(NextMoeAuthError.LAUNCH_FAILED)
         }
     }
 
@@ -902,7 +911,12 @@ p{font-size:15px;line-height:1.5;margin:0;color:#4a5568}
                         if (latestRefresh.isBlank()) {
                             null
                         } else {
-                            performTokenRefresh(context, clientId, latestRefresh, latestEpoch)
+                            val session = NextMoeAuthStore.sessionEpoch.value
+                            performTokenRefresh(context, clientId, latestRefresh, latestEpoch).also { token ->
+                                if (token == null && NextMoeAuthStore.sessionEpoch.value == session) {
+                                    AppDiagnostics.record(AppDiagnosticOperation.AUTH, "NEXTMOE_REFRESH")
+                                }
+                            }
                         }
                     }
                 }

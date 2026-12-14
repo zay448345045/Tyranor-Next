@@ -1,5 +1,7 @@
 package com.tyranor.next.ui.game
 
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.motion.listItemMotion
 import android.content.Context
 import android.net.Uri
@@ -40,7 +42,6 @@ import com.tyranor.next.R
 import com.tyranor.next.core.game.manual.PcGames
 import com.tyranor.next.core.game.model.ScanGame
 import com.tyranor.next.ui.common.AppAlertDialog
-import com.tyranor.next.ui.common.DialogTextButton
 import com.tyranor.next.ui.common.AppNavItem
 import com.tyranor.next.theme.AppComponentShape
 import com.tyranor.next.theme.DialogItemSurface
@@ -112,6 +113,7 @@ internal fun PcGameAddDialog(
         listing = result
     }
 
+    val canConfirm = !loading && selected != null && candidates.any { it.name == selected }
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -121,6 +123,7 @@ internal fun PcGameAddDialog(
             )
         },
         text = {
+            exitHandle.capture()
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -233,17 +236,17 @@ internal fun PcGameAddDialog(
                 }
             }
         },
-        confirmButton = {
-            val canConfirm = !loading && selected != null && candidates.any { it.name == selected }
-            DialogTextButton(
+        actions = listOf(
+            DialogActionButton(
                 text = stringResource(R.string.common_confirm),
+                role = DialogActionRole.Primary,
                 // 变为可确认的一刻轻轻弹一下；按钮在取消之后弹入
                 modifier = Modifier
                     .gameDialogAction(4, confirmEnabled = canConfirm),
                 enabled = canConfirm,
             ) {
-                val uri = dirUri ?: return@DialogTextButton
-                val exe = selected ?: return@DialogTextButton
+                val uri = dirUri ?: return@DialogActionButton
+                val exe = selected ?: return@DialogActionButton
                 if (onAdd(PcGames.newGame(context, uri, dirName, exe))) {
                     // 添加成功的落点：弹窗先沉下退场再关闭
                     exitHandle.closeThen(onDismiss)
@@ -251,16 +254,14 @@ internal fun PcGameAddDialog(
                     errorRes = R.string.pc_add_duplicate
                     errorShake++
                 }
-            }
-        },
-        dismissButton = {
-            exitHandle.capture()
-            DialogTextButton(
+            },
+            DialogActionButton(
                 text = stringResource(R.string.common_cancel),
+                role = DialogActionRole.Cancel,
                 modifier = Modifier.gameDialogAction(3),
                 onClick = onDismiss,
-            )
-        },
+            ),
+        ),
     )
 }
 

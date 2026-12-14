@@ -97,11 +97,13 @@ import com.tyranor.next.ui.common.AppBottomSheet
 import com.tyranor.next.ui.common.AppSearchField
 import com.tyranor.next.ui.common.AppSecondaryTopBar
 import com.tyranor.next.ui.common.AppTopBar
+import com.tyranor.next.ui.common.CoachAnchor
 import com.tyranor.next.ui.common.SettingsEntryCard
 import com.tyranor.next.ui.common.coachAnchor
 import com.tyranor.next.ui.common.BottomInsetSpacer
 import com.tyranor.next.ui.common.ByteFormats
-import com.tyranor.next.ui.common.DialogTextButton
+import com.tyranor.next.ui.common.DialogActionButton
+import com.tyranor.next.ui.common.DialogActionRole
 import com.tyranor.next.ui.common.NoIndication
 import com.tyranor.next.ui.common.NoRippleButton
 import com.tyranor.next.ui.common.TopBarIcon
@@ -110,7 +112,6 @@ import com.tyranor.next.ui.common.SliderValueHeader
 import com.tyranor.next.ui.common.motion.BlurCrossfade
 import com.tyranor.next.ui.common.motion.rememberThemeSwitch
 import com.tyranor.next.ui.common.motion.BlurVisibility
-import com.tyranor.next.ui.common.motion.ExpandHorizontallyVisibility
 import com.tyranor.next.ui.common.motion.ExpandVisibility
 import com.tyranor.next.ui.common.motion.RollingNumberText
 import com.tyranor.next.ui.common.motion.bounceOnChange
@@ -134,6 +135,9 @@ import com.tyranor.next.core.updater.UpdateCheckResult
 import com.tyranor.next.core.updater.UpdateDownloadResult
 import com.tyranor.next.ui.cover.CoverScraperSettingsActivity
 import com.tyranor.next.ui.common.motion.startActivityWithPageTransition
+import com.tyranor.next.ui.common.page.AppPage
+import com.tyranor.next.ui.common.page.LocalBaseInteractive
+import com.tyranor.next.ui.common.page.rememberPagePush
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -155,7 +159,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.tyranor.next.ui.common.notice.AppNotice
 
 /** 更新弹窗的下载阶段；null 表示停留在“发现新版本”阶段，四个阶段复用同一个 AppAlertDialog。 */
-private sealed interface UpdateDownloadPhase {
+internal sealed interface UpdateDownloadPhase {
     data class Downloading(val downloadedBytes: Long, val totalBytes: Long) : UpdateDownloadPhase
 
     data class Completed(val apkFile: File) : UpdateDownloadPhase
@@ -171,11 +175,13 @@ private fun formatUpdateBytes(bytes: Long): String = ByteFormats.formatBinarySiz
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
-    onCoachAnchorChanged: (Rect) -> Unit = {},
+    onCoachAnchorChanged: (Int, Rect) -> Unit = { _, _ -> },
     isActive: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 二级页入口：当前窗口有同窗口宿主时推入，否则（Activity 外壳 / 预览）回退到 Activity 路径
+    val openPage = rememberPagePush()
     // 已知行为：以下更新弹窗状态均为 remember 持有，Activity 重建（旋转/语言切换）会丢失并静默取消下载；
     // 更新检查是低频操作，接受该取舍，未上 ViewModel 持久化。
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -200,7 +206,10 @@ fun SettingsScreen(
     val settingsUpdateFailedFormat = stringResource(R.string.settings_update_failed)
     // 锚点生命周期跟随页面，而不是 LazyColumn 首项；拖动时保留上一帧目标，避免立即退化为全屏拦截。
     DisposableEffect(isActive) {
-        onDispose { onCoachAnchorChanged(Rect.Zero) }
+        onDispose {
+            onCoachAnchorChanged(CoachAnchor.SETTINGS, Rect.Zero)
+            onCoachAnchorChanged(CoachAnchor.APP_SETTINGS, Rect.Zero)
+        }
     }
     LaunchedEffect(Unit) {
         scanDirs = withContext(Dispatchers.IO) { GameLibraryFacade.loadRoots(ctx) }
@@ -335,7 +344,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .staggeredEntrance(0)
                             .fillMaxWidth()
-                            .coachAnchor(isActive, onCoachAnchorChanged)
+                            .coachAnchor(isActive) { onCoachAnchorChanged(CoachAnchor.SETTINGS, it) }
                             .glassBorder(),
                         cornerRadius = AppComponentCornerRadius,
                     ) {
@@ -402,10 +411,12 @@ fun SettingsScreen(
                 }
                 item {
                     SettingsEntryCard(
-                        modifier = Modifier.staggeredEntrance(1),
+                        modifier = Modifier
+                            .staggeredEntrance(1)
+                            .coachAnchor(isActive) { onCoachAnchorChanged(CoachAnchor.APP_SETTINGS, it) },
                         title = stringResource(R.string.settings_app_title),
                         iconRes = R.drawable.ic_settings_app,
-                        onClick = { startActivityWithPageTransition(ctx, AppSettingsActivity.createIntent(ctx)) },
+                        onClick = { openPage(AppPage.AppSettings) },
                     )
                 }
                 item {
@@ -443,7 +454,7 @@ fun SettingsScreen(
                         modifier = Modifier.staggeredEntrance(5),
                         title = stringResource(R.string.settings_about_app),
                         iconRes = R.drawable.ic_settings_about,
-                        onClick = { startActivityWithPageTransition(ctx, AboutAppActivity.createIntent(ctx)) },
+                        onClick = { openPage(AppPage.About) },
                     )
                 }
                 item { BottomInsetSpacer() }
@@ -652,22 +663,19 @@ fun SettingsScreen(
                     )
                 }
             },
-            confirmButton = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    DialogTextButton(
-                        text = stringResource(R.string.common_confirm),
-                        modifier = Modifier.padding(end = 8.dp),
-                        onClick = savePath,
-                    )
-                    DialogTextButton(
-                        text = stringResource(R.string.common_cancel),
-                        onClick = {
-                            showPathDialog = false
-                            pathInput = ""
-                        },
-                    )
-                }
-            },
+            // 校验/授权失败时弹窗留在原地：保存按钮走原单按钮 confirm 的先退场语义
+            actions = listOf(
+                DialogActionButton(
+                    text = stringResource(R.string.common_confirm),
+                    role = DialogActionRole.Primary,
+                    closeBeforeClick = true,
+                    onClick = savePath,
+                ),
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) {
+                    showPathDialog = false
+                    pathInput = ""
+                },
+            ),
         )
     }
 
@@ -703,16 +711,14 @@ fun SettingsScreen(
                     }
                 }
             },
-            confirmButton = {
-                DialogTextButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = { showGroupDialog = false },
-                )
-            },
+            actions = listOf(
+                DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { showGroupDialog = false },
+            ),
         )
     }
 
-    updateAvailable?.let { update ->
+    val update = updateAvailable
+    if (update != null && LocalBaseInteractive.current) {
         val downloadPhase = updateDownloadPhase
         AppAlertDialog(
             onDismissRequest = { closeUpdateDialog() },
@@ -827,59 +833,50 @@ fun SettingsScreen(
                 }
               }
             },
-            dismissButton = {
-                val showSecondary = when (downloadPhase) {
-                    // 版本列表阶段：无次要按钮，点击条目即进入下载
-                    null -> false
-                    is UpdateDownloadPhase.Downloading -> false
-                    is UpdateDownloadPhase.Completed, is UpdateDownloadPhase.Failed -> true
-                }
-                // 次要按钮随阶段横向长出 / 原路收回，主按钮平滑让位（隐藏且静止时不占位，与原版一致）
-                ExpandHorizontallyVisibility(visible = showSecondary, label = "updateSecondaryButton") {
-                    DialogTextButton(
-                        text = stringResource(R.string.common_cancel),
-                        onClick = { closeUpdateDialog() },
-                    )
-                }
-            },
-            confirmButton = {
-                // 主按钮文案随阶段模糊替换（取消 → 取消下载 → 安装 / 重试）；进度刷新不触发替换
-                BlurCrossfade(
-                    targetState = downloadPhase,
-                    contentAlignment = Alignment.CenterEnd,
-                    label = "updatePrimaryButton",
-                    contentKey = { it?.let { p -> p::class } },
-                ) { phase ->
-                when (phase) {
-                    null -> {
-                        DialogTextButton(
-                            text = stringResource(R.string.common_cancel),
-                            onClick = { closeUpdateDialog() },
-                        )
-                    }
-                    is UpdateDownloadPhase.Downloading -> {
-                        DialogTextButton(
-                            text = stringResource(R.string.update_download_cancel),
-                            onClick = { closeUpdateDialog() },
-                        )
-                    }
-                    is UpdateDownloadPhase.Completed -> {
-                        DialogTextButton(
-                            text = stringResource(R.string.update_install),
-                            onClick = { installUpdateApk(phase.apkFile) },
-                        )
-                    }
-                    is UpdateDownloadPhase.Failed -> {
-                        DialogTextButton(
-                            text = stringResource(R.string.update_retry),
-                            onClick = { activeCandidate?.let { startApkDownload(it) } },
-                        )
-                    }
-                }
-                }
-            },
+            actions = updateDialogActions(
+                phase = downloadPhase,
+                onRetry = { activeCandidate?.let { startApkDownload(it) } },
+                onInstall = { installUpdateApk(it) },
+                onCancel = { closeUpdateDialog() },
+            ),
         )
     }
+}
+
+// 重试、安装和取消各占固定位置。重试退出时不能变成取消下载，取消则始终可用。
+@Composable
+internal fun updateDialogActions(
+    phase: UpdateDownloadPhase?,
+    onRetry: () -> Unit,
+    onInstall: (File) -> Unit,
+    onCancel: () -> Unit,
+): List<DialogActionButton> {
+    val failed = phase is UpdateDownloadPhase.Failed
+    val apk = (phase as? UpdateDownloadPhase.Completed)?.apkFile
+    return listOf(
+        DialogActionButton(
+            text = stringResource(R.string.update_retry),
+            role = DialogActionRole.Primary,
+            visible = failed,
+            enabled = failed,
+            onClick = onRetry,
+        ),
+        DialogActionButton(
+            text = stringResource(R.string.update_install),
+            role = DialogActionRole.Primary,
+            visible = apk != null,
+            enabled = apk != null,
+        ) { apk?.let(onInstall) },
+        DialogActionButton(
+            text = stringResource(
+                if (phase is UpdateDownloadPhase.Downloading) R.string.update_download_cancel else R.string.common_cancel,
+            ),
+            role = DialogActionRole.Cancel,
+            animateLabel = true,
+            closeBeforeClick = failed || apk != null,
+            onClick = onCancel,
+        ),
+    )
 }
 
 /**
@@ -911,6 +908,14 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
     }
     if (kind == EngineSettingsKind.SHIINARIO) {
         ShiinaRioSettingsScreen()
+        return
+    }
+    if (kind == EngineSettingsKind.AGE) {
+        AgeSettingsScreen()
+        return
+    }
+    if (kind == EngineSettingsKind.MINORI) {
+        MinoriSettingsScreen()
         return
     }
     if (kind == EngineSettingsKind.YURIS) {
@@ -976,6 +981,8 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
     // MZ（TynMZ-0.2）专有：只在 MZ 版本选中 v2 时可操作（见下方 RPG Maker 卡片的可见性判定）
     var rpgEffekseerMode by remember { mutableStateOf(EngineSettingsStore.getRpgEffekseerMode(ctx)) }
     var rpgAudioStreaming by remember { mutableStateOf(EngineSettingsStore.isRpgAudioStreaming(ctx)) }
+    // MV/MZ 通用：Steam 客户端兼容（默认关，宿主只对 v2 会话注入兼容层）
+    var rpgSteamCompat by remember { mutableStateOf(EngineSettingsStore.isRpgSteamCompat(ctx)) }
     var rpg by remember { mutableStateOf(EngineSettingsStore.loadRpgMaker(ctx)) }
     var renpyVersion by remember { mutableStateOf(EngineSettingsStore.getRenpyVersion(ctx)) }
     var renpy by remember { mutableStateOf(EngineSettingsStore.loadRenPy(ctx)) }
@@ -1117,6 +1124,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
                 EngineSettingsStore.setRpgMzEngineVersion(ctx, rpgMzVersion)
                 EngineSettingsStore.setRpgEffekseerMode(ctx, rpgEffekseerMode)
                 EngineSettingsStore.setRpgAudioStreaming(ctx, rpgAudioStreaming)
+                EngineSettingsStore.setRpgSteamCompat(ctx, rpgSteamCompat)
                 EngineSettingsStore.saveRpgMaker(ctx, rpg)
             }
 
@@ -1154,7 +1162,8 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
             EngineSettingsKind.WINLATOR -> EngineSettingsStore.saveWinlator(ctx, winlator)
             EngineSettingsKind.PPSSPP -> EngineSettingsStore.setPpssppVersion(ctx, ppssppVersion)
             EngineSettingsKind.ETHORNELL, EngineSettingsKind.RUFFLE, EngineSettingsKind.IMPACTO,
-            EngineSettingsKind.EASYRPG, EngineSettingsKind.SHIINARIO, EngineSettingsKind.YURIS,
+            EngineSettingsKind.EASYRPG, EngineSettingsKind.SHIINARIO, EngineSettingsKind.AGE,
+            EngineSettingsKind.MINORI, EngineSettingsKind.YURIS,
             EngineSettingsKind.CMVS, EngineSettingsKind.SYSTEMNNN,
             // SoftPAL 走独立设置页（SoftpalSettingsScreen），不经过本页保存模型
             EngineSettingsKind.SOFTPAL,
@@ -1187,7 +1196,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
                 krSwCompress, krOglCompress, krMem, krTexsize, krAccurate, krFps, isSdl3, krIs134,
                 krVCursorScale, krMenuOpa, krPatchOverlayMode,
                 ons, artKernel, artVersion, artPatch, artResolution, artSideCut, artSurfaceCache,
-                artFontCache, artPowerSaving, tyExternal, tyScoped, rpgMakerMod, rpgLegacyRenderer, rpgSaveInterop, rpgMvVersion, rpgMzVersion,
+                artFontCache, artPowerSaving, tyExternal, tyScoped, rpgMakerMod, rpgLegacyRenderer, rpgSaveInterop, rpgSteamCompat, rpgMvVersion, rpgMzVersion,
                 rpgEffekseerMode, rpgAudioStreaming, rpg, renpyVersion, renpy, renpy86, siglusLanguage, fbNls,
                 fvpNls, fvpSystemFont, fvpTextHidpi, fvpFont,
                 xs35Scoped, xs35Renderer, xs35IntegerScale, xs35MuteUnfocus,
@@ -1234,6 +1243,7 @@ internal fun EngineSettingsDetailScreen(kind: EngineSettingsKind) {
                 onRpgMakerMod = { rpgMakerMod = it },
                 onRpgLegacyRenderer = { rpgLegacyRenderer = it },
                 onRpgSaveInterop = { rpgSaveInterop = it },
+                onRpgSteamCompat = { rpgSteamCompat = it },
                 onRpgMvVersion = { rpgMvVersion = it },
                 onRpgMzVersion = { rpgMzVersion = it },
                 onRpgEffekseerMode = { rpgEffekseerMode = it },
@@ -1392,7 +1402,7 @@ private fun LazyListPlaceholder(
     artResolution: String, artSideCut: String, artSurfaceCache: String, artFontCache: String,
     artPowerSaving: String,
     tyExternal: Boolean, tyScoped: Boolean, rpgMakerMod: Boolean,
-    rpgLegacyRenderer: Boolean, rpgSaveInterop: Boolean, rpgMvVersion: String, rpgMzVersion: String,
+    rpgLegacyRenderer: Boolean, rpgSaveInterop: Boolean, rpgSteamCompat: Boolean, rpgMvVersion: String, rpgMzVersion: String,
     rpgEffekseerMode: String, rpgAudioStreaming: Boolean,
     rpg: EngineSettingsStore.RpgMaker,
     renpyVersion: String, renpy: EngineSettingsStore.RenPy, renpy86: EngineSettingsStore.RenPy86, siglusLanguage: String,
@@ -1422,7 +1432,7 @@ private fun LazyListPlaceholder(
     onArtSurfaceCache: (String) -> Unit, onArtFontCache: (String) -> Unit,
     onArtPowerSaving: (String) -> Unit,
     onTyExternal: (Boolean) -> Unit, onTyScoped: (Boolean) -> Unit, onRpgMakerMod: (Boolean) -> Unit,
-    onRpgLegacyRenderer: (Boolean) -> Unit, onRpgSaveInterop: (Boolean) -> Unit, onRpgMvVersion: (String) -> Unit, onRpgMzVersion: (String) -> Unit,
+    onRpgLegacyRenderer: (Boolean) -> Unit, onRpgSaveInterop: (Boolean) -> Unit, onRpgSteamCompat: (Boolean) -> Unit, onRpgMvVersion: (String) -> Unit, onRpgMzVersion: (String) -> Unit,
     onRpgEffekseerMode: (String) -> Unit, onRpgAudioStreaming: (Boolean) -> Unit,
     onRpg: (EngineSettingsStore.RpgMaker) -> Unit,
     onRenpyVersion: (String) -> Unit,
@@ -1643,6 +1653,14 @@ private fun LazyListPlaceholder(
                 SwitchPreference(title = stringResource(R.string.engine_settings_game_modifier), checked = rpgMakerMod, onCheckedChange = onRpgMakerMod)
                 SwitchPreference(title = stringResource(R.string.engine_settings_legacy_renderer), checked = rpgLegacyRenderer, onCheckedChange = onRpgLegacyRenderer)
                 SwitchPreference(title = stringResource(R.string.engine_settings_save_interop), checked = rpgSaveInterop, onCheckedChange = onRpgSaveInterop)
+                // MV/MZ 通用：只有 v2 会话（TynMV-0.2 / TynMZ-0.2）注入兼容层，其余会话不生效。
+                // 始终显示：全局值对「单游戏覆盖选了 v2」的作品仍然生效，隐藏会让这个值无处可改。
+                SwitchPreference(
+                    title = stringResource(R.string.engine_settings_rpg_steam_compat),
+                    summary = stringResource(R.string.engine_settings_rpg_steam_compat_summary),
+                    checked = rpgSteamCompat,
+                    onCheckedChange = onRpgSteamCompat,
+                )
                 DropdownRow(stringResource(R.string.engine_settings_engine_version_mv), rpgMvVersionOptions(), rpgMvVersion, onRpgMvVersion)
                 DropdownRow(stringResource(R.string.engine_settings_engine_version_mz), rpgMzVersionOptions(), rpgMzVersion, onRpgMzVersion)
                 // TynMZ-0.2 专有：两项都只影响 MZ v2 会话，MV 的三条链路不读它们。
@@ -1810,15 +1828,15 @@ private fun LazyListPlaceholder(
                 )
                 FontPreference(
                     label = stringResource(R.string.engine_settings_xsys4_font_gothic_title),
-                    value = xs4FontGothic.ifBlank { stringResource(R.string.engine_settings_builtin_font) },
-                    followLabel = stringResource(R.string.engine_settings_use_builtin_font),
+                    value = xs4FontGothic.ifBlank { stringResource(R.string.engine_settings_xsys4_game_config) },
+                    followLabel = stringResource(R.string.engine_settings_xsys4_game_config),
                     onFollow = onXs4FontGothicFollow,
                     onPick = onXs4FontGothicPick,
                 )
                 FontPreference(
                     label = stringResource(R.string.engine_settings_xsys4_font_mincho_title),
-                    value = xs4FontMincho.ifBlank { stringResource(R.string.engine_settings_builtin_font) },
-                    followLabel = stringResource(R.string.engine_settings_use_builtin_font),
+                    value = xs4FontMincho.ifBlank { stringResource(R.string.engine_settings_xsys4_game_config) },
+                    followLabel = stringResource(R.string.engine_settings_xsys4_game_config),
                     onFollow = onXs4FontMinchoFollow,
                     onPick = onXs4FontMinchoPick,
                 )
@@ -1969,21 +1987,16 @@ private fun WinlatorValueDialog(
                 }
             }
         },
-        confirmButton = {
-            DialogTextButton(
+        actions = listOf(
+            // 输入由无效变为有效、保存重新可用的那一刻轻弹一下
+            DialogActionButton(
                 text = stringResource(R.string.common_save),
-                // 输入由无效变为有效、保存重新可用的那一刻轻弹一下
-                modifier = Modifier.bounceOnChange(canConfirm, depth = 0.12f),
+                role = DialogActionRole.Primary,
                 enabled = canConfirm,
-                onClick = { onConfirm(normalized) },
-            )
-        },
-        dismissButton = {
-            DialogTextButton(
-                text = stringResource(R.string.common_cancel),
-                onClick = onDismiss,
-            )
-        },
+                modifier = Modifier.bounceOnChange(canConfirm, depth = 0.12f),
+            ) { onConfirm(normalized) },
+            DialogActionButton(stringResource(R.string.common_cancel), DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 
@@ -2087,17 +2100,15 @@ internal fun WinlatorGlobalSettingsDialog(
             }
         },
         textScrollEnabled = true,
-        buttonArrangement = Arrangement.SpaceBetween,
-        dismissButton = {
-            DialogTextButton(text = stringResource(R.string.common_close), onClick = onDismiss)
-        },
-        confirmButton = {
-            DialogTextButton(text = stringResource(R.string.common_save)) {
+        // 书页内弹窗：主操作在前、关闭在后（原两端对齐布局由角色顺序统一）
+        actions = listOf(
+            DialogActionButton(text = stringResource(R.string.common_save), role = DialogActionRole.Primary) {
                 EngineSettingsStore.saveWinlator(ctx, winlator)
                 onSaved()
                 AppNotice.makeText(ctx, savedMessage, Toast.LENGTH_SHORT, AppNotice.Kind.Success).show()
-            }
-        },
+            },
+            DialogActionButton(text = stringResource(R.string.common_close), role = DialogActionRole.Cancel) { onDismiss() },
+        ),
     )
 }
 
